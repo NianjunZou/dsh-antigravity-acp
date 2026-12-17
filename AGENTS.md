@@ -1,0 +1,82 @@
+---
+id: dsh-antigravity-acp-agents-guide
+title: 'AGENTS.md — @pianner/dsh-antigravity-acp 工程协作指南'
+status: final
+version: 0.2.0
+audience: [agent, human]
+source_of_truth: true
+updated: 2026-12-18
+---
+
+# AGENTS.md — `@pianner/dsh-antigravity-acp`
+
+> 本文档为面向 AI 编程代理与开发者的**机器优先路由指南**。完整背景、设计细节与宿主契约请按需查阅 [文档集总索引](docs/README.md)。
+
+---
+
+## 1. 运行环境与常用命令
+
+- **技术栈**：Pure ESM（`"type": "module"`），Node.js `>=22.19`，零构建直跑（`src/` 直接执行）。
+- **目标宿主**：DeepSeek Harness `>=0.3.0-rc.2 <0.4.0-0`（核验基线 `dsh-v0.3.0-rc.4`）+ 官方 `agy acp >=1.5.28`（`@agentclientprotocol/sdk@2.9.1`）。
+- **常用命令**：
+  - 安装依赖：`npm ci`
+  - 完整检查（manifest、patch、Client 边界、语法与全部单测）：`npm run check`
+  - 仅运行单元测试：`npm test`
+
+---
+
+## 2. 按需文档路由（不要全量通读）
+
+1. 修改宿主交互逻辑（模型目录、审批、子代理、存储、压缩）前，必读 [docs/03-DSH-CONTRACTS.md](docs/03-DSH-CONTRACTS.md)。
+2. 实施具体模块改造前，按模块定位查阅 [docs/04-ARCHITECTURE-v0.2.md](docs/04-ARCHITECTURE-v0.2.md) 与 [docs/06-IMPLEMENTATION-AND-VERIFICATION.md](docs/06-IMPLEMENTATION-AND-VERIFICATION.md)。
+3. 遇到“为何不采用 MCP 停泊 / 替换 AgentFactory / 自研聊天卡片”的架构疑问时，查阅 [docs/02-ECOSYSTEM-AND-ADR.md](docs/02-ECOSYSTEM-AND-ADR.md)。
+4. 核对历史遗留缺陷与审计闭环依据时，查阅 [docs/05-AUDIT-v0.1-TO-v0.2.md](docs/05-AUDIT-v0.1-TO-v0.2.md)。
+
+---
+
+## 3. 代码架构拓扑（`v0.2` 目标态）
+
+- `src/host/index.js` — Cordis 命名导出入口（`name`、`inject`、`apply`）、路由注册与串行有界 teardown。
+- `src/host/adapter.js` & `catalog.js` — `LlmAdapter` 主干、SWR 非阻塞模型目录、每会话进程池、两阶段游标与零副作用透明重连。
+- `src/host/native-session.js` & `acp-process.js` — 单会话 `agy acp` 状态机、休眠跳变感知、双段看门狗、有界强杀、`stderr` 环形缓冲、DSH 权限裁决与 `loadSession` 回放门禁。
+- `src/host/binding-store.js` — `dsh-storage-domain` 持久化（`bindings` / `context_windows` / `quota_cache` / `catalog_cache`）与进程级 `storageGate`（`globalThis[Symbol.for(...)]`）。
+- `src/host/model-family-guard.js` — 极薄 `agent/pre-step` 跨家族切换守卫（阻断时仅拉回当前会话模型，不写全局默认）。
+- `src/host/process-updates.js` & `event-mapper.js` — `interaction_<hex8>` 过滤、思考/正文分离与 `<= 2 KiB` 结构化 `lastSummary` 生成。
+- `src/host/runtime-status.js` & `quota-service.js` — 基于 `ctx.connection.fetch` 的 `/api/antigravity-acp/status`（JSON/NDJSON）与 `/api/antigravity-acp/quota`（SWR）。
+- `src/host/dsh-tool-bridge.js` & `subagent-bridge.js` — 回环 HTTP MCP 桥（`127.0.0.1` + Bearer Token），职责互斥无重叠。
+- `src/host/compact-command.js` — 会话级 `/compact` 透传与看门狗保护。
+- `src/client/index.js` — 零内部依赖的单文件 Web/Desktop UI 扩展（`window.__ModuleLoader__.load`）。
+- `scripts/check.mjs` & `tests/*.test.js` — 静态边界守卫与 `node:test` 测试套件。
+
+---
+
+## 4. 工程红线（Boundaries）
+
+### Always（必须遵守）
+- 任何代码或 manifest 改动收尾前必须运行 `npm run check` 且全部通过。
+- `cordis.patch.yml` 中带 scope 的包名必须加引号：`name: '@pianner/dsh-antigravity-acp'`。
+- Host 入口必须使用具名导出（`export const name`、`export const inject`、`export function apply`），绝不使用 `export default`。
+- `listModels()` 必须保持 SWR 缓存 0ms 响应，目录变更通过 `ctx.emit('llm/models-updated', PROVIDER)` 发布。
+- 游标更新（`lastForwardedMessageId` / `forwardedUserCount`）必须采用两阶段提交（仅在收到首个有效 `session/update` 或 `prompt` 正常结束时推进）。
+- 所有 `SubprocessHandle.waitForExit()` 调用必须附带有限 `AbortSignal` 超时上限，绝不允许无界等待阻塞 `dispose()` 或 `BindingStore.close()`。
+- 保留的 `sessionProjections`（如 `antigravityAcpTurnUsage`）必须具备 `stateSchema`、`stateVersion`、纯同步不抛错的 `apply(state, event)`，并在无变化时复用原状态引用。
+
+### Ask First（先确认再动）
+- 新增运行时依赖，或修改 `package.json` 中的 `dsh` / `engines` 字段。
+- 修改 `BindingStore` 的 `version`、布局（`single` / `per-record`）或删除已有表键。
+- 调整 `Config` 暴露给用户的设置项集合。
+
+### Never（绝对禁止）
+- **禁止**在 `src/client/index.js` 中 `require('@deepseek-ai/dsh-client-*')`，或将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
+- **禁止**在 Client 侧注册或 shadow `conversation.chat.node`、`conversation.input.model.label`、原生 `usage` 槽位以及任何决策/审批/问答卡片。
+- **禁止**将 `approvalPolicy === 'never'` 或 `preset === 'auto'` 直接等同于无审批自动放行；**禁止**调用宿主私有方法 `ctx.approval.effectivePolicy()`；**禁止**将 `permissionPresets` 放入 Host 根 `inject`（须通过 `ctx.get?.('permissionPresets')` 可选读取）。
+- **禁止**新增 `agent/request` 监听器，或调用已弃用的 `eventAt()` / `snapshotEvents()` / `ownEvents()`，或使用 `appendPluginRecord` 私有字段绕过方案。
+- **禁止**对 `agy acp` 承接非对话 `purpose` 的 `utility()` 后台请求，或实施任何形式的 OAuth 令牌提取、多账号号池、MCP 停泊架空原生工具等类反代逻辑。
+- **禁止**提交本机绝对路径（含用户家目录或应用安装路径）、凭据、令牌或临时调试文件。
+
+---
+
+## 5. Git 提交与变更规范
+
+- 采用 Conventional Commits：`type(scope): short summary`（例如 `feat(session): add sleep-wake reconnect and two-stage cursor`）。
+- 架构或契约调整须同步更新 [docs/](docs/README.md) 对应文档与 `CHANGELOG.md`。
