@@ -112,7 +112,7 @@ test('plugin teardown detaches agent listeners before closing the binding store'
 
   await apply(ctx, {})
   assert.ok(handlers.get('agent/pre-step')?.size > 0)
-  assert.ok(handlers.get('session/event')?.size > 0)
+  assert.equal(handlers.get('session/event')?.size ?? 0, 0)
 
   await disposeAll()
   assert.equal(bindings.state.closed, true)
@@ -130,5 +130,4 @@ test('a failed startup detaches the guard and closes the store', async () => {
   await assert.rejects(apply(ctx, {}), /injected startup failure/)
   assert.equal(bindings.state.closed, true)
   assert.equal(handlers.get('agent/pre-step')?.size ?? 0, 0)
-  assert.equal(handlers.get('session/event')?.size ?? 0, 0)
 })

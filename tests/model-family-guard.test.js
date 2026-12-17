@@ -2,23 +2,25 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { ModelFamilyGuard } from '../src/host/model-family-guard.js'
-import { antigravityNoticeProjectionDefinition } from '../src/host/notice.js'
 
-function tick() {
-  return new Promise(resolve => setTimeout(resolve, 5))
-}
-
-function createHarness({ header = undefined, events = [], hasSnapshot = false } = {}) {
+function createHarness({
+  header = undefined,
+  events = [],
+  hasSnapshot = false,
+  snapshot = { lastAgyModel: 'gemini-4-hydrogen' },
+  sessionHeader = undefined,
+  subagents = undefined,
+} = {}) {
   const handlers = new Map()
   const state = { selection: { provider: 'facet-anthropic', model: 'DeepSeek-V4.1' } }
   const saved = []
   const selects = []
-  const notices = []
   const agent = {
     id: 'session-1',
     options: { provider: 'facet-anthropic', model: 'DeepSeek-V4.1' },
     session: {
       id: 'session-1',
+      header: sessionHeader,
       requestHeader: () => header,
       readEvents: async () => events,
     },
@@ -35,6 +37,10 @@ function createHarness({ header = undefined, events = [], hasSnapshot = false } 
     logger: { warn() {} },
     agents: { get: id => agents.get(id), list: () => [...agents.values()] },
     agentDefaultModel: { async saveSelection(selection) { saved.push(selection) } },
+    get(serviceName) {
+      if (serviceName === 'subagents') return subagents
+      return undefined
+    },
     on(name, handler) {
       const set = handlers.get(name) ?? new Set()
       set.add(handler)
@@ -47,12 +53,10 @@ function createHarness({ header = undefined, events = [], hasSnapshot = false } 
     },
   }
   const store = hasSnapshot
-    ? { hasSnapshot: id => id === agent.id, snapshotBinding: () => ({ lastAgyModel: 'gemini-4-hydrogen' }) }
+    ? { hasSnapshot: id => id === agent.id, snapshotBinding: () => snapshot }
     : { hasSnapshot: () => false, snapshotBinding: () => undefined }
 
-  const guard = new ModelFamilyGuard(ctx, store, {
-    announce: (session, text) => { notices.push(text) },
-  })
+  const guard = new ModelFamilyGuard(ctx, store)
   guard.install()
 
   return {
@@ -62,11 +66,7 @@ function createHarness({ header = undefined, events = [], hasSnapshot = false } 
     state,
     saved,
     selects,
-    notices,
     handlers,
-    emitSessionEvent(event) {
-      for (const handler of [...(handlers.get('session/event') ?? [])]) handler(agent.session, event)
-    },
     emitPreStep(modelSelection) {
       const listener = [...(handlers.get('agent/pre-step') ?? [])][0]
       let nextCalled = 0
@@ -82,89 +82,86 @@ function createHarness({ header = undefined, events = [], hasSnapshot = false } 
 const ANTI = { provider: 'antigravity-acp', model: 'gemini-4-hydrogen' }
 const FACET = { provider: 'facet-anthropic', model: 'DeepSeek-V4.1' }
 
+test('guard installs only agent/pre-step listener (no session/event listener)', () => {
+  const h = createHarness()
+  assert.equal(h.handlers.get('agent/pre-step')?.size, 1)
+  assert.equal(h.handlers.get('session/event')?.size ?? 0, 0)
+})
+
 test('blank session (no binding, no header) is not locked: switching provider is allowed', async () => {
   const h = createHarness()
-  h.state.selection = FACET
-  h.emitSessionEvent({ type: 'model/selection', data: FACET })
-  await tick()
+  const step = h.emitPreStep(FACET)
+  await step.result
+  assert.equal(step.nextCalled(), 1)
   assert.equal(h.selects.length, 0)
-  assert.equal(h.notices.length, 0)
+  assert.equal(h.saved.length, 0)
 })
 
-test('a committed Antigravity session restores lastValid after a switch (delayed microtask)', async () => {
+test('same-family switches are allowed in pre-step', async () => {
+  const h = createHarness({
+    header: { config: ANTI },
+    events: [{ type: 'model/selection', data: ANTI }],
+  })
+  const other = { provider: 'antigravity-acp', model: 'claude-opus-5-5', reasoningEffort: 'high' }
+  const step = h.emitPreStep(other)
+  await step.result
+  assert.equal(step.nextCalled(), 1)
+  assert.equal(h.selects.length, 0)
+  assert.equal(h.saved.length, 0)
+})
+
+test('pre-step mismatch restores single-session selection without saveSelection and throws root LlmError', async () => {
+  const h = createHarness({
+    hasSnapshot: true,
+    snapshot: { lastAgyModel: 'gemini-4-hydrogen', lastReasoningEffort: 'high' },
+    events: [],
+  })
+  h.agent.options = FACET
+  h.state.selection = FACET
+  await assert.rejects(
+    async () => { await h.emitPreStep(FACET).result },
+    error => (
+      error instanceof LlmError &&
+      error.code === 'ACP_MODEL_FAMILY_LOCKED' &&
+      /Use a subagent or start a new Session/.test(error.message)
+    ),
+  )
+  assert.deepEqual(h.selects, [{ provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' }])
+  assert.equal(h.saved.length, 0, 'must never mutate global agentDefaultModel')
+})
+
+test('pre-step mismatch in a subagent session throws distinct subagent LlmError', async () => {
   const h = createHarness({
     hasSnapshot: true,
     events: [{ type: 'model/selection', data: ANTI }],
+    sessionHeader: { origin: 'subagent', delegationDepth: 1 },
   })
-  h.state.selection = FACET
-  h.emitSessionEvent({ type: 'model/selection', data: FACET })
-  assert.equal(h.selects.length, 0, 'no append inside the session/event callback')
-
-  await tick()
-  assert.deepEqual(h.selects.at(-1), ANTI)
-  assert.equal(h.saved.at(-1).model, ANTI.model)
-  assert.match(h.notices.at(-1), /Restored/)
+  await assert.rejects(
+    async () => { await h.emitPreStep(FACET).result },
+    error => (
+      error instanceof LlmError &&
+      error.code === 'ACP_MODEL_FAMILY_LOCKED' &&
+      /subagent Session/.test(error.message) &&
+      !/Use a subagent/.test(error.message)
+    ),
+  )
+  assert.deepEqual(h.selects, [ANTI])
+  assert.equal(h.saved.length, 0)
 })
 
-test('same-family switches are allowed', async () => {
-  const h = createHarness({
-    header: { config: { provider: 'antigravity-acp', model: 'gemini-4-hydrogen' } },
-    events: [{ type: 'model/selection', data: ANTI }],
-  })
-  const other = { provider: 'antigravity-acp', model: 'claude-opus-5-5' }
-  h.state.selection = other
-  h.emitSessionEvent({ type: 'model/selection', data: other })
-  await tick()
-  assert.equal(h.selects.length, 0)
-})
-
-test('pre-step mismatch restores the selection and throws a visible LlmError', async () => {
+test('pre-step mismatch when lastValid is unknown does not select undefined and throws LlmError', async () => {
   const h = createHarness({
     hasSnapshot: true,
-    events: [{ type: 'model/selection', data: ANTI }],
+    snapshot: {},
+    events: [],
   })
-  h.state.selection = FACET
+  h.agent.options = FACET
   await assert.rejects(
     async () => { await h.emitPreStep(FACET).result },
     error => error instanceof LlmError && error.code === 'ACP_MODEL_FAMILY_LOCKED',
   )
-  assert.deepEqual(h.selects.at(-1), ANTI)
-})
-
-test('when lastValid is unknown the microtask path does not select undefined and announces failure', async () => {
-  const h = createHarness({ hasSnapshot: true, events: [] })
-  // no selection event, no header, no lastAgyModel → fallback binding has lastAgyModel though
-  // use a store snapshot that has no lastAgyModel to test the undefined branch
-  h.state.selection = FACET
-  const h2 = createHarness({ hasSnapshot: true, events: [] })
-  h2.agent.options = { provider: 'facet-anthropic', model: 'DeepSeek-V4.1' }
-  h2.state.selection = FACET
-  h2.emitSessionEvent({ type: 'model/selection', data: FACET })
-  await tick()
-  // binding lastAgyModel fallback is used when available (this harness has it)
-  assert.deepEqual(h2.selects.at(-1), ANTI)
-
-  // Without any same-family source, nothing is selected and a failure notice is emitted.
-  const h3 = createHarness({ hasSnapshot: true, events: [] })
-  h3.guard.store.snapshotBinding = () => ({})
-  h3.state.selection = FACET
-  h3.emitSessionEvent({ type: 'model/selection', data: FACET })
-  await tick()
-  assert.equal(h3.selects.length, 0)
-  assert.match(h3.notices.at(-1), /could not restore/)
-  assert.equal(h.notices.length, 0)
-})
-
-test('stale microtask does not override a newer selection', async () => {
-  const h = createHarness({
-    hasSnapshot: true,
-    events: [{ type: 'model/selection', data: ANTI }],
-  })
-  h.state.selection = FACET
-  h.emitSessionEvent({ type: 'model/selection', data: FACET })
-  h.state.selection = { provider: 'antigravity-acp', model: 'gemini-4-hydrogen' }
-  await tick()
   assert.equal(h.selects.length, 0)
+  assert.equal(h.saved.length, 0)
 })
 
 test('dispose stops the guard from reacting', async () => {
@@ -172,27 +169,15 @@ test('dispose stops the guard from reacting', async () => {
     hasSnapshot: true,
     events: [{ type: 'model/selection', data: ANTI }],
   })
+  const retainedListener = [...(h.handlers.get('agent/pre-step') ?? [])][0]
   h.guard.dispose()
-  h.state.selection = FACET
-  h.emitSessionEvent({ type: 'model/selection', data: FACET })
-  await tick()
-  assert.equal(h.selects.length, 0)
-})
-
-test('notice projection folds the carrier record and ignores malformed data', () => {
-  const def = antigravityNoticeProjectionDefinition
-  assert.equal(def.stateVersion, 1)
-  assert.ok(def.stateSchema, 'stateSchema is required')
-  assert.equal(def.init(), null)
-  const state = def.apply(null, {
-    type: 'plugin:antigravity-acp/notice',
-    ignorable: true,
-    seq: 42,
-    data: { text: 'hello' },
+  assert.equal(h.handlers.get('agent/pre-step')?.size ?? 0, 0)
+  let nextCalled = 0
+  await retainedListener({ agent: h.agent, modelSelection: FACET }, () => {
+    nextCalled += 1
+    return Promise.resolve({ kind: 'enter', messages: [] })
   })
-  assert.deepEqual(state, { seq: 42, text: 'hello' })
-  assert.equal(def.apply(state, { type: 'plugin:antigravity-acp/notice', ignorable: true, seq: 43, data: { text: 7 } }), state)
-  assert.equal(def.apply(state, { type: 'plugin:antigravity-acp/notice', ignorable: true, seq: 44, data: {} }), state)
-  assert.equal(def.apply(state, { type: 'plugin:antigravity-acp/notice', seq: 45, data: { text: 'x' } }), state)
-  assert.equal(def.apply(state, { type: 'turn/start', seq: 46, data: {} }), state)
+  assert.equal(nextCalled, 1)
+  assert.equal(h.selects.length, 0)
+  assert.equal(h.saved.length, 0)
 })

@@ -1,5 +1,5 @@
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import { announceNotice } from './notice.js'
+import { isSubagentSession } from './model-utils.js'
 import { PROVIDER } from './usage-projection.js'
 
 const FAMILY_ANTIGRAVITY = 'antigravity'
@@ -24,42 +24,27 @@ function selectionFromHeader(header) {
   return selectionOf(config)
 }
 
-function sameRoute(left, right) {
-  return Boolean(left && right && left.provider === right.provider && left.model === right.model)
-}
-
 /**
- * Model-family lock, rebuilt as a stateless plugin-level guard.
+ * Thin `agent/pre-step`-only model-family lock.
  *
- * - host-level `ctx.on('session/event')` only schedules a recovery microtask
- *   (session append cannot reenter while session/event is being published);
- * - host-level `ctx.on('agent/pre-step')` is the last-resort fallback that
- *   restores the selection and throws a visible LlmError;
- * - family anchors come only from committed facts: binding snapshot or
+ * - Family anchors come only from committed facts: binding snapshot or
  *   `requestHeader()`; pending model/selection never anchors a family.
+ * - On mismatch, restores only the single session's `agent.model.select(lastValid)`
+ *   (never mutates global `agentDefaultModel`) and throws a visible `LlmError`.
  */
 export class ModelFamilyGuard {
-  constructor(ctx, store, options = {}) {
+  constructor(ctx, store) {
     this.ctx = ctx
     this.store = store
     this.active = false
     this.disposers = []
-    this.announce = options.announce ?? ((session, text) => announceNotice(session, text, this.ctx.logger))
   }
 
   install() {
     if (this.active) return
     this.active = true
-
-    const offSession = this.ctx.on('session/event', (session, event) => {
-      try {
-        this.#onSessionEvent(session, event)
-      } catch (error) {
-        this.ctx.logger?.warn?.(`antigravity-acp: model family guard session listener failed: ${String(error)}`)
-      }
-    })
     const offPreStep = this.ctx.on('agent/pre-step', (payload, next) => this.#onPreStep(payload, next))
-    this.disposers.push(offSession, offPreStep)
+    this.disposers.push(offPreStep)
     this.ctx.effect?.(() => () => this.dispose(), 'antigravity-acp: model family guard')
   }
 
@@ -105,59 +90,6 @@ export class ModelFamilyGuard {
     return undefined
   }
 
-  #onSessionEvent(session, event) {
-    if (!this.active || !session || event?.type !== 'model/selection') return
-    const agent = this.ctx.agents?.get?.(session.id)
-    if (!agent) return
-    const anchor = this.#anchor(agent.session ?? session)
-    if (!anchor) return
-    const trigger = selectionOf(event.data)
-    if (!trigger) return
-    if (familyOf(trigger.provider) === anchor) return
-    queueMicrotask(() => { void this.#recover(agent, session.id, trigger) })
-  }
-
-  async #recover(agent, sessionId, trigger) {
-    try {
-      if (!this.active) return
-      if (this.ctx.agents?.get?.(sessionId) !== agent) return
-      if (!sameRoute(agent.model?.current?.(), trigger)) return
-      const anchor = this.#anchor(agent.session)
-      if (!anchor || familyOf(trigger.provider) === anchor) return
-
-      const lastValid = await this.#resolveLastValid(agent, anchor)
-      if (!this.active) return
-      if (this.ctx.agents?.get?.(sessionId) !== agent) return
-      if (!sameRoute(agent.model?.current?.(), trigger)) return
-
-      if (!lastValid) {
-        await this.#announce(agent.session, 'Antigravity ACP could not restore a valid model for this Session. Choose a model in the current family manually, or start a new Session.')
-        return
-      }
-      agent.model.select(lastValid)
-      try {
-        await this.ctx.agentDefaultModel?.saveSelection?.(lastValid)
-      } catch (error) {
-        this.ctx.logger?.warn?.(`antigravity-acp: failed to restore the default model: ${String(error)}`)
-      }
-      await this.#announce(agent.session, this.#restoredText(lastValid))
-    } catch (error) {
-      this.ctx.logger?.warn?.(`antigravity-acp: model family guard recovery failed: ${String(error)}`)
-    }
-  }
-
-  #restoredText(selection) {
-    return `This Session is bound to ${familyOf(selection.provider) === FAMILY_ANTIGRAVITY ? 'Antigravity ACP' : 'DSH-native models'}. Restored ${selection.provider}/${selection.model}. Use a subagent or start a new Session to switch model families.`
-  }
-
-  async #announce(session, text) {
-    try {
-      await this.announce(session, text)
-    } catch (error) {
-      this.ctx.logger?.warn?.(`antigravity-acp: failed to announce the model family notice: ${String(error)}`)
-    }
-  }
-
   /** Most recent committed selection in the anchored family. */
   async #resolveLastValid(agent, anchor) {
     const session = agent.session
@@ -180,7 +112,13 @@ export class ModelFamilyGuard {
 
     if (anchor === FAMILY_ANTIGRAVITY) {
       const binding = this.#snapshotBinding(session?.id)
-      if (binding?.lastAgyModel) return { provider: PROVIDER, model: binding.lastAgyModel }
+      if (binding?.lastAgyModel) {
+        return {
+          provider: PROVIDER,
+          model: binding.lastAgyModel,
+          ...(binding.lastReasoningEffort === undefined ? {} : { reasoningEffort: binding.lastReasoningEffort }),
+        }
+      }
     }
     const options = selectionOf(agent.options)
     if (options && familyOf(options.provider) === anchor) return options
@@ -210,14 +148,21 @@ export class ModelFamilyGuard {
       } catch (error) {
         this.ctx.logger?.warn?.(`antigravity-acp: failed to restore the model in pre-step: ${String(error)}`)
       }
-      void this.ctx.agentDefaultModel?.saveSelection?.(lastValid)?.catch?.(error => {
-        this.ctx.logger?.warn?.(`antigravity-acp: failed to restore the default model: ${String(error)}`)
-      })
+    }
+    const familyLabel = anchor === FAMILY_ANTIGRAVITY ? 'Antigravity ACP' : 'DSH-native models'
+    const subagent = isSubagentSession(agent, this.ctx)
+    if (subagent) {
+      throw new LlmError(
+        lastValid
+          ? `This subagent Session is bound to ${familyLabel}; restored ${lastValid.provider}/${lastValid.model}. Delegate a new subagent with the target model instead of switching model families mid-session.`
+          : `This subagent Session is bound to ${familyLabel}; the selected model ${modelSelection?.provider}/${modelSelection?.model} is not allowed here.`,
+        'ACP_MODEL_FAMILY_LOCKED',
+      )
     }
     throw new LlmError(
       lastValid
-        ? `This Session is bound to ${anchor === FAMILY_ANTIGRAVITY ? 'Antigravity ACP' : 'DSH-native models'}; restored ${lastValid.provider}/${lastValid.model}. Use a subagent or start a new Session to switch model families.`
-        : `This Session is bound to ${anchor === FAMILY_ANTIGRAVITY ? 'Antigravity ACP' : 'DSH-native models'}; the selected model ${modelSelection?.provider}/${modelSelection?.model} is not allowed here.`,
+        ? `This Session is bound to ${familyLabel}; restored ${lastValid.provider}/${lastValid.model}. Use a subagent or start a new Session to switch model families.`
+        : `This Session is bound to ${familyLabel}; the selected model ${modelSelection?.provider}/${modelSelection?.model} is not allowed here. Start a new Session to switch model families.`,
       'ACP_MODEL_FAMILY_LOCKED',
     )
   }

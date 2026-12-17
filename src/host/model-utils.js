@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 
 export const MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024
@@ -100,6 +99,23 @@ export function isAgentMessage(message) {
   return message.source?.kind === 'agent-message'
 }
 
+export function isSubagentSession(agent, ctx) {
+  try {
+    const header = agent?.session?.header
+    if (header?.origin === 'subagent') return true
+    if (Number.isInteger(header?.delegationDepth) && header.delegationDepth > 0) return true
+  } catch {
+    // Fall through to the subagent service lookup.
+  }
+  try {
+    const subagents = ctx?.get?.('subagents')
+    if (!subagents || typeof subagents.rootOf !== 'function' || !agent) return false
+    return subagents.rootOf(agent) !== agent
+  } catch {
+    return false
+  }
+}
+
 export function pendingUserMessages(messages, forwardedHumanCount, isPromptMessage = isHumanMessage) {
   const pending = []
   let humansRemaining = messages.filter(isPromptMessage).length
@@ -116,21 +132,94 @@ export function pendingUserMessages(messages, forwardedHumanCount, isPromptMessa
   return pending
 }
 
+function slicePendingAfter(messages, anchorIdx, isPromptMessage) {
+  let firstPromptIdx = -1
+  for (let i = anchorIdx + 1; i < messages.length; i += 1) {
+    if (isPromptMessage(messages[i])) {
+      firstPromptIdx = i
+      break
+    }
+  }
+  if (firstPromptIdx < 0) return []
+  let lastAssistantIdx = -1
+  for (let i = firstPromptIdx - 1; i > anchorIdx; i -= 1) {
+    if (messages[i]?.role === 'assistant') {
+      lastAssistantIdx = i
+      break
+    }
+  }
+  const start = lastAssistantIdx >= 0 ? lastAssistantIdx + 1 : firstPromptIdx
+  return messages.slice(start).filter(m => m?.role === 'user')
+}
+
+export function resolvePendingMessages(messages, binding, isPromptMessage = isHumanMessage) {
+  if (!binding || (binding.forwardedUserCount === 0 && !binding.lastForwardedMessageId)) {
+    const pending = pendingUserMessages(messages, 0, isPromptMessage)
+    return {
+      pending,
+      pendingPrompts: pending.filter(isPromptMessage),
+      diverged: false,
+      matchedBy: 'initial',
+    }
+  }
+
+  if (binding.lastForwardedMessageId) {
+    const idx = messages.findIndex(m => m?.id === binding.lastForwardedMessageId)
+    if (idx >= 0) {
+      const pending = slicePendingAfter(messages, idx, isPromptMessage)
+      return {
+        pending,
+        pendingPrompts: pending.filter(isPromptMessage),
+        diverged: false,
+        matchedBy: 'message-id',
+      }
+    }
+    let cpIdx = -1
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'user' && messages[i]?.source?.kind === 'compaction-checkpoint') {
+        cpIdx = i
+        break
+      }
+    }
+    if (cpIdx >= 0) {
+      const pending = slicePendingAfter(messages, cpIdx, isPromptMessage)
+      return {
+        pending,
+        pendingPrompts: pending.filter(isPromptMessage),
+        diverged: false,
+        matchedBy: 'compaction-checkpoint',
+      }
+    }
+    return {
+      pending: [],
+      pendingPrompts: [],
+      diverged: true,
+      matchedBy: 'diverged',
+    }
+  }
+
+  const userMessages = messages.filter(isPromptMessage)
+  if (userMessages.length < binding.forwardedUserCount) {
+    return {
+      pending: [],
+      pendingPrompts: [],
+      diverged: true,
+      matchedBy: 'diverged',
+    }
+  }
+  const pending = pendingUserMessages(messages, binding.forwardedUserCount, isPromptMessage)
+  return {
+    pending,
+    pendingPrompts: pending.filter(isPromptMessage),
+    diverged: false,
+    matchedBy: 'count-fallback',
+  }
+}
+
 export function hasActiveImages(messages) {
   return messages.some(message =>
     message.content.some(block => block.type === 'image' && block.offloaded !== true),
   )
-}
-
-function canonicalBlock(block) {
-  if (block?.type === 'image' && block.attachment?.attachmentId) {
-    return { type: 'image', attachmentId: block.attachment.attachmentId }
-  }
-  return block
-}
-
-export function messageSignature(message) {
-  return createHash('sha256').update(JSON.stringify(message.content.map(canonicalBlock))).digest('hex')
 }
 
 function utilityImageSummary(attachment) {
