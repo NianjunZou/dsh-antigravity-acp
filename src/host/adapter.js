@@ -1,16 +1,20 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
-import { RequestError } from '@agentclientprotocol/sdk'
 import { buildCatalogFromSession } from './catalog.js'
 import {
   CONFIG_KEYS,
   configValueEqual,
+  DEFAULT_CANCEL_WAIT_MS,
   DEFAULT_CONTEXT_WINDOW,
-  DEFAULT_MAX_PROMPT_BYTES,
+  DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
+  DEFAULT_FORCE_EXIT_WAIT_MS,
+  DEFAULT_SLEEP_CHECK_INTERVAL_MS,
+  DEFAULT_SLEEP_DRIFT_THRESHOLD_MS,
+  DEFAULT_STALL_TIMEOUT_MS,
   snapshotConfig,
 } from './config.js'
 import { isLocalDeployment } from './deployment.js'
 import { openDshToolBridge } from './dsh-tool-bridge.js'
-import { AntigravityError } from './errors.js'
+import { AntigravityError, classifyAcpError, isAuthRequired } from './errors.js'
 import {
   buildPromptBlocks,
   hasActiveImages,
@@ -18,7 +22,6 @@ import {
   isHumanMessage,
   MAX_SINGLE_IMAGE_BYTES,
   resolvePendingMessages,
-  utilityPrompt,
 } from './model-utils.js'
 import { NativeAcpSession } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
@@ -58,16 +61,10 @@ function formatCompactSummary(result) {
   return 'Compacted Antigravity conversation history.'
 }
 
-function classify(error) {
+function classify(error, { stderrTail = '', lastSummary = '' } = {}) {
   if (error instanceof LlmError) return error
-  if (error instanceof AntigravityError) return failure(error.message, error.code)
-  if (error instanceof RequestError) {
-    if (error.code === -32000) {
-      return failure('Sign in with the official agy outside DSH, then retry. This plugin never starts authentication.', 'ACP_AUTH_REQUIRED')
-    }
-    return failure(`Antigravity rejected the ACP request (${error.code}).`, 'ACP_RPC_ERROR')
-  }
-  return failure('Antigravity disconnected. Reopen the Session and check the agy history before retrying.', 'ACP_DISCONNECTED')
+  const classified = classifyAcpError(error, { stderrTail, lastSummary })
+  return failure(classified.message, classified.code)
 }
 
 
@@ -132,8 +129,31 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.subagentIdleTtlMs = options.subagentIdleTtlMs ?? SUBAGENT_SESSION_IDLE_TTL_MS
     this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
     this.onModelsUpdated = options.onModelsUpdated
+    this.now = options.now ?? (() => Date.now())
+    this.firstActivityTimeoutMs = options.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS
+    this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
+    this.cancelWaitMs = options.cancelWaitMs ?? DEFAULT_CANCEL_WAIT_MS
+    this.disposeController = new AbortController()
     this.disposed = false
     this.tasks = new Set()
+
+    const sleepCheckIntervalMs = options.sleepCheckIntervalMs ?? DEFAULT_SLEEP_CHECK_INTERVAL_MS
+    const sleepDriftThresholdMs = options.sleepDriftThresholdMs ?? DEFAULT_SLEEP_DRIFT_THRESHOLD_MS
+    let lastSleepTick = this.now()
+    if (sleepCheckIntervalMs > 0 && Number.isFinite(sleepCheckIntervalMs)) {
+      this.sleepTimer = setInterval(() => {
+        const currentNow = this.now()
+        if (currentNow - lastSleepTick > sleepDriftThresholdMs) {
+          for (const [id, session] of this.sessions) {
+            if ((this.activePrompts.get(id) ?? 0) === 0) {
+              session.staleAfterSleep = true
+            }
+          }
+        }
+        lastSleepTick = currentNow
+      }, sleepCheckIntervalMs)
+      this.sleepTimer.unref?.()
+    }
   }
 
   providerInfo(provider) {
@@ -303,7 +323,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   reusableDiscoverySession(config) {
     if (this.preferFreshDiscovery) return undefined
     for (const session of this.sessions.values()) {
-      if (!session?.process || session.disconnected) continue
+      if (!session?.process || session.disconnected || session.staleAfterSleep) continue
       if (session.config?.sandbox !== config.sandbox
         || session.config?.autoApproveTools !== config.autoApproveTools
         || session.config?.stripHostProxyEnv !== config.stripHostProxyEnv) continue
@@ -316,6 +336,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
   async discover(config = snapshotConfig(this.config)) {
     this.assertDeployment(config)
+    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
     if (this.catalog) return this.catalog
     const generation = this.configGeneration
     const liveSession = this.reusableDiscoverySession(config)
@@ -331,6 +352,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         agent: undefined,
         approval: undefined,
         cwd: process.cwd(),
+        firstActivityTimeoutMs: this.firstActivityTimeoutMs,
+        stallTimeoutMs: this.stallTimeoutMs,
+        cancelWaitMs: this.cancelWaitMs,
+        now: this.now,
+        signal: this.disposeController.signal,
         logger: this.ctx.logger,
       })
       try {
@@ -349,7 +375,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       return catalog
     } catch (error) {
       if (this.discovery === discovery) this.discovery = undefined
-      throw classify(error)
+      throw classify(error, { stderrTail: error?.stderrTail ?? '' })
     }
   }
 
@@ -385,34 +411,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  async *utility(options, config, generation) {
-    this.assertGeneration(generation)
-    if (options.purpose === 'session-title') {
-      throw failure('DSH handles session titles directly for Antigravity ACP sessions.', 'ACP_TITLE_DISABLED')
-    }
-    const session = await NativeAcpSession.start({
-      runtime: this.ctx.subprocess,
-      config,
-      agent: undefined,
-      approval: undefined,
-      cwd: process.cwd(),
-      onContextWindow: (model, size) => this.recordContextWindow(model, size),
-      logger: this.ctx.logger,
-    })
-    try {
-      this.assertGeneration(generation)
-      await session.applySelection(options.model, options.reasoningEffort)
-      this.assertGeneration(generation)
-      const prompt = utilityPrompt(options)
-      if (Buffer.byteLength(prompt, 'utf8') > DEFAULT_MAX_PROMPT_BYTES) {
-        throw failure('The Antigravity utility request is too large. Shorten the conversation or utility input.', 'ACP_PROMPT_TOO_LARGE')
-      }
-      yield* session.prompt(prompt, options.signal)
-    } finally {
-      await session.close()
-    }
-  }
-
   stream(options) {
     return this.streamWithConfig(options, snapshotConfig(this.config), this.configGeneration)
   }
@@ -422,12 +420,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.assertDeployment(config)
     const endTask = this.beginTask()
     try {
-    if (options.purpose === 'compaction') {
-      throw failure('DSH compaction is not supported for an Antigravity-bound Session. Use /compact instead.', 'ACP_UNSUPPORTED_PURPOSE')
-    }
     if (options.purpose !== undefined || options.sessionId === undefined) {
-      yield* this.utility(options, config, generation)
-      return
+      throw failure(
+        'Antigravity ACP only serves main conversations and subagents, not host background utility requests.',
+        'ACP_UTILITY_DISABLED',
+      )
     }
     const sessionId = options.sessionId
     const agent = this.ctx.agents.get(sessionId)
@@ -458,10 +455,28 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
+    const cachedBeforeAcquire = this.sessions.get(sessionId)
+    const wasReused = Boolean(
+      cachedBeforeAcquire?.process
+      && !cachedBeforeAcquire?.disconnected
+      && !cachedBeforeAcquire?.staleAfterSleep,
+    )
     this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
     this.clearIdleTimer(sessionId)
+    let commitPromise
     try {
-      session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation })
+      session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
+      this.assertGeneration(generation)
+      if (!binding) {
+        binding = {
+          agySessionId: session.sessionId,
+          cwd,
+          forwardedUserCount: 0,
+          updatedAt: this.now(),
+        }
+        await this.store.put(sessionId, binding)
+        this.assertGeneration(generation)
+      }
       if (hasActiveImages(pendingHumanMessages) && !session.promptCapabilities?.image) {
         throw failure('This Antigravity CLI version does not support image attachments.', 'ACP_IMAGE_UNSUPPORTED')
       }
@@ -479,27 +494,73 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       }
       this.assertGeneration(generation)
       if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
-      try {
-        await session.applySelection(options.model, options.reasoningEffort)
-        this.assertGeneration(generation)
+
+      const commitCursor = () => {
+        if (commitPromise) return commitPromise
         const lastForwardedMessageId = pendingHumanMessages.at(-1)?.id
-        binding = {
+        const nextBinding = {
+          ...binding,
           agySessionId: session.sessionId,
           cwd,
           forwardedUserCount: previousCount + pendingHumanMessages.length,
           ...(lastForwardedMessageId ? { lastForwardedMessageId } : {}),
           ...(options.model ? { lastAgyModel: options.model } : {}),
           ...(options.reasoningEffort ? { lastReasoningEffort: options.reasoningEffort } : {}),
-          ...(binding?.lastSummary ? { lastSummary: binding.lastSummary } : {}),
-          updatedAt: Date.now(),
+          updatedAt: this.now(),
         }
-        await this.store.put(sessionId, binding)
+        binding = nextBinding
+        commitPromise = this.#track(
+          Promise.resolve()
+            .then(() => this.store.put(sessionId, nextBinding))
+            .catch(error => {
+              this.ctx.logger?.warn?.(`antigravity-acp: failed to commit prompt cursor: ${String(error)}`)
+            }),
+        )
+        return commitPromise
+      }
+
+      const runTurn = async function* () {
+        await session.applySelection(options.model, options.reasoningEffort)
         this.assertGeneration(generation)
-        yield* session.prompt(promptBlocks, options.signal)
+        yield* session.prompt(promptBlocks, options.signal, { onFirstActivity: commitCursor })
+        await commitCursor()
+      }.bind(this)
+
+      try {
+        yield* runTurn()
       } catch (error) {
-        throw classify(error)
+        const canAutoHeal = wasReused
+          && error?.zeroActivity !== false
+          && !(error instanceof LlmError)
+          && !isAuthRequired(error)
+          && !options.signal?.aborted
+          && !this.disposed
+          && generation === this.configGeneration
+        if (!canAutoHeal) {
+          throw classify(error, {
+            stderrTail: error?.stderrTail ?? session?.process?.stderrTail ?? '',
+            lastSummary: binding?.lastSummary ?? '',
+          })
+        }
+        await (session.forceClose?.() ?? session.close?.())
+        if (this.sessions.get(sessionId) === session) {
+          this.sessions.delete(sessionId)
+          this.sessionMeta.delete(sessionId)
+        }
+        session = undefined
+        try {
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
+          this.assertGeneration(generation)
+          yield* runTurn()
+        } catch (retryError) {
+          throw classify(retryError, {
+            stderrTail: retryError?.stderrTail ?? session?.process?.stderrTail ?? '',
+            lastSummary: binding?.lastSummary ?? '',
+          })
+        }
       }
     } finally {
+      if (commitPromise) await commitPromise
       this.releaseSessionPrompt(sessionId, session)
     }
     } finally {
@@ -530,14 +591,17 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return bridges
   }
 
-  async acquireSession({ sessionId, agent, cwd, binding, config, generation }) {
+  async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal }) {
     let session = this.sessions.get(sessionId)
-    if (!session?.process || session.disconnected) {
+    if (!session?.process || session.disconnected || session.staleAfterSleep) {
       if (session) {
         this.sessions.delete(sessionId)
         this.sessionMeta.delete(sessionId)
         await session.close()
       }
+      const startSignal = signal
+        ? AbortSignal.any([this.disposeController.signal, signal])
+        : this.disposeController.signal
       const bridges = await this.#openBridges({ agent, config })
       try {
         session = await NativeAcpSession.start({
@@ -548,6 +612,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           cwd,
           sessionId: binding?.agySessionId,
           bridges,
+          firstActivityTimeoutMs: this.firstActivityTimeoutMs,
+          stallTimeoutMs: this.stallTimeoutMs,
+          cancelWaitMs: this.cancelWaitMs,
+          now: this.now,
+          signal: startSignal,
           onContextWindow: (model, size, activeAgent) => this.recordContextWindow(model, size, activeAgent),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
@@ -561,8 +630,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         })
         this.assertGeneration(generation)
       } catch (error) {
-        await Promise.allSettled([session?.close(), ...bridges.map(bridge => bridge.close())])
-        throw classify(error)
+        await Promise.allSettled([
+          this.disposed ? (session?.forceClose?.() ?? session?.close?.()) : session?.close?.(),
+          ...bridges.map(bridge => bridge.close()),
+        ])
+        throw classify(error, {
+          stderrTail: error?.stderrTail ?? session?.process?.stderrTail ?? '',
+          lastSummary: binding?.lastSummary ?? '',
+        })
       }
       this.sessionMeta.set(sessionId, { isSubagent: isSubagentAgent(this.ctx, agent) })
       this.touchSession(sessionId, session)
@@ -626,7 +701,15 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.clearIdleTimer(sessionId)
       let session
       try {
-        session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation })
+        session = await this.acquireSession({
+          sessionId,
+          agent,
+          cwd,
+          binding,
+          config,
+          generation,
+          signal: operationSignal,
+        })
         const selection = agent.model?.current?.()
         if (selection?.provider === PROVIDER && selection.model) {
           await session.applySelection(selection.model, selection.reasoningEffort)
@@ -642,7 +725,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         return { kind: 'success', text: formatCompactSummary(result) }
       } catch (error) {
         if (operationSignal?.aborted) return { kind: 'error', text: 'Antigravity compaction cancelled.' }
-        const classified = classify(error)
+        const classified = classify(error, {
+          stderrTail: error?.stderrTail ?? session?.process?.stderrTail ?? '',
+          lastSummary: binding?.lastSummary ?? '',
+        })
         return { kind: 'error', text: classified.message }
       } finally {
         this.releaseSessionPrompt(sessionId, session)
@@ -692,17 +778,42 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   async dispose() {
     this.disposed = true
     this.configGeneration += 1
+    this.disposeController.abort(new AntigravityError('ACP_DISPOSED', 'Antigravity adapter has been disposed.'))
+    if (this.sleepTimer) {
+      clearInterval(this.sleepTimer)
+      this.sleepTimer = undefined
+    }
     for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
     this.sessionMeta.clear()
-    await Promise.allSettled([
-      ...sessions.map(session => session.close()),
+
+    const deadline = Date.now() + DEFAULT_FORCE_EXIT_WAIT_MS
+    const boundedWait = async promise => {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      let timer
+      try {
+        await Promise.race([
+          promise,
+          new Promise(resolve => {
+            timer = setTimeout(resolve, remaining)
+            timer.unref?.()
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    await boundedWait(Promise.allSettled([
+      ...sessions.map(session => session.forceClose?.() ?? session.close?.()),
       ...this.retiring,
-    ])
+      ...(this.discovery ? [this.discovery] : []),
+    ]))
     this.retiring.clear()
     for (let round = 0; round < 3 && this.tasks.size > 0; round += 1) {
-      await Promise.allSettled([...this.tasks])
+      await boundedWait(Promise.allSettled([...this.tasks]))
     }
   }
 }

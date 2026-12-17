@@ -1,10 +1,66 @@
 import { Readable, Writable } from 'node:stream'
 import { client, methods, ndJsonStream } from '@agentclientprotocol/sdk'
 import manifest from '../../package.json' with { type: 'json' }
-import { DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_STOP_GRACE_MS, resolveBinaryPath } from './config.js'
+import {
+  DEFAULT_FORCE_EXIT_WAIT_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_STOP_GRACE_MS,
+  resolveBinaryPath,
+} from './config.js'
 import { AntigravityError } from './errors.js'
 
 const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
+export const MAX_STDERR_TAIL_BYTES = 8192
+
+function createStderrTailBuffer(maxBytes = MAX_STDERR_TAIL_BYTES) {
+  const chunks = []
+  let totalBytes = 0
+  return {
+    push(chunk) {
+      if (chunk == null) return
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : chunk instanceof Uint8Array
+          ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+          : Buffer.from(String(chunk), 'utf8')
+      if (buf.length === 0) return
+      if (buf.length >= maxBytes) {
+        chunks.length = 0
+        chunks.push(buf.subarray(buf.length - maxBytes))
+        totalBytes = maxBytes
+        return
+      }
+      chunks.push(buf)
+      totalBytes += buf.length
+      while (totalBytes > maxBytes && chunks.length > 0) {
+        const excess = totalBytes - maxBytes
+        const head = chunks[0]
+        if (head.length <= excess) {
+          chunks.shift()
+          totalBytes -= head.length
+        } else {
+          chunks[0] = head.subarray(excess)
+          totalBytes -= excess
+        }
+      }
+    },
+    read() {
+      if (chunks.length === 0) return ''
+      return Buffer.concat(chunks, totalBytes).toString('utf8')
+    },
+  }
+}
+
+function attachStderrTail(error, tail) {
+  if (tail && error && typeof error === 'object' && !error.stderrTail) {
+    try {
+      error.stderrTail = tail
+    } catch {
+      // Ignore frozen or non-extensible errors.
+    }
+  }
+  return error
+}
 
 /**
  * Build the `agy acp` argument list for one configuration generation.
@@ -33,28 +89,59 @@ export class AcpProcess {
   #connection
   #config
   #disposal
+  #forcedDisposal
+  #fullyDisposed = false
+  #exited = false
   #onExit
+  #stderrTailBuffer
+  #cleanupStderr
   initializeResult
 
-  constructor(child, connection, config, onExit) {
+  constructor(child, connection, config, onExit, { stderrTailBuffer, cleanupStderr } = {}) {
     this.#child = child
     this.#connection = connection
     this.#config = config
     this.#onExit = onExit
+    this.#stderrTailBuffer = stderrTailBuffer
+    this.#cleanupStderr = cleanupStderr
     void child.done.then(
-      () => {
-        connection.close()
-        this.#onExit()
-      },
-      () => {
-        connection.close()
-        this.#onExit()
-      },
+      () => this.#notifyExit(),
+      () => this.#notifyExit(),
+    )
+    void child.done.finally(() => this.#cleanupStderr?.())
+    void connection.closed?.then?.(
+      () => this.#notifyExit(),
+      () => this.#notifyExit(),
     )
   }
 
-  static async start({ runtime, config, cwd, onUpdate, onPermission, onExit }) {
+  #notifyExit() {
+    if (this.#exited) return
+    this.#exited = true
+    try {
+      this.#connection.close()
+    } catch {
+      // Ignore errors when closing an already-closed connection.
+    }
+    this.#onExit?.()
+  }
+
+  get stderrTail() {
+    return this.#stderrTailBuffer?.read?.() ?? ''
+  }
+
+  get supportsLoadSession() {
+    return this.initializeResult?.agentCapabilities?.loadSession === true
+  }
+
+  static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal }) {
+    if (signal?.aborted) {
+      throw new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.')
+    }
     const executable = await runtime.resolveExecutable(resolveBinaryPath())
+    if (signal?.aborted) {
+      throw new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.')
+    }
     const args = acpArguments(config)
     const env = buildSubprocessEnv(config)
     const child = runtime.spawn({
@@ -64,26 +151,51 @@ export class AcpProcess {
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: DEFAULT_STOP_GRACE_MS,
     })
-    if (!child.stdin || !child.stdout) {
-      child.terminate()
-      await child.waitForExit()
-      throw new AntigravityError('ACP_STDIO_UNAVAILABLE', 'Antigravity did not expose ACP standard streams.')
+    const stderrTailBuffer = createStderrTailBuffer()
+    const onStderrData = chunk => { stderrTailBuffer.push(chunk) }
+    let stderrAttached = false
+    const cleanupStderr = () => {
+      if (!stderrAttached) return
+      stderrAttached = false
+      if (typeof child.stderr?.removeListener === 'function') {
+        child.stderr.removeListener('data', onStderrData)
+      } else {
+        child.stderr?.removeAllListeners?.()
+      }
     }
-    child.stderr?.resume()
+    if (child.stderr && typeof child.stderr.on === 'function') {
+      stderrAttached = true
+      child.stderr.on('data', onStderrData)
+    } else {
+      child.stderr?.resume?.()
+    }
+    if (!child.stdin || !child.stdout) {
+      try {
+        child.terminate()
+        await child.waitForExit(AbortSignal.timeout(DEFAULT_FORCE_EXIT_WAIT_MS)).catch(() => false)
+        const error = new AntigravityError('ACP_STDIO_UNAVAILABLE', 'Antigravity did not expose ACP standard streams.')
+        attachStderrTail(error, stderrTailBuffer.read())
+        throw error
+      } finally {
+        cleanupStderr()
+      }
+    }
     let connection
+    let proc
     try {
       const app = client({ name: manifest.name })
         .onNotification(methods.client.session.update, ({ params }) => {
           onUpdate(params)
         })
-        .onRequest(methods.client.session.requestPermission, ({ params }) => onPermission(params))
+        .onRequest(methods.client.session.requestPermission, ({ params, signal: rpcSignal }) =>
+          onPermission(params, rpcSignal))
       connection = app.connect(
         ndJsonStream(
           Writable.toWeb(child.stdin),
           Readable.toWeb(child.stdout),
         ),
       )
-      const proc = new AcpProcess(child, connection, config, onExit)
+      proc = new AcpProcess(child, connection, config, onExit, { stderrTailBuffer, cleanupStderr })
       proc.initializeResult = await proc.#request(
         methods.agent.initialize,
         {
@@ -95,24 +207,46 @@ export class AcpProcess {
           },
         },
         DEFAULT_REQUEST_TIMEOUT_MS,
+        signal,
       )
       return proc
     } catch (error) {
-      connection?.close()
-      child.stdin.end()
       try {
-        await child.waitForExit(AbortSignal.timeout(DEFAULT_STOP_GRACE_MS))
-      } catch {
-        child.terminate()
-        await child.waitForExit()
+        if (proc) {
+          if (signal?.aborted) {
+            await proc.forceTerminate()
+          } else {
+            await proc.dispose()
+          }
+        } else {
+          try { connection?.close() } catch {}
+          if (signal?.aborted) {
+            child.terminate()
+            await child.waitForExit(AbortSignal.timeout(DEFAULT_FORCE_EXIT_WAIT_MS)).catch(() => false)
+          } else {
+            try { child.stdin.end() } catch {}
+            const exited = await child.waitForExit(AbortSignal.timeout(DEFAULT_STOP_GRACE_MS)).catch(() => false)
+            if (!exited) {
+              child.terminate()
+              await child.waitForExit(AbortSignal.timeout(DEFAULT_FORCE_EXIT_WAIT_MS)).catch(() => false)
+            }
+          }
+        }
       } finally {
-        child.stderr?.removeAllListeners()
+        cleanupStderr()
       }
+      attachStderrTail(error, stderrTailBuffer.read())
       throw error
     }
   }
 
   async #request(method, params, timeoutMs, signal) {
+    if (signal?.aborted) {
+      throw attachStderrTail(
+        new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.'),
+        this.stderrTail,
+      )
+    }
     let timer
     let onAbort
     const interruption = new Promise((_, reject) => {
@@ -122,42 +256,47 @@ export class AcpProcess {
       if (signal) {
         onAbort = () => reject(new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.'))
         signal.addEventListener('abort', onAbort, { once: true })
-        if (signal.aborted) onAbort()
       }
     })
     try {
       return await Promise.race([this.#connection.agent.request(method, params), interruption])
+    } catch (error) {
+      attachStderrTail(error, this.stderrTail)
+      throw error
     } finally {
       clearTimeout(timer)
       if (onAbort) signal?.removeEventListener('abort', onAbort)
     }
   }
 
-  newSession(cwd, mcpServers = []) {
-    return this.#request(methods.agent.session.new, { cwd, mcpServers }, DEFAULT_REQUEST_TIMEOUT_MS)
+  newSession(cwd, mcpServers = [], signal) {
+    return this.#request(methods.agent.session.new, { cwd, mcpServers }, DEFAULT_REQUEST_TIMEOUT_MS, signal)
   }
 
-  resumeSession(sessionId, cwd, mcpServers = []) {
+  resumeSession(sessionId, cwd, mcpServers = [], signal) {
     return this.#request(
       methods.agent.session.resume,
       { sessionId, cwd, mcpServers },
       DEFAULT_REQUEST_TIMEOUT_MS,
+      signal,
     )
   }
 
-  loadSession(sessionId, cwd, mcpServers = []) {
+  loadSession(sessionId, cwd, mcpServers = [], signal) {
     return this.#request(
       methods.agent.session.load,
       { sessionId, cwd, mcpServers },
       DEFAULT_REQUEST_TIMEOUT_MS,
+      signal,
     )
   }
 
-  setConfigOption(sessionId, configId, value) {
+  setConfigOption(sessionId, configId, value, signal) {
     return this.#request(
       methods.agent.session.setConfigOption,
       { sessionId, configId, value },
       DEFAULT_REQUEST_TIMEOUT_MS,
+      signal,
     )
   }
 
@@ -186,18 +325,35 @@ export class AcpProcess {
 
   async dispose() {
     this.#disposal ??= (async () => {
-      this.#connection.close()
-      this.#child.stdin?.end()
-      let exited = false
       try {
-        exited = await this.#child.waitForExit(AbortSignal.timeout(DEFAULT_STOP_GRACE_MS))
-      } finally {
+        try { this.#connection.close() } catch {}
+        try { this.#child.stdin?.end?.() } catch {}
+        const exited = await this.#child.waitForExit(AbortSignal.timeout(DEFAULT_STOP_GRACE_MS)).catch(() => false)
         if (!exited) {
           this.#child.terminate()
-          await this.#child.waitForExit()
+          await this.#child.waitForExit(AbortSignal.timeout(DEFAULT_FORCE_EXIT_WAIT_MS)).catch(() => false)
         }
+        this.#fullyDisposed = true
+      } finally {
+        this.#cleanupStderr?.()
       }
     })()
     return this.#disposal
+  }
+
+  async forceTerminate() {
+    if (this.#fullyDisposed) return this.#disposal
+    this.#forcedDisposal ??= (async () => {
+      try {
+        try { this.#connection.close() } catch {}
+        this.#child.terminate()
+        await this.#child.waitForExit(AbortSignal.timeout(DEFAULT_FORCE_EXIT_WAIT_MS)).catch(() => false)
+        this.#fullyDisposed = true
+      } finally {
+        this.#cleanupStderr?.()
+      }
+    })()
+    this.#disposal ??= this.#forcedDisposal
+    return this.#forcedDisposal
   }
 }

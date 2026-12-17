@@ -1,5 +1,6 @@
 import { buildSubprocessEnv } from './acp-process.js'
 import {
+  DEFAULT_FORCE_EXIT_WAIT_MS,
   DEFAULT_QUOTA_FRESH_MS,
   DEFAULT_QUOTA_STALE_MAX_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -158,7 +159,17 @@ export class AntigravityQuotaService {
     this.inFlightGeneration = 0
     this.generation = 0
     this.activeControllers = new Set()
+    this.pendingWrites = new Set()
     this.disposed = false
+  }
+
+  #trackWrite(promise, label) {
+    if (!promise || typeof promise.then !== 'function') return
+    const tracked = promise.catch(error => {
+      this.ctx.logger?.warn?.(`antigravity-acp: ${label}: ${String(error)}`)
+    })
+    this.pendingWrites.add(tracked)
+    void tracked.finally(() => { this.pendingWrites.delete(tracked) })
   }
 
   #loadPersistedCache() {
@@ -177,7 +188,7 @@ export class AntigravityQuotaService {
     this.generation += 1
     this.cached = undefined
     if (clearPersisted) {
-      void this.store?.clearQuotaCache?.()?.catch?.(() => {})
+      this.#trackWrite(this.store?.clearQuotaCache?.(), 'failed to clear quota cache')
     }
   }
 
@@ -203,9 +214,7 @@ export class AntigravityQuotaService {
       quota => {
         if (!this.disposed && generation === this.generation) {
           this.cached = quota
-          void this.store?.putQuotaCache?.(quota)?.catch?.(error => {
-            this.ctx.logger?.warn?.(`antigravity-acp: failed to persist quota cache: ${String(error)}`)
-          })
+          this.#trackWrite(this.store?.putQuotaCache?.(quota), 'failed to persist quota cache')
         }
         return quota
       },
@@ -309,7 +318,7 @@ export class AntigravityQuotaService {
       const [stdout, stderr] = await Promise.all([
         readStreamText(child.stdout),
         readStreamText(child.stderr),
-        child.waitForExit(),
+        child.waitForExit(AbortSignal.timeout(DEFAULT_FORCE_EXIT_WAIT_MS)).catch(() => false),
       ])
       if (timedOut) {
         const error = new Error('Timed out while querying Antigravity quota.')
@@ -367,11 +376,25 @@ export class AntigravityQuotaService {
     }
   }
 
-  dispose() {
+  async dispose() {
     this.disposed = true
     this.generation += 1
     this.cached = undefined
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
+    const pending = [this.inFlight, ...this.pendingWrites].filter(Boolean)
+    if (pending.length === 0) return
+    let timer
+    try {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, DEFAULT_FORCE_EXIT_WAIT_MS)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }

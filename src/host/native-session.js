@@ -1,5 +1,11 @@
 import { AcpProcess } from './acp-process.js'
 import { resolveTargetEffort } from './catalog.js'
+import {
+  DEFAULT_CANCEL_WAIT_MS,
+  DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
+  DEFAULT_STALL_TIMEOUT_MS,
+} from './config.js'
+import { AntigravityError, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
 import {
   buildContextPressureUsage,
@@ -12,9 +18,15 @@ const cancelledPermission = { outcome: { outcome: 'cancelled' } }
 
 /** One persistent agy session bound to a native DSH Session. */
 export class NativeAcpSession {
+  #wakeTurn
+
   constructor({
     runtime, config, agent, approval, session, process, cwd,
     bridges = [], onContextWindow, estimateMessage, logger,
+    firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
+    stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
+    cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
+    now = () => Date.now(),
   }) {
     this.runtime = runtime
     this.config = config
@@ -30,10 +42,20 @@ export class NativeAcpSession {
     this.onContextWindow = onContextWindow
     this.estimateMessage = estimateMessage
     this.logger = logger
+    this.firstActivityTimeoutMs = firstActivityTimeoutMs
+    this.stallTimeoutMs = stallTimeoutMs
+    this.cancelWaitMs = cancelWaitMs
+    this.now = now
     this.inTurn = false
     this.lastUsage = undefined
     this.disconnected = undefined
     this.activeUpdate = undefined
+    this.staleAfterSleep = false
+    this.replaying = false
+    this.pendingPermissions = 0
+    this.receivedAnyActivity = false
+    this.hasSideEffects = false
+    this.lastActivityAt = 0
   }
 
   get currentModel() {
@@ -62,29 +84,75 @@ export class NativeAcpSession {
   static async start({
     runtime, config, agent, approval, cwd, sessionId,
     bridges = [], onDisconnect, onContextWindow, estimateMessage, logger,
+    firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
     let session
     let proc
+    let replaying = false
+    let replayedConfigOptions
     try {
       proc = await AcpProcess.start({
         runtime,
         config,
         cwd,
-        onUpdate: params => session?.handleUpdate(params),
-        onPermission: params => session ? session.onPermission(params) : cancelledPermission,
+        signal,
+        onUpdate: params => {
+          if (replaying) {
+            if (params?.sessionId === sessionId
+              && params.update?.sessionUpdate === 'config_option_update'
+              && Array.isArray(params.update.configOptions)) {
+              replayedConfigOptions = params.update.configOptions
+            }
+            return
+          }
+          session?.handleUpdate(params)
+        },
+        onPermission: (params, rpcSignal) =>
+          session ? session.onPermission(params, rpcSignal) : cancelledPermission,
         onExit: () => {
           if (session) {
-            session.disconnected = new Error('Antigravity disconnected')
+            const err = new Error('Antigravity disconnected')
+            const tail = proc?.stderrTail ?? ''
+            if (tail) err.stderrTail = tail
+            session.handleDisconnect(err)
             onDisconnect?.(session)
           }
           void Promise.allSettled(activeBridges.map(bridge => bridge.close()))
         },
       })
       const mcpServers = activeBridges.map(bridge => bridge.mcpServer)
-      const response = sessionId
-        ? await proc.resumeSession(sessionId, cwd, mcpServers)
-        : await proc.newSession(cwd, mcpServers)
+      let response
+      if (sessionId) {
+        try {
+          const resumed = await proc.resumeSession(sessionId, cwd, mcpServers, signal)
+          response = {
+            ...(resumed && typeof resumed === 'object' ? resumed : {}),
+            sessionId: resumed?.sessionId ?? sessionId,
+          }
+        } catch (resumeError) {
+          if (!isAuthRequired(resumeError) && proc.supportsLoadSession && !signal?.aborted) {
+            replaying = true
+            try {
+              const loaded = await proc.loadSession(sessionId, cwd, mcpServers, signal)
+              const configOptions = Array.isArray(loaded?.configOptions) && loaded.configOptions.length > 0
+                ? loaded.configOptions
+                : replayedConfigOptions
+              response = {
+                ...(loaded && typeof loaded === 'object' ? loaded : {}),
+                sessionId: loaded?.sessionId ?? sessionId,
+                ...(configOptions ? { configOptions } : {}),
+              }
+            } finally {
+              replaying = false
+            }
+          } else {
+            throw resumeError
+          }
+        }
+      } else {
+        response = await proc.newSession(cwd, mcpServers, signal)
+      }
       session = new NativeAcpSession({
         runtime,
         config,
@@ -97,12 +165,24 @@ export class NativeAcpSession {
         onContextWindow,
         estimateMessage,
         logger,
+        firstActivityTimeoutMs,
+        stallTimeoutMs,
+        cancelWaitMs,
+        now,
       })
       return session
     } catch (error) {
-      await Promise.allSettled([proc?.dispose(), ...activeBridges.map(bridge => bridge.close())])
+      await Promise.allSettled([
+        proc?.forceTerminate?.() ?? proc?.dispose?.(),
+        ...activeBridges.map(bridge => bridge.close()),
+      ])
       throw error
     }
+  }
+
+  handleDisconnect(error = new Error('Antigravity disconnected')) {
+    this.disconnected ??= error
+    this.#wakeTurn?.()
   }
 
   handleUpdate(params) {
@@ -110,22 +190,30 @@ export class NativeAcpSession {
     if (params.update?.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
       this.configOptions = params.update.configOptions
     }
+    if (this.replaying) return
     this.activeUpdate?.(params)
   }
 
-  async onPermission(request) {
+  async onPermission(request, rpcSignal) {
     const update = this.activeUpdate
     const signal = this.promptSignal
-    if (!update || request.sessionId !== this.sessionId || signal?.aborted) return cancelledPermission
+    const combinedSignal = AbortSignal.any([signal, rpcSignal].filter(Boolean))
+    if (!update || request.sessionId !== this.sessionId || combinedSignal.aborted) {
+      return cancelledPermission
+    }
+    this.receivedAnyActivity = true
+    this.hasSideEffects = true
+    this.lastActivityAt = this.now()
+    this.pendingPermissions += 1
     try {
       const outcome = await this.approval?.request({
         agent: this.agent,
         toolName: request.toolCall.kind || 'antigravity',
         callId: request.toolCall.toolCallId,
         reason: request.toolCall.title,
-        signal,
+        signal: combinedSignal,
       })
-      if (this.activeUpdate !== update || signal?.aborted) return cancelledPermission
+      if (this.activeUpdate !== update || combinedSignal.aborted) return cancelledPermission
       const denied = outcome === 'rejected' || outcome === 'unavailable' || outcome === undefined
       if (denied) this.permissionDenied = true
       const kind = outcome === 'allowed-once' ? 'allow_once' : denied ? 'reject_once' : undefined
@@ -133,6 +221,9 @@ export class NativeAcpSession {
       if (option) return { outcome: { outcome: 'selected', optionId: option.optionId } }
     } catch {
       return cancelledPermission
+    } finally {
+      this.pendingPermissions = Math.max(0, this.pendingPermissions - 1)
+      this.lastActivityAt = this.now()
     }
     return cancelledPermission
   }
@@ -175,11 +266,103 @@ export class NativeAcpSession {
     }
   }
 
-  async *prompt(input, signal) {
+  #startTurnWatchdog(turnController) {
+    const startAt = this.now()
+    this.receivedAnyActivity = false
+    this.hasSideEffects = false
+    this.lastActivityAt = startAt
+    let firstActivityDeadline = startAt + this.firstActivityTimeoutMs
+    let lastTick = startAt
+    let watchdogError
+
+    const minTimeout = Math.min(this.firstActivityTimeoutMs, this.stallTimeoutMs)
+    const intervalMs = Number.isFinite(minTimeout) && minTimeout > 0
+      ? Math.min(1000, Math.max(20, Math.floor(minTimeout / 4)))
+      : 1000
+
+    const timer = setInterval(() => {
+      if (watchdogError) return
+      const cur = this.now()
+      const paused = this.pendingPermissions > 0 || this.bridges.some(bridge => (bridge.activeCallCount ?? 0) > 0)
+      if (paused) {
+        firstActivityDeadline += Math.max(0, cur - lastTick)
+        this.lastActivityAt = cur
+      } else if (!this.receivedAnyActivity && cur >= firstActivityDeadline) {
+        watchdogError = new AntigravityError(
+          'ACP_STALL_TIMEOUT',
+          'Antigravity did not respond in time. The stalled process was terminated cleanly; you can retry.',
+        )
+        watchdogError.zeroActivity = !this.hasSideEffects
+        watchdogError.stderrTail = this.process?.stderrTail ?? ''
+        turnController.abort(watchdogError)
+      } else if (this.receivedAnyActivity && cur - this.lastActivityAt >= this.stallTimeoutMs) {
+        watchdogError = new AntigravityError(
+          'ACP_STALL_TIMEOUT',
+          'Antigravity stalled during generation. The stalled process was terminated cleanly; you can retry.',
+        )
+        watchdogError.zeroActivity = false
+        watchdogError.stderrTail = this.process?.stderrTail ?? ''
+        turnController.abort(watchdogError)
+      }
+      lastTick = cur
+    }, intervalMs)
+    timer.unref?.()
+
+    return {
+      get error() { return watchdogError },
+      stop: () => clearInterval(timer),
+    }
+  }
+
+  #enrichError(error) {
+    if (error && typeof error === 'object') {
+      try {
+        if (error.zeroActivity === undefined) {
+          error.zeroActivity = !this.receivedAnyActivity && !this.hasSideEffects
+        }
+        if (!error.stderrTail) {
+          error.stderrTail = this.process?.stderrTail ?? ''
+        }
+      } catch {
+        // Ignore frozen or non-extensible error objects.
+      }
+    }
+    return error
+  }
+
+  async #finishTurnCleanup({ proc, pending, done, signal, watchdogError }) {
+    if (!proc || (done && !signal?.aborted && !watchdogError && !this.disconnected)) return
+    let settled = done
+    if (!this.disconnected) {
+      await proc.cancel(this.sessionId).catch(error => { this.disconnected ??= error })
+      if (!settled) {
+        const sentinel = Symbol('cancel-timeout')
+        let cancelTimer
+        const winner = await Promise.race([
+          pending.then(() => 'settled', () => 'settled'),
+          new Promise(resolve => {
+            cancelTimer = setTimeout(() => resolve(sentinel), this.cancelWaitMs)
+            cancelTimer.unref?.()
+          }),
+        ])
+        clearTimeout(cancelTimer)
+        settled = winner !== sentinel
+      }
+    }
+    if (!settled || watchdogError || this.disconnected) {
+      await this.forceClose()
+    } else {
+      await this.close()
+    }
+  }
+
+  async *prompt(input, signal, { onFirstActivity } = {}) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
+    const turnController = new AbortController()
+    const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
     const endBridgePrompts = this.bridges
-      .map(bridge => bridge.beginPrompt?.(signal))
+      .map(bridge => bridge.beginPrompt?.(effectiveSignal))
       .filter(fn => typeof fn === 'function')
     const mapper = new EventMapper({ showToolUpdates: this.config?.showToolUpdates !== false })
     const queue = []
@@ -189,17 +372,36 @@ export class NativeAcpSession {
     let resultUsage
     let turnUsed
     let failure
-    this.promptSignal = signal
+    let firstActivityFired = false
+    const watchdog = this.#startTurnWatchdog(turnController)
+    const wakeUp = () => { wake?.() }
+    this.#wakeTurn = wakeUp
+    effectiveSignal.addEventListener('abort', wakeUp, { once: true })
+    this.promptSignal = effectiveSignal
     this.permissionDenied = false
     this.inTurn = true
     this.activeUpdate = params => {
       if (params.sessionId !== this.sessionId || done) return
+      if (!params.update || typeof params.update.sessionUpdate !== 'string') return
+      this.receivedAnyActivity = true
+      this.lastActivityAt = this.now()
+      if (!firstActivityFired) {
+        firstActivityFired = true
+        try {
+          onFirstActivity?.()
+        } catch {
+          // Keep streaming resilient even if caller hook fails synchronously.
+        }
+      }
+      if (params.update.sessionUpdate === 'tool_call' || params.update.sessionUpdate === 'tool_call_update') {
+        this.hasSideEffects = true
+      }
       const observed = this.#observeUsageUpdate(params.update)
       if (observed?.used !== undefined) turnUsed = observed.used
       queue.push(...mapper.update(params.update))
       wake?.()
     }
-    const pending = this.process.prompt(this.sessionId, input, signal).then(
+    const pending = this.process.prompt(this.sessionId, input, effectiveSignal).then(
       result => {
         stop = result.stopReason
         resultUsage = result.usage
@@ -215,8 +417,14 @@ export class NativeAcpSession {
     try {
       while (!done || queue.length) {
         while (queue.length) {
-          if (signal?.aborted) throw new Error('Antigravity generation was interrupted')
+          if (effectiveSignal.aborted) {
+            throw watchdog.error ?? new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
+          }
           yield queue.shift()
+        }
+        if (watchdog.error) throw watchdog.error
+        if (effectiveSignal.aborted) {
+          throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
         }
         if (this.disconnected) throw this.disconnected
         if (!done) {
@@ -224,6 +432,7 @@ export class NativeAcpSession {
           wake = undefined
         }
       }
+      if (watchdog.error) throw watchdog.error
       if (failure) throw failure
       await pending
       const finalizedBlocks = []
@@ -263,34 +472,51 @@ export class NativeAcpSession {
         }
       }
       yield { type: 'finish', reason }
+    } catch (error) {
+      throw this.#enrichError(error)
     } finally {
+      watchdog.stop()
+      effectiveSignal.removeEventListener('abort', wakeUp)
+      if (this.#wakeTurn === wakeUp) this.#wakeTurn = undefined
       this.inTurn = false
       this.activeUpdate = undefined
       this.promptSignal = undefined
       for (const end of endBridgePrompts) end()
-      if (!done || signal?.aborted) {
-        const proc = this.process
-        if (proc) {
-          await proc.cancel(this.sessionId).catch(error => { this.disconnected ??= error })
-          await this.close()
-        }
-      }
+      await this.#finishTurnCleanup({
+        proc: this.process,
+        pending,
+        done,
+        signal,
+        watchdogError: watchdog.error,
+      })
     }
   }
 
   async compact(signal) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
+    const turnController = new AbortController()
+    const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
     const before = this.lastUsage ? { ...this.lastUsage } : undefined
     let done = false
+    let compactResult
+    let compactFailure
     let afterUsed
     let afterSize
     let text = ''
-    this.promptSignal = signal
+    let wake
+    const watchdog = this.#startTurnWatchdog(turnController)
+    const wakeUp = () => { wake?.() }
+    this.#wakeTurn = wakeUp
+    effectiveSignal.addEventListener('abort', wakeUp, { once: true })
+    this.promptSignal = effectiveSignal
     this.permissionDenied = false
     this.inTurn = true
     this.activeUpdate = params => {
       if (params.sessionId !== this.sessionId || done) return
+      if (!params.update || typeof params.update.sessionUpdate !== 'string') return
+      this.receivedAnyActivity = true
+      this.lastActivityAt = this.now()
       const observed = this.#observeUsageUpdate(params.update)
       if (observed?.used !== undefined) afterUsed = observed.used
       if (observed?.size !== undefined) afterSize = observed.size
@@ -298,9 +524,31 @@ export class NativeAcpSession {
         text += params.update.content.text ?? ''
       }
     }
+    const pending = this.process.prompt(this.sessionId, '/compact', effectiveSignal).then(
+      result => {
+        compactResult = result
+        done = true
+        wake?.()
+      },
+      error => {
+        compactFailure = error
+        done = true
+        wake?.()
+      },
+    )
     try {
-      const result = await this.process.prompt(this.sessionId, '/compact', signal)
-      done = true
+      while (!done) {
+        if (watchdog.error) throw watchdog.error
+        if (effectiveSignal.aborted) {
+          throw new AntigravityError('ABORTED', 'Antigravity compaction cancelled.')
+        }
+        if (this.disconnected) throw this.disconnected
+        await new Promise(resolve => { wake = resolve })
+        wake = undefined
+      }
+      if (watchdog.error) throw watchdog.error
+      if (compactFailure) throw compactFailure
+      const result = compactResult
       const used = afterUsed ?? this.lastUsage?.used
       const size = afterSize ?? this.lastUsage?.size
       return {
@@ -310,23 +558,37 @@ export class NativeAcpSession {
         usage: normalizeAcpUsage(result.usage),
         text: text.trim(),
       }
+    } catch (error) {
+      throw this.#enrichError(error)
     } finally {
+      watchdog.stop()
+      effectiveSignal.removeEventListener('abort', wakeUp)
+      if (this.#wakeTurn === wakeUp) this.#wakeTurn = undefined
       this.inTurn = false
       this.activeUpdate = undefined
       this.promptSignal = undefined
-      if (!done || signal?.aborted) {
-        const proc = this.process
-        if (proc) {
-          await proc.cancel(this.sessionId).catch(error => { this.disconnected ??= error })
-          await this.close()
-        }
-      }
+      await this.#finishTurnCleanup({
+        proc: this.process,
+        pending,
+        done,
+        signal,
+        watchdogError: watchdog.error,
+      })
     }
   }
 
   async close() {
     const proc = this.process
     this.process = undefined
-    await Promise.allSettled([proc?.dispose(), ...this.bridges.map(bridge => bridge.close())])
+    await Promise.allSettled([proc?.dispose?.(), ...this.bridges.map(bridge => bridge.close())])
+  }
+
+  async forceClose() {
+    const proc = this.process
+    this.process = undefined
+    await Promise.allSettled([
+      proc?.forceTerminate?.() ?? proc?.dispose?.(),
+      ...this.bridges.map(bridge => bridge.close()),
+    ])
   }
 }

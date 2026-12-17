@@ -73,11 +73,16 @@ export async function apply(ctx, input) {
     ctx.effect(() => () => {
       active = false
       guard?.dispose()
-      quotaService.dispose()
       return (async () => {
         try {
-          await compactCommand?.dispose()
-          await adapter.dispose()
+          try {
+            await compactCommand?.dispose()
+          } finally {
+            await Promise.allSettled([
+              quotaService.dispose(),
+              adapter.dispose(),
+            ])
+          }
         } finally {
           await store.close()
         }
@@ -86,8 +91,18 @@ export async function apply(ctx, input) {
   } catch (error) {
     active = false
     guard?.dispose()
-    await compactCommand?.dispose?.()
-    await store.close()
+    try {
+      try {
+        await compactCommand?.dispose?.()
+      } finally {
+        await Promise.allSettled([
+          quotaService.dispose(),
+          adapter.dispose(),
+        ])
+      }
+    } finally {
+      await store.close()
+    }
     throw error
   }
 }

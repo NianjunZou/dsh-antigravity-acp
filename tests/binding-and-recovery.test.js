@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { PassThrough, Readable } from 'node:stream'
 import test from 'node:test'
+import { agent as acpAgent, methods, ndJsonStream, RequestError } from '@agentclientprotocol/sdk'
+import { AntigravityAcpAdapter } from '../src/host/adapter.js'
 import { BindingStore, bindingDomain, modelContextDomain, truncateSummary } from '../src/host/binding-store.js'
+import { resolveConfig } from '../src/host/config.js'
 import {
   AntigravityError,
   classifyAcpError,
@@ -10,6 +14,7 @@ import {
   publicError,
 } from '../src/host/errors.js'
 import { isAgentMessage, isHumanMessage, resolvePendingMessages } from '../src/host/model-utils.js'
+import { NativeAcpSession } from '../src/host/native-session.js'
 
 function createSchemaValidatingStorageDomain(initialData = {}) {
   const backing = new Map()
@@ -298,4 +303,391 @@ test('errors.js classifies auth, network/proxy, session-not-found, RPC, Antigrav
     code: 'ACP_DISCONNECTED',
     message: 'Antigravity disconnected. Reopen the Session and retry.',
   })
+})
+
+function writableFromPassThrough(passThrough) {
+  return new WritableStream({
+    write(chunk) {
+      return new Promise((resolve, reject) => {
+        passThrough.write(chunk, err => (err ? reject(err) : resolve()))
+      })
+    },
+    close() {
+      passThrough.end()
+    },
+    abort() {
+      passThrough.destroy()
+    },
+  })
+}
+
+function createRecoveryChild(setupAgent) {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  let resolveDone
+  const done = new Promise(resolve => { resolveDone = resolve })
+  let exited = false
+
+  const app = acpAgent({ name: 'fake-agy-recovery' })
+  setupAgent(app, {
+    emitStderr(chunk) { stderr.write(chunk) },
+  })
+  const serverConn = app.connect(ndJsonStream(writableFromPassThrough(stdout), Readable.toWeb(stdin)))
+
+  stdin.on('end', () => {
+    if (exited) return
+    exited = true
+    serverConn.close()
+    stdout.end()
+    stderr.end()
+    resolveDone({ exitCode: 0, signal: null })
+  })
+
+  return {
+    stdin,
+    stdout,
+    stderr,
+    done,
+    terminate() {
+      if (exited) return
+      exited = true
+      serverConn.close()
+      stdout.end()
+      stderr.end()
+      resolveDone({ exitCode: null, signal: 'SIGTERM' })
+    },
+    waitForExit(signal) {
+      if (exited) return Promise.resolve(true)
+      return new Promise(resolve => {
+        void done.then(() => resolve(true), () => resolve(true))
+        if (signal) {
+          if (signal.aborted) { resolve(false); return }
+          signal.addEventListener('abort', () => resolve(false), { once: true })
+        }
+      })
+    },
+  }
+}
+
+function sampleConfigOptions(model = 'gemini-4-neon') {
+  return [
+    {
+      type: 'select',
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      currentValue: model,
+      options: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+      ],
+    },
+  ]
+}
+
+function makeRecoveryEnv(storageDomain, spawnFn) {
+  const agent = {
+    id: 'dsh-rec-1',
+    session: { id: 'dsh-rec-1', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+    model: { current: () => ({ provider: 'antigravity-acp', model: 'gemini-4-neon' }), select() {} },
+  }
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    agents: { get: id => (id === 'dsh-rec-1' ? agent : undefined), list: () => [agent] },
+    workingDirectory: { get: () => '/repo/recovery' },
+    subprocess: { resolveExecutable: async bin => bin, spawn: spawnFn },
+    get: () => undefined,
+  }
+  return { agent, ctx, storageDomain }
+}
+
+async function collect(iterable) {
+  const out = []
+  for await (const item of iterable) out.push(item)
+  return out
+}
+
+test('two-stage cursor: zero-activity failure never advances cursor, so retry succeeds without ACP_DUPLICATE_PROMPT', async () => {
+  const storageDomain = createSchemaValidatingStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  let spawnCount = 0
+
+  const { ctx } = makeRecoveryEnv(storageDomain, () => {
+    spawnCount += 1
+    const idx = spawnCount
+    return createRecoveryChild((app, helpers) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+        .onRequest(methods.agent.session.new, () => ({ sessionId: 'agy-cursor-1', configOptions: sampleConfigOptions() }))
+        .onRequest(methods.agent.session.resume, () => ({ configOptions: sampleConfigOptions() }))
+        .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+          const lastBlock = params.prompt.at(-1)?.text ?? ''
+          // First turn succeeds. Turn 2 fails with zero activity on attempt 1 (and auto-heal attempt 2).
+          if (lastBlock.includes('turn 2') && idx <= 2) {
+            helpers.emitStderr('ECONNRESET while contacting upstream\n')
+            throw RequestError.internalError(undefined, 'ECONNRESET')
+          }
+          await client.notify(methods.client.session.update, {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ok:${lastBlock}` } },
+          })
+          return { stopReason: 'end_turn' }
+        })
+    })
+  })
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+  })
+  try {
+    // Turn 1 advances cursor to 1 / u1.
+    const t1 = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-1',
+      messages: [userMsg('u1', 'turn 1')],
+    }))
+    assert.ok(t1.some(c => c.type === 'text-delta' && c.text === 'ok:turn 1'))
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 1)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u1')
+
+    // Turn 2 fails with zero activity -> classified as ACP_NETWORK_OR_PROXY, cursor stays at 1 / u1!
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages: [userMsg('u1', 'turn 1'), assistantMsg('a1', 'ok:turn 1'), userMsg('u2', 'turn 2')],
+      })),
+      error => error.code === 'ACP_NETWORK_OR_PROXY',
+    )
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 1)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u1')
+
+    // Manual retry of u2 succeeds cleanly without ACP_DUPLICATE_PROMPT!
+    const t2Retry = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-1',
+      messages: [userMsg('u1', 'turn 1'), assistantMsg('a1', 'ok:turn 1'), userMsg('u2', 'turn 2')],
+    }))
+    assert.ok(t2Retry.some(c => c.type === 'text-delta' && c.text === 'ok:turn 2'))
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 2)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u2')
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('two-stage cursor commits on first session/update even if a mid-stream failure follows', async () => {
+  const storageDomain = createSchemaValidatingStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  const { ctx } = makeRecoveryEnv(storageDomain, () => createRecoveryChild((app) => {
+    app
+      .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1 }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'agy-mid-fail', configOptions: sampleConfigOptions() }))
+      .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial chunk' } },
+        })
+        throw RequestError.internalError(undefined, 'mid-stream crash')
+      })
+  }))
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, { sleepCheckIntervalMs: 0 })
+  try {
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages: [userMsg('u1', 'turn 1')],
+      })),
+      error => error.code === 'ACP_RPC_ERROR',
+    )
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 1)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u1')
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('resumeSession falls back to loadSession with replaying gate dropping historical tool/usage updates while preserving config_option_update', async () => {
+  const replayedConfig = sampleConfigOptions('claude-opus-5-5')
+  let contextWindowCalls = 0
+  let loadCalled = 0
+
+  const child = createRecoveryChild((app) => {
+    app
+      .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+      .onRequest(methods.agent.session.resume, () => {
+        throw RequestError.methodNotFound('session/resume')
+      })
+      .onRequest(methods.agent.session.load, async ({ params, client }) => {
+        loadCalled += 1
+        // Emit historical updates during replay; only config_option_update should be retained.
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'tool_call', toolCallId: 'hist-tc-1', title: 'Old Bash', kind: 'execute', status: 'in_progress' },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'hist-tc-1', status: 'completed' },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'usage_update', used: 99999, size: 123456 },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'old thought' } },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old answer' } },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'plan', entries: [{ content: 'old step', status: 'completed', priority: 'medium' }] },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'config_option_update', configOptions: replayedConfig },
+        })
+        return {}
+      })
+  })
+
+  const session = await NativeAcpSession.start({
+    runtime: { resolveExecutable: async bin => bin, spawn: () => child },
+    config: resolveConfig({}),
+    agent: { id: 'dsh-rec-load' },
+    approval: undefined,
+    cwd: '/repo/recovery',
+    sessionId: 'agy-load-1',
+    onContextWindow: () => { contextWindowCalls += 1 },
+  })
+  try {
+    assert.equal(loadCalled, 1)
+    assert.equal(session.sessionId, 'agy-load-1')
+    assert.equal(session.replaying, false)
+    assert.equal(session.currentModel, 'claude-opus-5-5')
+    assert.equal(session.lastUsage, undefined)
+    assert.equal(contextWindowCalls, 0)
+
+    // Also verify handleUpdate directly respects session.replaying = true.
+    let forwardedUpdates = 0
+    session.activeUpdate = () => { forwardedUpdates += 1 }
+    session.replaying = true
+    session.handleUpdate({
+      sessionId: 'agy-load-1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-ignored', title: 'ignored', kind: 'read' },
+    })
+    session.handleUpdate({
+      sessionId: 'agy-load-1',
+      update: { sessionUpdate: 'usage_update', used: 500, size: 1000 },
+    })
+    session.handleUpdate({
+      sessionId: 'agy-load-1',
+      update: { sessionUpdate: 'config_option_update', configOptions: sampleConfigOptions('gemini-4-neon') },
+    })
+    assert.equal(forwardedUpdates, 0)
+    assert.equal(session.currentModel, 'gemini-4-neon')
+    assert.equal(session.lastUsage, undefined)
+    session.replaying = false
+  } finally {
+    await session.close()
+  }
+
+  // Auth error on resumeSession must NOT fall back to loadSession.
+  let loadCalledOnAuth = 0
+  const authChild = createRecoveryChild((app) => {
+    app
+      .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+      .onRequest(methods.agent.session.resume, () => { throw RequestError.authRequired() })
+      .onRequest(methods.agent.session.load, () => { loadCalledOnAuth += 1; return {} })
+  })
+  await assert.rejects(
+    () => NativeAcpSession.start({
+      runtime: { resolveExecutable: async bin => bin, spawn: () => authChild },
+      config: resolveConfig({}),
+      agent: { id: 'dsh-rec-auth' },
+      approval: undefined,
+      cwd: '/repo/recovery',
+      sessionId: 'agy-auth-1',
+    }),
+    error => isAuthRequired(error),
+  )
+  assert.equal(loadCalledOnAuth, 0)
+})
+
+test('transient failure preserves agySessionId, and ACP_SESSION_NOT_FOUND preserves and surfaces lastSummary', async () => {
+  const persistedSummary = 'Edited auth.js and verified 12 tests'
+  const storageDomain = createSchemaValidatingStorageDomain({
+    [bindingDomain.name]: {
+      bindings: {
+        'dsh-rec-1': {
+          agySessionId: 'agy-keep-42',
+          cwd: '/repo/recovery',
+          forwardedUserCount: 1,
+          lastForwardedMessageId: 'u1',
+          lastSummary: persistedSummary,
+        },
+      },
+    },
+    [modelContextDomain.name]: {},
+  })
+  const store = await BindingStore.open({ storageDomain })
+
+  let failKind = 'transient'
+  const { ctx } = makeRecoveryEnv(storageDomain, () => createRecoveryChild((app, helpers) => {
+    app
+      .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: false } }))
+      .onRequest(methods.agent.session.resume, () => {
+        if (failKind === 'transient') {
+          helpers.emitStderr('ECONNRESET upstream\n')
+          throw RequestError.internalError(undefined, 'ECONNRESET')
+        }
+        throw RequestError.sessionNotFound('agy-keep-42')
+      })
+  }))
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+  })
+  try {
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages: [userMsg('u1', 'first'), assistantMsg('a1', 'done'), userMsg('u2', 'second')],
+      })),
+      error => error.code === 'ACP_NETWORK_OR_PROXY',
+    )
+    assert.equal(store.get('dsh-rec-1').agySessionId, 'agy-keep-42')
+    assert.equal(store.get('dsh-rec-1').lastSummary, persistedSummary)
+
+    failKind = 'not-found'
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages: [userMsg('u1', 'first'), assistantMsg('a1', 'done'), userMsg('u2', 'second')],
+      })),
+      error => (
+        error.code === 'ACP_SESSION_NOT_FOUND'
+        && error.message.includes(persistedSummary)
+      ),
+    )
+    assert.equal(store.get('dsh-rec-1').agySessionId, 'agy-keep-42')
+    assert.equal(store.get('dsh-rec-1').lastSummary, persistedSummary)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
 })
