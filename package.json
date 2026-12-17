@@ -1,8 +1,8 @@
 {
   "name": "@pianner/dsh-antigravity-acp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
-  "description": "把本机 Google Antigravity CLI（agy acp）接入 DeepSeek Harness：保留 agy 原生工具与全部模型（Gemini、Claude、Orchestrator 等），支持会话内切换模型与推理强度、DSH 工具桥、全模型子代理路由、额度圆环与真实用量/缓存命中统计。",
+  "description": "把本机 Google Antigravity CLI（agy acp）接入 DeepSeek Harness：原生工具与全模型热切、SWR 非阻塞目录、合盖自愈与双段看门狗、DSH 权限预设动态裁决、单一 Subagent 桥、零侵入状态胶囊与真实用量统计。",
   "type": "module",
   "main": "./src/host/index.js",
   "exports": {

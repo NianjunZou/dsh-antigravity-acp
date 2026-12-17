@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Antigravity ACP",
-    "description": "Connect your existing agy CLI login to DSH with per-model reasoning levels, curated DSH tool bridging, all-model subagent routing, SWR quota caching, and true cache-hit projections.",
+    "description": "Connect your existing agy CLI login to DSH with SWR non-blocking model catalog, sleep-wake self-heal, DSH /permission presets, unified subagent routing, live status pill, and true cache-hit telemetry.",
     "detail": "docs/DETAIL.md"
   }
 }
