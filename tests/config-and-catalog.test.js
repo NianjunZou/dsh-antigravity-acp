@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { acpArguments, buildSubprocessEnv } from '../src/host/acp-process.js'
+import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
+import { parseModelRoute, resolveBinaryPath, resolveConfig } from '../src/host/config.js'
+
+test('resolveConfig exposes only the 3 irreducible switches and resolves AGY_PATH override', () => {
+  const cfg = resolveConfig({ stripHostProxyEnv: true })
+  assert.equal(cfg.autoApproveTools, false)
+  assert.equal(cfg.sandbox, false)
+  assert.equal(cfg.stripHostProxyEnv, true)
+  assert.equal(resolveBinaryPath({}), 'agy')
+  assert.equal(resolveBinaryPath({ AGY_PATH: '/opt/bin/agy' }), '/opt/bin/agy')
+  assert.deepEqual(parseModelRoute('facet-anthropic/Opus'), { provider: 'facet-anthropic', model: 'Opus' })
+  assert.throws(() => resolveConfig({ sandbox: 'yes' }))
+})
+
+test('acpArguments and buildSubprocessEnv strip proxy vars only when stripHostProxyEnv is true', () => {
+  const baseEnv = { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890', https_proxy: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7890', HOME: '/tmp' }
+  assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, baseEnv), undefined)
+  const stripped = buildSubprocessEnv({ stripHostProxyEnv: true }, baseEnv)
+  assert.equal(stripped.HTTP_PROXY, undefined)
+  assert.equal(stripped.https_proxy, undefined)
+  assert.equal(stripped.ALL_PROXY, undefined)
+  assert.equal(stripped.PATH, '/usr/bin')
+  assert.equal(baseEnv.HTTP_PROXY, 'http://127.0.0.1:7890')
+
+  assert.deepEqual(acpArguments({ sandbox: true, autoApproveTools: true }), ['acp', '--sandbox', '--dangerously-skip-permissions'])
+  assert.deepEqual(acpArguments({ sandbox: false, autoApproveTools: false }), ['acp'])
+})
+
+test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.32', () => {
+  const session = {
+    promptCapabilities: { image: true },
+    configOptions: [
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Extra' },
+        ],
+      },
+    ],
+    availableModels: [
+      { modelId: 'gemini-4-neon-low' },
+      { modelId: 'gemini-4-neon-medium' },
+      { modelId: 'gemini-4-neon-high' },
+      { modelId: 'gemini-4-neon-xhigh' },
+      { modelId: 'gemini-4-carbon-low' },
+      { modelId: 'gemini-4-carbon-medium' },
+      { modelId: 'gemini-4-carbon-high' },
+      { modelId: 'gemini-pro-orchestrator-neon' },
+      { modelId: 'claude-opus-5-5-low' },
+      { modelId: 'claude-opus-5-5-medium' },
+      { modelId: 'claude-opus-5-5-high' },
+    ],
+  }
+  const catalog = buildCatalogFromSession(session)
+  const byId = Object.fromEntries(catalog.models.map(m => [m.id, m]))
+  assert.deepEqual(byId['gemini-4-neon'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh'])
+  assert.deepEqual(byId['gemini-4-carbon'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high'])
+  assert.deepEqual(byId['claude-opus-5-5'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high'])
+  // DSH 0.3.0-rc.3 rejects any LlmResolvedModelInfo whose reasoning.efforts is empty.
+  assert.equal('reasoning' in byId['gemini-pro-orchestrator-neon'], false)
+})
+
+test('every catalog model passes the installed DSH llm normalizeModelInfo contract', async () => {
+  const { LlmRuntime } = await import('@deepseek-ai/dsh-llm')
+  const session = {
+    promptCapabilities: { image: true },
+    configOptions: [
+      { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      ] },
+      { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [
+        { value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' },
+      ] },
+    ],
+    availableModels: [
+      { modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-neon-medium' },
+      { modelId: 'gemini-4-neon-high' }, { modelId: 'gemini-4-neon-xhigh' },
+      { modelId: 'gemini-pro-orchestrator-neon' },
+    ],
+  }
+  const catalog = buildCatalogFromSession(session)
+  const runtime = Object.create(LlmRuntime.prototype)
+  for (const model of catalog.models) {
+    const resolved = {
+      provider: 'antigravity-acp',
+      ...model,
+      inputModalities: ['text', 'image'],
+      context: { contextWindow: 1000000 },
+    }
+    assert.doesNotThrow(
+      () => runtime.normalizeModelInfo({ provider: { id: 'antigravity-acp' } }, model.id, resolved),
+      `model ${model.id} must be accepted by DSH`,
+    )
+  }
+})
+
+test('resolveTargetEffort degrades xhigh -> high for Claude and skips Orchestrator', () => {
+  const claudeThinking = {
+    id: 'thought_level',
+    category: 'thought_level',
+    currentValue: 'medium',
+    options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+  }
+  assert.equal(resolveTargetEffort(claudeThinking, 'xhigh'), 'high')
+  assert.equal(resolveTargetEffort(claudeThinking, 'low'), 'low')
+  assert.equal(resolveTargetEffort(undefined, 'high'), undefined)
+})
