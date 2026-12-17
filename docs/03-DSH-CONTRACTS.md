@@ -34,7 +34,7 @@ updated: 2026-12-18
 
 - **源码位置**：`packages/core/agent/src/runtime-types.ts`、`packages/core/agent/README.zh.md`、`packages/core/agent-loop/src/agent.ts`
 - **关键契约**：
-  1. **`agent/pre-step` 准入拦截**：在 `inbox.claim()` 领取消息后、提交本步前执行瀑布链。返回 `{ kind: 'reject' }` 会以 `blocked` 静默结束轮次且无错误文案；**抛出 `LlmError`** 则会写入结构化 `turn/end` 错误供前端展示，同时 `agent-loop` 在 `catch` 块中自动调用 `this.inbox.returnClaims()` 将已领取消息退回队列。
+  1. **`agent/pre-step` 准入拦截**：在 `inbox.claim()` 领取消息后、提交本步前执行瀑布链。返回 `{ kind: 'reject' }` 会以 `blocked` 静默结束轮次且无错误文案；**抛出 `LlmError`** 则会写入结构化 `turn/end` 错误供前端展示，同时 `agent-loop` 在 `catch` 块中自动调用 `this.inbox.returnClaims()` 将已领取消息退回队列（若不希望后续切回合法模型时把被拦截消息按旧队列顺序重放并排在报错卡片之后，须在抛出 `LlmError` 前通过 `agent.inbox.clear()` 丢弃本次 claim 并保留其余排队消息）。
   2. **`agent/request` 已弃用**：官方明确禁止新增监听器，仅保留给历史消费者。
   3. **模型选择与全局默认**：`agent.model.select(selection)` 仅修改当前会话待生效选择；`ctx.agentDefaultModel.saveSelection(selection)` 为 FIFO 异步队列并影响新会话全局默认。在 `agent/pre-step` 阻断跨家族切换时，应仅调用单会话 `agent.model.select(lastValid)` 拉回 UI，避免污染其他新会话的默认模型。
   4. **单播独占 `AgentFactory`**：`ctx.agents.setFactory()` 为全局单例，不可由普通模型插件替换。

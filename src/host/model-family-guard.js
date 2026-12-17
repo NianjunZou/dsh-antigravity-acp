@@ -140,6 +140,20 @@ export class ModelFamilyGuard {
     }
   }
 
+  #discardRejectedClaim(agent) {
+    const inbox = agent?.inbox
+    if (!inbox || typeof inbox.clear !== 'function') return
+    try {
+      const remainingStep = Array.isArray(inbox.nextStep) ? [...inbox.nextStep] : []
+      const remainingTurn = Array.isArray(inbox.nextTurn) ? [...inbox.nextTurn] : []
+      inbox.clear()
+      for (const msg of remainingStep) inbox.append?.('next-step', msg)
+      for (const msg of remainingTurn) inbox.append?.('next-turn', msg)
+    } catch (error) {
+      this.ctx.logger?.warn?.(`antigravity-acp: failed to discard rejected pre-step claim: ${String(error)}`)
+    }
+  }
+
   async #blockPreStep(agent, anchor, modelSelection) {
     const lastValid = await this.#resolveLastValid(agent, anchor)
     if (lastValid) {
@@ -149,19 +163,20 @@ export class ModelFamilyGuard {
         this.ctx.logger?.warn?.(`antigravity-acp: failed to restore the model in pre-step: ${String(error)}`)
       }
     }
+    this.#discardRejectedClaim(agent)
     const familyLabel = anchor === FAMILY_ANTIGRAVITY ? 'Antigravity ACP' : 'DSH-native models'
     const subagent = isSubagentSession(agent, this.ctx)
     if (subagent) {
       throw new LlmError(
         lastValid
-          ? `This subagent Session is bound to ${familyLabel}; restored ${lastValid.provider}/${lastValid.model}. Delegate a new subagent with the target model instead of switching model families mid-session.`
+          ? `This subagent Session is bound to ${familyLabel}; restored ${lastValid.provider}/${lastValid.model} and cancelled this blocked message. Delegate a new subagent with the target model instead of switching model families mid-session.`
           : `This subagent Session is bound to ${familyLabel}; the selected model ${modelSelection?.provider}/${modelSelection?.model} is not allowed here.`,
         'ACP_MODEL_FAMILY_LOCKED',
       )
     }
     throw new LlmError(
       lastValid
-        ? `This Session is bound to ${familyLabel}; restored ${lastValid.provider}/${lastValid.model}. Use a subagent or start a new Session to switch model families.`
+        ? `This Session is bound to ${familyLabel}; restored ${lastValid.provider}/${lastValid.model} and cancelled this blocked message. Use a subagent or start a new Session to switch model families.`
         : `This Session is bound to ${familyLabel}; the selected model ${modelSelection?.provider}/${modelSelection?.model} is not allowed here. Start a new Session to switch model families.`,
       'ACP_MODEL_FAMILY_LOCKED',
     )
