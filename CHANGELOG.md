@@ -2,11 +2,11 @@
 
 All notable changes to `@pianner/dsh-antigravity-acp` are documented in this file.
 
-## [Unreleased] — v0.2.0（架构定稿，已审毕待实施）
+## [0.2.0] — 2026-12-18
 
 完整设计文档集见 [docs/README.md](docs/README.md) 与 [docs/04-ARCHITECTURE-v0.2.md](docs/04-ARCHITECTURE-v0.2.md)。
 
-### Planned
+### Changed & Added
 - **抗卡死、合盖自愈与非阻塞目录**：SWR 模型目录（0ms 命中磁盘 `lastGoodCatalog` + `Cached` 角标 + `llm/models-updated` 增量刷新 + 冷启动 2.5s 前台上限）；休眠时钟跳变探测 + 20s 首包/120s 运行期双段看门狗（审批与 MCP 桥活跃期暂停）+ 零副作用最多 1 次透明重建重发 + 有界 `waitForExit` 强杀释放锁；8 KiB `stderr` 环形缓冲精准归因。
 - **去指纹与两阶段游标恢复**：废除 `lastUserSignature` 哈希校验，改用基于 `Message.id` 的 `lastForwardedMessageId` 两阶段提交游标（兼容宿主独立 `compaction-checkpoint`）；`session/resume` → `session/load`（带 `replaying` 回放门禁）两级恢复，瞬态失败保留原 `agySessionId`。
 - **切模、极薄守卫与单一 Subagent 路由**：同家族模型与 `thought_level` 自由热切；跨家族守卫收敛为极薄 `agent/pre-step`（单会话拉回 + `LlmError`，移除 `notice.js` 与 `appendPluginRecord`）；始终挂载 `dsh_subagents` 并剔除 `dsh_tools` 重叠委派工具，结算附带 `lastSummary`；拒绝非对话 `utility()` 后台调用。
@@ -32,4 +32,4 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 | 插件版本 | DSH 宿主版本 | Node.js | `agy` CLI | 说明 |
 |---|---|---|---|---|
 | `0.1.0` | `>=0.3.0-rc.2 <0.4.0-0` | `>=22.19` | `>=1.5.28` | 已发布基线版本 |
-| `0.2.0` (planned) | `>=0.3.0-rc.2 <0.4.0-0`（基准 `0.3.0-rc.4`） | `>=22.19` | `>=1.5.28` | 对齐 `0.3.0-rc.4` 契约，解决卡死/恢复/审批/可观测性问题 |
+| `0.2.0` | `>=0.3.0-rc.2 <0.4.0-0`（基准 `0.3.0-rc.4`） | `>=22.19` | `>=1.5.28` | 对齐 `0.3.0-rc.4` 契约，解决卡死/恢复/审批/可观测性问题 |
