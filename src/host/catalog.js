@@ -1,0 +1,103 @@
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { optionEntries, reasoningMetadata } from './model-utils.js'
+
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh']
+const EFFORT_LABELS = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra',
+}
+const EFFORT_FALLBACK_LADDER = {
+  xhigh: ['xhigh', 'high', 'medium', 'low'],
+  high: ['high', 'medium', 'low', 'xhigh'],
+  medium: ['medium', 'high', 'low', 'xhigh'],
+  low: ['low', 'medium', 'high', 'xhigh'],
+}
+
+/**
+ * Build per-model catalog metadata from ACP `session/new` (`configOptions` + `models.availableModels`).
+ *
+ * Unlike copying the active model's `thought_level` to every model, this matches each
+ * base model against `availableModels` so Gemini 4 Carbon / Claude Opus 5.5 do not
+ * falsely advertise `xhigh` and Orchestrator models advertise no thinking levels.
+ */
+export function buildCatalogFromSession(session) {
+  const modelOption = session.configOptions?.find(option => option.id === 'model')
+  const thinkingOption = session.configOptions?.find(option => option.category === 'thought_level')
+  const fallbackReasoning = reasoningMetadata(thinkingOption)
+  const labelMap = new Map(Object.entries(EFFORT_LABELS))
+  for (const entry of optionEntries(thinkingOption)) {
+    if (entry.value && entry.name) labelMap.set(entry.value, entry.name)
+  }
+
+  const available = Array.isArray(session.availableModels) ? session.availableModels : []
+  const availableIds = new Set(
+    available
+      .map(item => (typeof item?.modelId === 'string' ? item.modelId.trim() : ''))
+      .filter(Boolean),
+  )
+  const supportsImage = session.promptCapabilities?.image === true
+
+  const models = optionEntries(modelOption).map(entry => {
+    const id = entry.value
+    const name = entry.name || id
+    let reasoning = fallbackReasoning
+
+    if (availableIds.size > 0) {
+      const matchedEfforts = []
+      for (const level of EFFORT_ORDER) {
+        if (availableIds.has(`${id}-${level}`)) matchedEfforts.push(level)
+      }
+      if (matchedEfforts.length > 0) {
+        const preferredDefault = thinkingOption?.currentValue && matchedEfforts.includes(thinkingOption.currentValue)
+          ? thinkingOption.currentValue
+          : matchedEfforts.includes('high')
+            ? 'high'
+            : matchedEfforts.includes('medium')
+              ? 'medium'
+              : matchedEfforts[0]
+        reasoning = {
+          efforts: matchedEfforts.map(level => ({
+            id: ReasoningEffortId(level),
+            name: labelMap.get(level) ?? level,
+          })),
+          defaultEffort: ReasoningEffortId(preferredDefault),
+        }
+      } else if (availableIds.has(id)) {
+        // Exact model without `-low/-medium/-high/-xhigh` variants (e.g. Orchestrator).
+        // DSH rejects a LlmResolvedModelInfo whose `reasoning.efforts` is empty,
+        // so "no thinking levels" must be represented by omitting reasoning entirely.
+        reasoning = undefined
+      }
+    }
+
+    return {
+      id,
+      name,
+      description: 'Antigravity ACP with agy-native history, plugins, and curated DSH bridge',
+      ...(reasoning === undefined ? {} : { reasoning }),
+    }
+  })
+
+  return { models, defaultReasoning: fallbackReasoning, supportsImage }
+}
+
+/**
+ * Resolve the effective `thought_level` for the target model after `setConfigOption(model)`.
+ * Gracefully degrades unsupported levels (e.g. `xhigh -> high` when switching Neon -> Claude Opus 5.5)
+ * and returns `undefined` when the target model has no `thought_level` option (e.g. Orchestrator).
+ */
+export function resolveTargetEffort(thinkingOption, requestedEffort) {
+  if (!thinkingOption || !requestedEffort) return undefined
+  const allowed = optionEntries(thinkingOption).map(entry => entry.value).filter(Boolean)
+  if (allowed.length === 0) return undefined
+  if (allowed.includes(requestedEffort)) return requestedEffort
+  const ladder = EFFORT_FALLBACK_LADDER[requestedEffort] ?? EFFORT_ORDER
+  for (const candidate of ladder) {
+    if (allowed.includes(candidate)) return candidate
+  }
+  return thinkingOption.currentValue && allowed.includes(thinkingOption.currentValue)
+    ? thinkingOption.currentValue
+    : allowed[0]
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Antigravity ACP",
+    "description": "使用本机已登录的官方 agy CLI 接入 DSH：保留原生工具与插件，支持 ACP 全模型原位热切、精选 DSH 工具按需桥接、全模型子智能体互通、SWR 额度缓存与真实缓存命中率展示。",
+    "detail": "docs/DETAIL.md"
+  }
+}
