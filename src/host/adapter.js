@@ -17,8 +17,7 @@ import {
   isAgentMessage,
   isHumanMessage,
   MAX_SINGLE_IMAGE_BYTES,
-  messageSignature,
-  pendingUserMessages,
+  resolvePendingMessages,
   utilityPrompt,
 } from './model-utils.js'
 import { NativeAcpSession } from './native-session.js'
@@ -447,14 +446,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       throw failure('The workspace of an Antigravity-bound Session cannot change. Start a new Session in the other directory.', 'ACP_WORKSPACE_CHANGED')
     }
     const previousCount = binding?.forwardedUserCount ?? 0
-    if (userMessages.length < previousCount) {
-      throw failure('Editing, forking, regeneration and DSH compaction are disabled for Antigravity-bound Sessions.', 'ACP_HISTORY_DIVERGED')
-    }
-    if (previousCount > 0 && messageSignature(userMessages[previousCount - 1]) !== binding.lastUserSignature) {
+    const resolved = resolvePendingMessages(options.messages, binding, isPromptMessage)
+    if (resolved.diverged) {
       throw failure('The DSH history no longer matches the agy history. Start a new Antigravity Session instead.', 'ACP_HISTORY_DIVERGED')
     }
-    const pending = pendingUserMessages(options.messages, previousCount, isPromptMessage)
-    const pendingHumanMessages = pending.filter(isPromptMessage)
+    const { pending, pendingPrompts: pendingHumanMessages } = resolved
     if (!pending.length) {
       throw failure('This message was already sent to Antigravity. Retry is disabled to prevent duplicate tool execution.', 'ACP_DUPLICATE_PROMPT')
     }
@@ -486,12 +482,16 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       try {
         await session.applySelection(options.model, options.reasoningEffort)
         this.assertGeneration(generation)
+        const lastForwardedMessageId = pendingHumanMessages.at(-1)?.id
         binding = {
           agySessionId: session.sessionId,
           cwd,
           forwardedUserCount: previousCount + pendingHumanMessages.length,
-          lastUserSignature: messageSignature(pendingHumanMessages.at(-1)),
+          ...(lastForwardedMessageId ? { lastForwardedMessageId } : {}),
           ...(options.model ? { lastAgyModel: options.model } : {}),
+          ...(options.reasoningEffort ? { lastReasoningEffort: options.reasoningEffort } : {}),
+          ...(binding?.lastSummary ? { lastSummary: binding.lastSummary } : {}),
+          updatedAt: Date.now(),
         }
         await this.store.put(sessionId, binding)
         this.assertGeneration(generation)

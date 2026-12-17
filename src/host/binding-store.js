@@ -5,9 +5,35 @@ const bindingSchema = z.object({
   agySessionId: z.string().min(1),
   cwd: z.string().min(1),
   forwardedUserCount: z.number().int().nonnegative(),
-  lastUserSignature: z.string(),
-  lastAgyModel: z.string().min(1).optional(),
+  lastForwardedMessageId: z.string().min(1).optional().catch(undefined),
+  lastUserSignature: z.string().optional().catch(undefined),
+  lastAgyModel: z.string().min(1).optional().catch(undefined),
+  lastReasoningEffort: z.string().min(1).optional().catch(undefined),
+  lastSummary: z.string().max(2048).optional().catch(undefined),
+  updatedAt: z.number().int().nonnegative().optional().catch(undefined),
 })
+
+export function truncateSummary(text, maxBytes = 2048) {
+  if (typeof text !== 'string' || !Number.isInteger(maxBytes) || maxBytes <= 0) return undefined
+  const trimmed = text.trim()
+  if (!trimmed) return undefined
+  if (trimmed.length <= maxBytes && Buffer.byteLength(trimmed, 'utf8') <= maxBytes) {
+    return trimmed
+  }
+  const ellipsis = maxBytes >= 3 ? '…' : ''
+  const charBudget = maxBytes - ellipsis.length
+  const byteBudget = maxBytes - Buffer.byteLength(ellipsis, 'utf8')
+  let result = ''
+  let bytes = 0
+  for (const ch of trimmed) {
+    const chBytes = Buffer.byteLength(ch, 'utf8')
+    if (result.length + ch.length > charBudget || bytes + chBytes > byteBudget) break
+    result += ch
+    bytes += chBytes
+  }
+  const out = `${result.trimEnd()}${ellipsis}`
+  return out || undefined
+}
 
 const modelContextSchema = z.object({
   contextWindow: z.number().int().positive(),
@@ -35,6 +61,28 @@ const quotaCacheSchema = z.object({
   groups: z.array(quotaGroupSchema),
 })
 
+const catalogReasoningSchema = z.object({
+  efforts: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+  })),
+  defaultEffort: z.string().min(1).optional().catch(undefined),
+})
+
+const catalogModelSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional().catch(undefined),
+  reasoning: catalogReasoningSchema.optional().catch(undefined),
+})
+
+const catalogCacheSchema = z.object({
+  fetchedAt: z.number().int().nonnegative(),
+  supportsImage: z.boolean().optional().catch(undefined),
+  models: z.array(catalogModelSchema),
+  defaultReasoning: catalogReasoningSchema.optional().catch(undefined),
+})
+
 export const bindingDomain = defineDomain({
   name: 'antigravity_acp_bindings',
   version: 1,
@@ -48,6 +96,7 @@ export const modelContextDomain = defineDomain({
   tables: {
     context_windows: domainTable(modelContextSchema),
     quota_cache: domainTable(quotaCacheSchema),
+    catalog_cache: domainTable(catalogCacheSchema),
   },
 })
 
@@ -89,6 +138,7 @@ export class BindingStore {
     this.modelDomain = modelDomain
     this.contextWindows = modelDomain?.table('context_windows')
     this.quotaCache = modelDomain?.table('quota_cache')
+    this.catalogCache = modelDomain?.table('catalog_cache')
     this.storageDomain = storageDomain
 
     // Read-only snapshot view for hot paths (guard / compact / context window).
@@ -199,6 +249,20 @@ export class BindingStore {
   async clearQuotaCache() {
     if (!this.quotaCache) return
     await this.quotaCache.delete('latest')
+  }
+
+  getCatalogCache() {
+    return this.catalogCache?.get('latest')
+  }
+
+  async putCatalogCache(catalog) {
+    if (!this.catalogCache) return
+    await this.catalogCache.put('latest', catalog)
+  }
+
+  async clearCatalogCache() {
+    if (!this.catalogCache) return
+    await this.catalogCache.delete('latest')
   }
 
   async close() {

@@ -3,7 +3,6 @@ import { BindingStore } from './binding-store.js'
 import { AntigravityCompactCommand } from './compact-command.js'
 import { Config, resolveConfig } from './config.js'
 import { ModelFamilyGuard } from './model-family-guard.js'
-import { antigravityNoticeProjectionDefinition } from './notice.js'
 import { AntigravityQuotaService, QUOTA_ROUTE } from './quota-service.js'
 import {
   antigravityTurnUsageProjectionDefinition,
@@ -15,7 +14,6 @@ export const inject = [
   'llm',
   'subprocess',
   'workingDirectory',
-  'agentDefaultModel',
   'storageDomain',
   'approval',
   'agents',
@@ -56,7 +54,6 @@ export async function apply(ctx, input) {
         try {
           await scope.sessionProjections.register(antigravityUsageProjectionDefinition)
           await scope.sessionProjections.register(antigravityTurnUsageProjectionDefinition)
-          await scope.sessionProjections.register(antigravityNoticeProjectionDefinition)
         } catch (error) {
           ctx.logger?.warn?.(`antigravity-acp: failed to register session usage projections: ${String(error)}`)
         }
