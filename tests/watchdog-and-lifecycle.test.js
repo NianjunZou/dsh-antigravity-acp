@@ -992,3 +992,48 @@ test('Case 6: hot-reload converges discover(), quotaService, and hung sessions b
   await h2.disposeAll()
   assert.equal(storageDomain.openDomains.size, 0)
 })
+
+test('compact() uses stallTimeoutMs budget instead of 20s firstActivityTimeoutMs for non-streaming summarization', async () => {
+  const { NativeAcpSession } = await import('../src/host/native-session.js')
+  let forceTerminated = 0
+  let cancelCalled = 0
+  const makeSession = delayMs => new NativeAcpSession({
+    runtime: {},
+    config: {},
+    agent: undefined,
+    approval: undefined,
+    cwd: '/tmp',
+    firstActivityTimeoutMs: 40,
+    stallTimeoutMs: 180,
+    cancelWaitMs: 30,
+    session: { sessionId: 'agy-compact-1', configOptions: [] },
+    process: {
+      promptCapabilities: { image: false },
+      async cancel() { cancelCalled += 1 },
+      async dispose() {},
+      async forceTerminate() { forceTerminated += 1 },
+      prompt(_sid, _input, signal) {
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve({ stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20 } }), delayMs)
+          signal?.addEventListener('abort', () => {
+            clearTimeout(t)
+            reject(new Error('aborted'))
+          }, { once: true })
+        })
+      },
+    },
+  })
+
+  // 90ms > firstActivityTimeoutMs (40ms) and < stallTimeoutMs (180ms): MUST succeed!
+  const okSession = makeSession(90)
+  const res = await okSession.compact()
+  assert.equal(res.stopReason, 'end_turn')
+  assert.equal(cancelCalled, 0)
+  assert.equal(forceTerminated, 0)
+
+  // Hanging beyond stallTimeoutMs (180ms): MUST abort & force-terminate cleanly.
+  const hungSession = makeSession(500)
+  await assert.rejects(() => hungSession.compact(), error => error.code === 'ACP_STALL_TIMEOUT')
+  assert.equal(cancelCalled, 1)
+  assert.equal(forceTerminated, 1)
+})

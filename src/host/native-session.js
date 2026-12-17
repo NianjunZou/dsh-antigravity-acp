@@ -325,16 +325,22 @@ export class NativeAcpSession {
     }
   }
 
-  #startTurnWatchdog(turnController) {
+  #startTurnWatchdog(
+    turnController,
+    {
+      firstActivityTimeoutMs = this.firstActivityTimeoutMs,
+      stallTimeoutMs = this.stallTimeoutMs,
+    } = {},
+  ) {
     const startAt = this.now()
     this.receivedAnyActivity = false
     this.hasSideEffects = false
     this.lastActivityAt = startAt
-    let firstActivityDeadline = startAt + this.firstActivityTimeoutMs
+    let firstActivityDeadline = startAt + firstActivityTimeoutMs
     let lastTick = startAt
     let watchdogError
 
-    const minTimeout = Math.min(this.firstActivityTimeoutMs, this.stallTimeoutMs)
+    const minTimeout = Math.min(firstActivityTimeoutMs, stallTimeoutMs)
     const intervalMs = Number.isFinite(minTimeout) && minTimeout > 0
       ? Math.min(1000, Math.max(20, Math.floor(minTimeout / 4)))
       : 1000
@@ -354,7 +360,7 @@ export class NativeAcpSession {
         watchdogError.zeroActivity = !this.hasSideEffects
         watchdogError.stderrTail = this.process?.stderrTail ?? ''
         turnController.abort(watchdogError)
-      } else if (this.receivedAnyActivity && cur - this.lastActivityAt >= this.stallTimeoutMs) {
+      } else if (this.receivedAnyActivity && cur - this.lastActivityAt >= stallTimeoutMs) {
         watchdogError = new AntigravityError(
           'ACP_STALL_TIMEOUT',
           'Antigravity stalled during generation. The stalled process was terminated cleanly; you can retry.',
@@ -572,7 +578,10 @@ export class NativeAcpSession {
     let afterSize
     let text = ''
     let wake
-    const watchdog = this.#startTurnWatchdog(turnController)
+    const watchdog = this.#startTurnWatchdog(turnController, {
+      firstActivityTimeoutMs: Math.max(this.firstActivityTimeoutMs, this.stallTimeoutMs),
+      stallTimeoutMs: this.stallTimeoutMs,
+    })
     const wakeUp = () => { wake?.() }
     this.#wakeTurn = wakeUp
     effectiveSignal.addEventListener('abort', wakeUp, { once: true })
