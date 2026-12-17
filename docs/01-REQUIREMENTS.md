@@ -1,0 +1,78 @@
+---
+id: dsh-antigravity-acp-requirements
+title: '01 — 产品需求梳理、演进脉络与核心约束'
+status: final
+version: 0.2.0
+audience: [human, agent]
+depends_on: [README.md]
+updated: 2026-12-18
+---
+
+# 01 — 产品需求梳理、演进脉络与核心约束
+
+> 返回 [文档集总索引](README.md) ｜ 下一篇：[02 — 生态竞品调研与架构决策记录](02-ECOSYSTEM-AND-ADR.md)
+
+---
+
+## 1. 产品定位与核心价值
+
+`@pianner/dsh-antigravity-acp` 是面向 **DeepSeek Harness（DSH）** 的**官方 Google Antigravity CLI（`agy acp`）专精轻量集成插件**。
+
+在 DSH 生态中，接入本机 `agy` 能力的核心诉求不是将其改造成廉价的通用 API 反代，而是让用户能够在熟悉的 DSH 工作台内，以**接近 Zed / JetBrains IDEA / VS Code 官方 ACP 客户端的标准体验**直接驱动本机已登录的 Antigravity Agent：
+
+1. **零额外鉴权与合规安全**：直接复用本机官方 `agy` 登录态，通过标准 ACP（JSON-RPC over stdio）通信，不触碰 OAuth 令牌，不破坏服务条款边界。
+2. **发挥双方各自所长**：完整保留 `agy` 原生工具、内置插件（如 `agy-fast`）、规则与多模型（Gemini / Claude / Orchestrator）推理能力，同时通过精选回环 MCP 桥接入 DSH 独有的交互卡片、Session 检索、Goal/Timeline、Worktree 及全模型 Subagent 调度能力。
+3. **长期可用且足够克制**：在日常笔记本高频合盖休眠、网络/代理切换、多会话并行、插件热重载等真实环境下保持稳定抗卡死，且对 DSH 原生界面保持零侵入。
+
+---
+
+## 2. 从 `v0.1.0` 到 `v0.2.0` 的演进脉络
+
+### 2.1 `v0.1.0` 已奠定的基础能力
+在 `v0.1.0`（含历史 `DESIGN-lifecycle` v6 终审落地）中，插件已验证并交付了核心基础框架：
+- 每会话持久化绑定 `agySessionId`（基于 `@deepseek-ai/dsh-storage-domain` 与进程级 `storageGate`）；
+- 会话内原地热切 `agy` 模型与 `thought_level`（按 base model 折叠推理档位并支持优雅降级）；
+- 回环 HTTP MCP 桥（`dsh_tools` 永久屏蔽重叠文件/终端/搜索工具 + `dsh_subagents` 全模型委派）；
+- Subagent 入口兼容（识别 `source.kind === 'agent-message'`，允许主会话向 `antigravity-acp/*` 委派子代理）；
+- 基于官方 `agy usage --json` 的 SWR 磁盘/内存配额胶囊（零空会话探测）；
+- 面向 `file://` Markdown 链接的流式重写与会话级 `/compact` 透传；
+- 公开包规范化命名 `@pianner/dsh-antigravity-acp` 与 `scripts/check.mjs` 静态边界守卫。
+
+### 2.2 真实使用中暴露的六大核心痛点（`v0.2` 重构动因）
+
+| # | 痛点现象 | 深层根因 | `v0.2` 解决方向 |
+|---|---|---|---|
+| **T1** | **合盖休眠、IP 漂移、切网或 `agy` 无响应后会话假死，甚至迫使重启 DSH** | 缺少休眠跳变探测、IP/代理错误归因与双段看门狗；`cancel` 无响应时 `waitForExit()` 无界阻塞；`discover()` 同步等待会通过 `Promise.all` 卡死整个 DSH 模型菜单，且缺少明确的状态标识（正常/缓存/断连/异常）。 | SWR 非阻塞目录（带 `Cached` 角标）+ 休眠跳变检测 + 首包 20s / 运行期 120s 双段看门狗 + 零副作用透明重连 + 有界强杀释放锁 + 清晰状态胶囊。 |
+| **T2** | **重启、图片 offload 或首轮失败后误报 `ACP_HISTORY_DIVERGED` / `ACP_DUPLICATE_PROMPT`** | `v0.1.0` 使用 `sha256(message.content)` 的 `lastUserSignature` 强校验；且在 `session.prompt()` 执行**前**就提前推进了 `forwardedUserCount`。 | 废除内容哈希，改为基于 `Message.id` 的 `lastForwardedMessageId` 两阶段提交游标，兼容宿主独立压缩。 |
+| **T3** | **DSH 全权限预设下工具仍被拒绝、审批繁琐或与 `/permission` 割裂** | 误将 `approvalPolicy === 'never'` 行为等同于 `'unavailable'` 或盲目放行；开启 `--dangerously-skip-permissions` 后导致会话内切换 `read-only` 失效；缺少流畅的无审批路径。 | 精确映射 DSH 原生权限预设（在 `danger-full-access` 下真正做到无审批零弹窗）与 fail-closed 策略，默认通过 `onPermission` 动态响应 `/permission` 0 重启切换。 |
+| **T4** | **原生渲染冲突（决策选项重复 3 变 6）与用量/上下文指标失真** | Client 侧存在 `usage` 槽位 shadow 与 `conversation.chat.node` 注册；Host 连发真实计费与合成上下文两个 `usage` chunk 污染原生缓存命中率。 | 彻底移除全部原生槽位覆盖与 `chat.node` 注册；Host 只发真实 `billedUsage`，实时状态与上下文 `used/size` 走独立状态通道。 |
+| **T5** | **`agy` 工具执行过程黑盒化且思考区混杂碎屑** | `▸ [tool]` 文本直接插入 `reasoning` 块中，且存在 `interaction_<hex8>` 占位调用噪声；DSH 侧与子代理调用方拿不到结构化执行摘要。 | 过滤占位噪声，分离思考与执行摘要，沉淀 `<= 2 KiB` 的 `lastSummary`，dock 展示极简实时状态胶囊。 |
+| **T6** | **跨家族守卫机制过重且依赖脆弱私有 API** | `v0.1.0` 通过 `session/event` 微任务 + `appendPluginRecord`（拼接 `app.asar` 路径绕过私有字段 `#appendRecord`）+ `saveSelection` FIFO 实现即时回滚，维护成本高且升级脆弱。 | 收敛为极薄 `agent/pre-step` 拦截器（单会话拉回 + 清晰 `LlmError`），彻底删除 `notice.js` 与 `appendPluginRecord` 依赖。 |
+
+---
+
+## 3. 八条不可违背的核心产品约束（红线）
+
+以下约束贯穿 [04-ARCHITECTURE-v0.2.md](04-ARCHITECTURE-v0.2.md) 的全部模块设计，任何实现细节不得与之冲突：
+
+| 编号 | 约束名称 | 验收标准 |
+|---|---|---|
+| **P1** | **纯官方 ACP，零类反代特征** | 仅走官方 `agy acp` 与 `agy usage --json`；零 OAuth 令牌操作、零账号池、零 MCP 停泊架空原生工具、零 `utility()` 后台裸模型调用、零无谓空会话探测。 |
+| **P2** | **抗卡死与故障隔离** | 每会话独立进程；模型菜单 0ms 命中缓存（冷启动前台等待 `<= 2.5s`）；单会话卡死在有界时间内必释放锁与资源，绝不影响其他会话或阻塞热重载。 |
+| **P3** | **合盖休眠与断网丝滑自愈** | 休眠唤醒后不盲发半开连接；复用进程零活动失败最多自动重建重发 1 次；首轮/中途零活动失败绝不推进游标导致 `ACP_DUPLICATE_PROMPT`。 |
+| **P4** | **去指纹与安全恢复** | 彻底移除 `lastUserSignature` 哈希校验；`resume` → `load`（带回放门禁）两级恢复；瞬态故障保留 `agySessionId`，确认失效时不静默覆盖。 |
+| **P5** | **同家族自由切，跨家族清晰守卫** | `antigravity-acp` 内任意模型与 `thought_level` 随时原地热切；已锚定会话跨家族切换在 `agent/pre-step` 阻断并拉回当前会话；Subagent 自由委派任意 `antigravity-acp/<model>`。 |
+| **P6** | **DSH 风格权限与安全默认** | 尊重 `read-only` / `workspace-write` / `danger-full-access` / `auto` 预设；严格保持 `approvalPolicy === 'never'` 的 fail-closed 语义，绝不绕过 `auto-review`。 |
+| **P7** | **可观测与上下文透明** | 过滤 `interaction_<hex8>`；沉淀结构化 `lastSummary`（同步服务于交接与 Subagent 回传）；原生 `usage` 保留真实缓存命中，状态胶囊 0 延迟反映活跃工具与 `used/size`（含 `/compact` 后即时刷新）。 |
+| **P8** | **零侵入 DSH 原生渲染** | Client 侧零 `conversation.chat.node`、零 `usage` shadow、零 `conversation.input.model.label` 抢占、零决策/审批/问答卡片覆盖；模型展示纯数据驱动且不堆砌冗余选项。 |
+
+---
+
+## 4. 明确的非目标边界（Explicit Non-Goals）
+
+为防止架构膨胀与定位偏移，`v0.2` 明确**不做**以下事项：
+- **不做通用多 Agent 接入平台**：不适配 Claude Code / Codex / Kimi 等其他 CLI，不引入独立 sidecar 守护进程或外部 SQLite 审计平台。
+- **不做自研聊天流节点卡片**：不在 `conversation.chat.node` 自绘工具调用卡、Diff 卡或 Plan 卡。
+- **不做多账号管理与号池轮换**：不提供账号切换器、自动换号或凭证托管功能。
+- **不替换 DSH 全局 `AgentFactory` 或 `ctx.compaction`**：保持与其他官方及第三方插件完全和平共存。
+- **不支持非本机部署（Remote / Non-Localhost Host）**：`agy acp` 与回环 MCP 桥严格限定在 localhost 环境运行。
