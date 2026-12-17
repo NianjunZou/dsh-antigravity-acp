@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { isLocalDeployment } from '../src/host/deployment.js'
 import { EventMapper } from '../src/host/event-mapper.js'
 import { NativeAcpSession } from '../src/host/native-session.js'
 import { isInteractionPlaceholder, ProcessTracker } from '../src/host/process-updates.js'
@@ -202,4 +203,19 @@ test('Case 6: Client module has zero native slot shadows, zero chat.node, zero d
     throw new Error(`Unexpected require: ${name}`)
   })
   assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms'])
+})
+
+test('isLocalDeployment allows loopback webServer even when connection.allowsRemoteAuthorities is true (Tailscale trustedHosts)', () => {
+  const makeCtx = (host, allowsRemoteAuthorities) => ({
+    get(key) {
+      if (key === 'webServer') return host === undefined ? undefined : { host }
+      if (key === 'connection') return { allowsRemoteAuthorities }
+      return undefined
+    },
+  })
+  assert.equal(isLocalDeployment(makeCtx('127.0.0.1', true)), true)
+  assert.equal(isLocalDeployment(makeCtx('::1', true)), true)
+  assert.equal(isLocalDeployment(makeCtx('0.0.0.0', true)), false)
+  assert.equal(isLocalDeployment(makeCtx('0.0.0.0', false)), false)
+  assert.equal(isLocalDeployment(makeCtx(undefined, true)), true)
 })
