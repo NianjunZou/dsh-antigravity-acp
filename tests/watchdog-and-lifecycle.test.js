@@ -915,7 +915,9 @@ test('Case 6: hot-reload converges discover(), quotaService, and hung sessions b
             connection: {
               fetch: {
                 register(route) {
-                  ctx._quotaRoute = route
+                  ctx._routes ??= {}
+                  ctx._routes[route.path] = route
+                  if (route.path === '/api/antigravity-acp/quota') ctx._quotaRoute = route
                   return () => {}
                 },
               },

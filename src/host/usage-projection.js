@@ -1,29 +1,9 @@
 import { z } from 'zod'
 
 export const PROVIDER = 'antigravity-acp'
-export const ANTIGRAVITY_USAGE_PROJECTION_KEY = 'antigravityAcpUsage'
 export const ANTIGRAVITY_TURN_USAGE_PROJECTION_KEY = 'antigravityAcpTurnUsage'
 
 const countSchema = z.number().int().nonnegative()
-
-const totalsSchema = z.object({
-  uncachedInputTokens: countSchema,
-  outputTokens: countSchema,
-  cacheReadTokens: countSchema,
-  cacheWriteTokens: countSchema,
-}).strict()
-
-const stateSchema = z.object({
-  totals: totalsSchema,
-  hasUsage: z.boolean(),
-  last: z.object({
-    turn: countSchema,
-    step: countSchema,
-    buckets: totalsSchema,
-  }).nullable(),
-}).strict()
-
-const viewSchema = totalsSchema.nullable()
 
 const routeSchema = z.object({
   provider: z.string().min(1),
@@ -51,15 +31,6 @@ const turnViewSchema = turnMapSchema.nullable()
 
 function isCount(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0)
-}
-
-function zeroBuckets() {
-  return {
-    uncachedInputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-  }
 }
 
 function isValidUsage(usage) {
@@ -97,69 +68,6 @@ function billedUsageOf(event) {
     }
   }
   return isBilledUsage(event.data?.usage) ? event.data.usage : undefined
-}
-
-function bucketsFrom(usage) {
-  return {
-    uncachedInputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    cacheReadTokens: usage.cacheReadTokens ?? 0,
-    cacheWriteTokens: usage.cacheWriteTokens ?? 0,
-  }
-}
-
-function bucketsEqual(left, right) {
-  return left.uncachedInputTokens === right.uncachedInputTokens
-    && left.outputTokens === right.outputTokens
-    && left.cacheReadTokens === right.cacheReadTokens
-    && left.cacheWriteTokens === right.cacheWriteTokens
-}
-
-function addReplacing(totals, previous, next) {
-  return {
-    uncachedInputTokens: totals.uncachedInputTokens - (previous?.uncachedInputTokens ?? 0) + next.uncachedInputTokens,
-    outputTokens: totals.outputTokens - (previous?.outputTokens ?? 0) + next.outputTokens,
-    cacheReadTokens: totals.cacheReadTokens - (previous?.cacheReadTokens ?? 0) + next.cacheReadTokens,
-    cacheWriteTokens: totals.cacheWriteTokens - (previous?.cacheWriteTokens ?? 0) + next.cacheWriteTokens,
-  }
-}
-
-export const antigravityUsageProjectionDefinition = {
-  key: ANTIGRAVITY_USAGE_PROJECTION_KEY,
-  stateVersion: 1,
-  stateSchema,
-  init: () => ({ totals: zeroBuckets(), hasUsage: false, last: null }),
-  apply: (state, event) => {
-    if (event.type === 'llm/retry-started') {
-      return state.last?.turn === event.data?.turn && state.last.step === event.data?.step
-        ? { ...state, last: null }
-        : state
-    }
-    if (event.type !== 'assistant/message') return state
-    if (event.data?.message?.source?.provider !== PROVIDER) return state
-    const sample = billedUsageOf(event)
-    if (!sample) return state
-    const turn = event.data.turn
-    const step = event.data.step
-    if (!isCount(turn) || !isCount(step)) return state
-    const buckets = bucketsFrom(sample)
-    const previous = state.last !== null
-      && state.last.turn === turn
-      && state.last.step === step
-      ? state.last.buckets
-      : undefined
-    if (previous !== undefined && bucketsEqual(previous, buckets) && state.hasUsage) return state
-    return {
-      totals: addReplacing(state.totals, previous, buckets),
-      hasUsage: true,
-      last: { turn, step, buckets },
-    }
-  },
-  wire: {
-    viewSchema,
-    view: state => (state.hasUsage ? state.totals : null),
-    summary: false,
-  },
 }
 
 function turnEntryFrom(sample, source) {

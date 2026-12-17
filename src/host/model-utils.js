@@ -33,27 +33,6 @@ function isTokenCount(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0)
 }
 
-const ESTIMATE_CHARS_PER_TOKEN = 4
-const ESTIMATE_BLOCK_OVERHEAD = 4
-const ESTIMATE_ROLE_OVERHEAD = 4
-
-export function estimateAssistantBlocksTokens(blocks) {
-  if (!Array.isArray(blocks) || blocks.length === 0) return 0
-  let tokens = 0
-  for (const block of blocks) {
-    if (block?.type === 'text' || block?.type === 'reasoning') {
-      tokens += Math.ceil((block.text?.length ?? 0) / ESTIMATE_CHARS_PER_TOKEN) + ESTIMATE_BLOCK_OVERHEAD
-    } else if (block?.type === 'tool-call') {
-      tokens += Math.ceil((block.name?.length ?? 0) / ESTIMATE_CHARS_PER_TOKEN)
-        + Math.ceil((block.arguments?.length ?? 0) / ESTIMATE_CHARS_PER_TOKEN)
-        + ESTIMATE_BLOCK_OVERHEAD
-    } else {
-      tokens += Math.ceil(JSON.stringify(block).length / ESTIMATE_CHARS_PER_TOKEN) + ESTIMATE_BLOCK_OVERHEAD
-    }
-  }
-  return tokens + ESTIMATE_ROLE_OVERHEAD
-}
-
 export function normalizeAcpUsage(raw) {
   if (!raw || typeof raw !== 'object') return undefined
   if (!isTokenCount(raw.inputTokens) || !isTokenCount(raw.outputTokens)) return undefined
@@ -71,16 +50,6 @@ export function normalizeAcpUsage(raw) {
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
-  }
-}
-
-export function buildContextPressureUsage(contextUsed, replyEstimate = 0, outputTokens = 0) {
-  if (!isTokenCount(contextUsed)) return undefined
-  const offset = isTokenCount(replyEstimate) ? replyEstimate : 0
-  const output = isTokenCount(outputTokens) ? outputTokens : 0
-  return {
-    inputTokens: Math.max(0, contextUsed - offset),
-    outputTokens: output,
   }
 }
 
@@ -220,34 +189,6 @@ export function hasActiveImages(messages) {
   return messages.some(message =>
     message.content.some(block => block.type === 'image' && block.offloaded !== true),
   )
-}
-
-function utilityImageSummary(attachment) {
-  const label = attachment?.name || attachment?.attachmentId || 'image'
-  const details = [
-    attachment?.width && attachment?.height ? `${attachment.width}x${attachment.height}` : undefined,
-    attachment?.mediaType,
-  ].filter(Boolean).join(', ')
-  return details ? `[image: ${label} (${details})]` : `[image: ${label}]`
-}
-
-function utilityMessageText(message) {
-  return message.content.flatMap(block => {
-    if (block.type === 'text' && block.text.trim()) return [block.text]
-    if (block.type === 'image') return [utilityImageSummary(block.attachment)]
-    return []
-  }).join('\n\n')
-}
-
-export function utilityPrompt(options) {
-  const system = options.system ?? options.messages.find(message => message.role === 'system')?.content
-    ?.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') ?? ''
-  const messages = options.messages.flatMap(message => {
-    if (message.role === 'system') return []
-    const text = utilityMessageText(message)
-    return text ? `${message.role.toUpperCase()}:\n${text}` : []
-  })
-  return [system && `SYSTEM:\n${system}`, ...messages].filter(Boolean).join('\n\n')
 }
 
 async function readImagePayload(attachments, ref, imageTarget, signal) {

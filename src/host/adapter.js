@@ -1,4 +1,5 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import { truncateSummary } from './binding-store.js'
 import {
   buildCatalogFromSession,
   CACHED_MODEL_BADGE,
@@ -138,6 +139,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? DISCOVERY_TIMEOUT_MS
     this.incompleteReconnectCooldownMs = options.incompleteReconnectCooldownMs ?? INCOMPLETE_RECONNECT_COOLDOWN_MS
     this.onModelsUpdated = options.onModelsUpdated
+    this.statusService = options.statusService
     this.now = options.now ?? (() => Date.now())
     this.firstActivityTimeoutMs = options.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS
     this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
@@ -372,6 +374,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.catalog = catalog
     this.catalogFetchedAt = fetchedAt
     this.catalogStale = false
+    this.statusService?.setCatalogStale?.(false)
     this.preferFreshDiscovery = false
     if (this.store?.putCatalogCache) {
       const cacheRecord = {
@@ -493,9 +496,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (this.catalog) {
       if (this.#isCatalogFresh()) {
         this.catalogStale = false
+        this.statusService?.setCatalogStale?.(false)
         return this.#formatListedModels(provider, this.catalog, false)
       }
       this.catalogStale = true
+      this.statusService?.setCatalogStale?.(true)
       void this.#startBackgroundDiscovery(config).catch(() => {})
       return this.#formatListedModels(provider, this.catalog, true)
     }
@@ -653,9 +658,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.assertGeneration(generation)
       if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
 
-      const commitCursor = () => {
-        if (commitPromise) return commitPromise
+      let latestSummary
+      const commitCursor = summary => {
+        if (summary) {
+          latestSummary = truncateSummary(summary)
+        }
+        if (commitPromise && !summary) return commitPromise
         const lastForwardedMessageId = pendingHumanMessages.at(-1)?.id
+        const effectiveSummary = latestSummary ?? binding?.lastSummary
         const nextBinding = {
           ...binding,
           agySessionId: session.sessionId,
@@ -664,11 +674,13 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           ...(lastForwardedMessageId ? { lastForwardedMessageId } : {}),
           ...(options.model ? { lastAgyModel: options.model } : {}),
           ...(options.reasoningEffort ? { lastReasoningEffort: options.reasoningEffort } : {}),
+          ...(effectiveSummary ? { lastSummary: effectiveSummary } : {}),
           updatedAt: this.now(),
         }
         binding = nextBinding
+        const prevCommit = commitPromise ?? Promise.resolve()
         commitPromise = this.#track(
-          Promise.resolve()
+          prevCommit
             .then(() => this.store.put(sessionId, nextBinding))
             .catch(error => {
               this.ctx.logger?.warn?.(`antigravity-acp: failed to commit prompt cursor: ${String(error)}`)
@@ -680,7 +692,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       const runTurn = async function* () {
         await session.applySelection(options.model, options.reasoningEffort)
         this.assertGeneration(generation)
-        yield* session.prompt(promptBlocks, options.signal, { onFirstActivity: commitCursor })
+        yield* session.prompt(promptBlocks, options.signal, {
+          onFirstActivity: () => commitCursor(),
+          onTurnSummary: summary => { void commitCursor(summary) },
+        })
         await commitCursor()
       }.bind(this)
 
@@ -695,11 +710,23 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           && !this.disposed
           && generation === this.configGeneration
         if (!canAutoHeal) {
-          throw classify(error, {
+          const classified = classify(error, {
             stderrTail: error?.stderrTail ?? session?.process?.stderrTail ?? '',
             lastSummary: binding?.lastSummary ?? '',
           })
+          this.statusService?.update?.(sessionId, {
+            phase: 'idle',
+            activeTool: null,
+            startedAt: null,
+            lastErrorCode: classified.code,
+          })
+          throw classified
         }
+        this.statusService?.update?.(sessionId, {
+          phase: 'reconnecting',
+          activeTool: null,
+          lastErrorCode: null,
+        })
         await (session.forceClose?.() ?? session.close?.())
         if (this.sessions.get(sessionId) === session) {
           this.sessions.delete(sessionId)
@@ -711,10 +738,17 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           this.assertGeneration(generation)
           yield* runTurn()
         } catch (retryError) {
-          throw classify(retryError, {
+          const classified = classify(retryError, {
             stderrTail: retryError?.stderrTail ?? session?.process?.stderrTail ?? '',
             lastSummary: binding?.lastSummary ?? '',
           })
+          this.statusService?.update?.(sessionId, {
+            phase: 'idle',
+            activeTool: null,
+            startedAt: null,
+            lastErrorCode: classified.code,
+          })
+          throw classified
         }
       }
     } finally {
@@ -773,6 +807,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           now: this.now,
           signal: startSignal,
           onContextWindow: (model, size, activeAgent) => this.recordContextWindow(model, size, activeAgent),
+          onStatusUpdate: patch => this.statusService?.update?.(sessionId, patch),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
           onDisconnect: exitedSession => {

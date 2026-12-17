@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import { EventMapper } from '../src/host/event-mapper.js'
+import { NativeAcpSession } from '../src/host/native-session.js'
+import { isInteractionPlaceholder, ProcessTracker } from '../src/host/process-updates.js'
+import { RuntimeStatusService } from '../src/host/runtime-status.js'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+test('Case 1 & 2: ProcessTracker filters interaction_<hex8> and EventMapper separates reasoning from text without tool crumbs', () => {
+  assert.equal(isInteractionPlaceholder({ name: 'interaction_a1b2c3d4' }), true)
+  assert.equal(isInteractionPlaceholder({ toolCallId: 'interaction_00ff1122' }), true)
+  assert.equal(isInteractionPlaceholder({ name: 'read_file', toolCallId: 'tc-1' }), false)
+
+  const processEvents = []
+  const mapper = new EventMapper({ onProcessUpdate: evt => processEvents.push(evt) })
+
+  const ignored = mapper.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'interaction_1234abcd',
+    name: 'interaction_1234abcd',
+    title: 'placeholder',
+    status: 'in_progress',
+  })
+  assert.deepEqual(ignored, [])
+  assert.equal(processEvents.length, 0)
+
+  const thoughtChunks = mapper.update({
+    sessionUpdate: 'agent_thought_chunk',
+    content: { type: 'text', text: 'Analyzing the repository layout.' },
+  })
+  const toolChunks = mapper.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-read-1',
+    kind: 'read',
+    name: 'read_file',
+    title: 'Read package.json',
+    rawInput: { path: 'package.json' },
+    status: 'in_progress',
+  })
+  assert.deepEqual(toolChunks, [])
+  assert.equal(processEvents.length, 1)
+  assert.equal(processEvents[0].activeTool?.name, 'read_file')
+
+  mapper.update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-read-1',
+    status: 'completed',
+    rawOutput: { exit_code: 0 },
+  })
+  const textChunks = mapper.update({
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: 'Here is the summary.' },
+  })
+  const ended = mapper.end()
+  const reasoningText = [...thoughtChunks, ...ended]
+    .filter(c => c.type === 'reasoning-delta' || (c.type === 'block-end' && c.block?.type === 'reasoning'))
+    .map(c => c.text ?? c.block?.text ?? '')
+    .join('\n')
+  assert.equal(reasoningText.includes('▸ ['), false)
+  assert.equal(reasoningText.includes('✓ ['), false)
+  assert.ok(textChunks.some(c => c.type === 'text-delta' && c.text.includes('Here is the summary.')))
+})
+
+test('Case 3: lastSummary is strictly <= 2048 bytes and chars even with large multi-byte inputs', () => {
+  const tracker = new ProcessTracker()
+  for (let i = 0; i < 40; i += 1) {
+    tracker.consume({
+      sessionUpdate: 'tool_call',
+      toolCallId: `tc-${i}`,
+      kind: 'execute',
+      name: 'run_command',
+      title: `执行第 ${i} 步超长中文命令检查_${'测试'.repeat(30)}`,
+      rawInput: { command: `npm test -- --grep=${i}_${'x'.repeat(80)}` },
+      status: 'completed',
+      rawOutput: { exit_code: 0 },
+    })
+  }
+  const summary = tracker.buildLastSummary()
+  assert.ok(summary && summary.length > 0)
+  assert.ok(summary.length <= 2048)
+  assert.ok(Buffer.byteLength(summary, 'utf8') <= 2048)
+})
+
+test('Case 4: RuntimeStatusService serves JSON snapshots, NDJSON live stream, and cleans up on abort/dispose', async () => {
+  let now = 10_000
+  const service = new RuntimeStatusService({ get: () => undefined }, { now: () => now })
+
+  service.update('s1', { phase: 'running', startedAt: 9_000, contextUsed: 1200, contextSize: 200000 })
+  const snapRes = await service.handleRequest(new Request('http://localhost/api/antigravity-acp/status?sessionId=s1'))
+  assert.equal(snapRes.status, 200)
+  const snapBody = await snapRes.json()
+  assert.equal(snapBody.ok, true)
+  assert.equal(snapBody.status.phase, 'running')
+  assert.equal(snapBody.status.elapsedMs, 1000)
+  assert.equal(snapBody.status.contextUsed, 1200)
+
+  const controller = new AbortController()
+  const streamRes = await service.handleRequest(
+    new Request('http://localhost/api/antigravity-acp/status?sessionId=s1&stream=1', { signal: controller.signal }),
+  )
+  assert.equal(streamRes.status, 200)
+  assert.match(streamRes.headers.get('content-type') ?? '', /application\/x-ndjson/i)
+
+  const reader = streamRes.body.getReader()
+  const decoder = new TextDecoder()
+  const first = await reader.read()
+  const firstLine = JSON.parse(decoder.decode(first.value).trim())
+  assert.equal(firstLine.phase, 'running')
+
+  now += 500
+  service.update('s1', { contextUsed: 450, contextSize: 200000, phase: 'idle', startedAt: null })
+  const second = await reader.read()
+  const secondLine = JSON.parse(decoder.decode(second.value).trim())
+  assert.equal(secondLine.phase, 'idle')
+  assert.equal(secondLine.contextUsed, 450)
+
+  controller.abort()
+  const afterAbort = await reader.read()
+  assert.equal(afterAbort.done, true)
+  assert.equal(service.subscribers.get('s1')?.size ?? 0, 0)
+
+  service.dispose()
+  const disposedRes = await service.handleRequest(new Request('http://localhost/api/antigravity-acp/status?sessionId=s1'))
+  assert.equal(disposedRes.status, 503)
+})
+
+test('Case 5: NativeAcpSession.prompt emits only single real billedUsage chunk (no synthetic context chunk)', async () => {
+  const statusEvents = []
+  const summaries = []
+  const fakeProcess = {
+    promptCapabilities: { image: false },
+    async prompt(_sid, _input, _sig) {
+      return {
+        stopReason: 'end_turn',
+        usage: {
+          inputTokens: 1000,
+          cachedReadTokens: 8000,
+          cachedWriteTokens: 200,
+          outputTokens: 300,
+          thoughtTokens: 100,
+          totalTokens: 9500,
+        },
+      }
+    },
+    async dispose() {},
+  }
+  const session = new NativeAcpSession({
+    runtime: {},
+    config: {},
+    agent: undefined,
+    approval: undefined,
+    cwd: '/tmp',
+    process: fakeProcess,
+    session: { sessionId: 'agy-1', configOptions: [] },
+    onStatusUpdate: patch => statusEvents.push(patch),
+  })
+
+  const chunks = []
+  const gen = session.prompt([{ type: 'text', text: 'hi' }], undefined, {
+    onTurnSummary: summary => summaries.push(summary),
+  })
+  const firstStep = gen.next()
+  session.handleUpdate({
+    sessionId: 'agy-1',
+    update: { sessionUpdate: 'usage_update', used: 9500, size: 200000 },
+  })
+  session.handleUpdate({
+    sessionId: 'agy-1',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+  })
+  chunks.push((await firstStep).value)
+  for await (const c of gen) chunks.push(c)
+
+  const usageChunks = chunks.filter(c => c?.type === 'usage')
+  assert.equal(usageChunks.length, 1)
+  assert.equal(usageChunks[0].usage.cacheReadTokens, 8000)
+  assert.ok(statusEvents.some(e => e.contextUsed === 9500 && e.contextSize === 200000))
+  assert.equal(summaries.length, 0)
+})
+
+test('Case 6: Client module has zero native slot shadows, zero chat.node, zero dsh-client-* requires, and clean root inject', () => {
+  const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
+  assert.equal(source.includes('conversation.chat.node'), false)
+  assert.equal(source.includes('conversation.input.model.label'), false)
+  assert.equal(/\bid\s*:\s*['"]usage['"]/.test(source), false)
+  assert.equal(/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(source), false)
+  assert.equal(source.includes('autoApproveTools'), false)
+
+  let loadedModule
+  vm.runInNewContext(source, {
+    window: { __ModuleLoader__: { load(entry) { loadedModule = entry } } },
+    console, URL, Date, Math, Set, Map, Promise, setTimeout, clearTimeout,
+  })
+  const plugin = loadedModule.factory(name => {
+    if (name === 'react') return { createElement: () => null }
+    if (name === 'react-dom') return { createPortal: () => null }
+    throw new Error(`Unexpected require: ${name}`)
+  })
+  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms'])
+})
