@@ -219,3 +219,52 @@ test('isLocalDeployment allows loopback webServer even when connection.allowsRem
   assert.equal(isLocalDeployment(makeCtx('0.0.0.0', false)), false)
   assert.equal(isLocalDeployment(makeCtx(undefined, true)), true)
 })
+
+test('compact() clears stale pre-compact usage and sets compacted: true when agy reports summarization usage >= before', async () => {
+  const service = new RuntimeStatusService({ get: () => undefined })
+  const session = new NativeAcpSession({
+    runtime: {},
+    config: {},
+    agent: undefined,
+    approval: undefined,
+    cwd: '/tmp',
+    onStatusUpdate: patch => service.update('s-compact', patch),
+    session: { sessionId: 'agy-c1', configOptions: [] },
+    process: {
+      promptCapabilities: { image: false },
+      async prompt(_sid, input) {
+        if (input === '/compact') {
+          session.handleUpdate({
+            sessionId: 'agy-c1',
+            update: { sessionUpdate: 'usage_update', used: 87000, size: 1048576 },
+          })
+        } else {
+          session.handleUpdate({
+            sessionId: 'agy-c1',
+            update: { sessionUpdate: 'usage_update', used: 25300, size: 1048576 },
+          })
+          session.handleUpdate({
+            sessionId: 'agy-c1',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+          })
+        }
+        return { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20 } }
+      },
+      async dispose() {},
+    },
+  })
+
+  session.lastUsage = { used: 81100, size: 1048576 }
+  const compactRes = await session.compact()
+  assert.equal(compactRes.after.used, undefined)
+  let snap = service.getSnapshot('s-compact')
+  assert.equal(snap.contextUsed, null)
+  assert.equal(snap.compacted, true)
+
+  for await (const _ of session.prompt([{ type: 'text', text: 'next' }])) {
+    // drain
+  }
+  snap = service.getSnapshot('s-compact')
+  assert.equal(snap.contextUsed, 25300)
+  assert.equal(snap.compacted, false)
+})

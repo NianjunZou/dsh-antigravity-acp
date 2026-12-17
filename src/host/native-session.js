@@ -85,7 +85,7 @@ export class NativeAcpSession {
     return this.configOptions.find(option => option.id === 'model')?.currentValue
   }
 
-  #observeUsageUpdate(update) {
+  #observeUsageUpdate(update, { emitStatus = true } = {}) {
     if (update?.sessionUpdate !== 'usage_update') return undefined
     const used = typeof update.used === 'number' && Number.isSafeInteger(update.used) && update.used >= 0 && !Object.is(update.used, -0)
       ? update.used
@@ -95,14 +95,22 @@ export class NativeAcpSession {
       : undefined
     if (size !== undefined) this.onContextWindow?.(this.currentModel, size, this.inTurn ? this.agent : undefined)
     if (used !== undefined || size !== undefined) {
-      this.lastUsage = {
-        used: used ?? this.lastUsage?.used,
-        size: size ?? this.lastUsage?.size,
+      if (emitStatus) {
+        this.lastUsage = {
+          used: used ?? this.lastUsage?.used,
+          size: size ?? this.lastUsage?.size,
+        }
+        this.onStatusUpdate?.({
+          ...(this.lastUsage.used !== undefined ? { contextUsed: this.lastUsage.used } : {}),
+          ...(this.lastUsage.size !== undefined ? { contextSize: this.lastUsage.size } : {}),
+          compacted: false,
+        })
+      } else if (size !== undefined) {
+        this.lastUsage = {
+          used: this.lastUsage?.used,
+          size,
+        }
       }
-      this.onStatusUpdate?.({
-        ...(this.lastUsage.used !== undefined ? { contextUsed: this.lastUsage.used } : {}),
-        ...(this.lastUsage.size !== undefined ? { contextSize: this.lastUsage.size } : {}),
-      })
       return { used, size }
     }
     return undefined
@@ -599,7 +607,7 @@ export class NativeAcpSession {
       if (!params.update || typeof params.update.sessionUpdate !== 'string') return
       this.receivedAnyActivity = true
       this.lastActivityAt = this.now()
-      const observed = this.#observeUsageUpdate(params.update)
+      const observed = this.#observeUsageUpdate(params.update, { emitStatus: false })
       if (observed?.used !== undefined) afterUsed = observed.used
       if (observed?.size !== undefined) afterSize = observed.size
       if (params.update?.sessionUpdate === 'agent_message_chunk' && params.update.content?.type === 'text') {
@@ -631,18 +639,27 @@ export class NativeAcpSession {
       if (watchdog.error) throw watchdog.error
       if (compactFailure) throw compactFailure
       const result = compactResult
-      const used = afterUsed ?? this.lastUsage?.used
       const size = afterSize ?? this.lastUsage?.size
-      if (used !== undefined || size !== undefined) {
+      const reduced = before?.used !== undefined && afterUsed !== undefined && afterUsed < before.used
+      if (reduced) {
+        this.lastUsage = { used: afterUsed, size }
         this.onStatusUpdate?.({
-          ...(used !== undefined ? { contextUsed: used } : {}),
+          contextUsed: afterUsed,
           ...(size !== undefined ? { contextSize: size } : {}),
+          compacted: false,
+        })
+      } else {
+        this.lastUsage = size !== undefined ? { used: undefined, size } : undefined
+        this.onStatusUpdate?.({
+          contextUsed: null,
+          ...(size !== undefined ? { contextSize: size } : {}),
+          compacted: true,
         })
       }
       return {
         stopReason: result.stopReason,
         before,
-        after: { used, size },
+        after: { used: reduced ? afterUsed : undefined, size },
         usage: normalizeAcpUsage(result.usage),
         text: text.trim(),
       }

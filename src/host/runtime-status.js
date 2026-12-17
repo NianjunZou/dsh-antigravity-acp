@@ -30,6 +30,7 @@ export class RuntimeStatusService {
       elapsedMs,
       contextUsed: state?.contextUsed ?? null,
       contextSize: state?.contextSize ?? null,
+      compacted: state?.compacted === true,
       catalogStale: this.catalogStale,
       lastErrorCode: state?.lastErrorCode ?? null,
       updatedAt: state?.updatedAt ?? this.now(),

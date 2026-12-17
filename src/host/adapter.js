@@ -59,16 +59,13 @@ function formatCompactSummary(result) {
   const beforeUsed = result.before?.used
   const afterUsed = result.after?.used
   const size = result.after?.size ?? result.before?.size
-  if (afterUsed !== undefined && size !== undefined) {
-    if (beforeUsed !== undefined && beforeUsed > 0) {
-      return `Compacted Antigravity context (${formatTokenCount(beforeUsed)} → ${formatTokenCount(afterUsed)} / ${formatTokenCount(size)}).`
-    }
-    return `Compacted Antigravity context (${formatTokenCount(afterUsed)} / ${formatTokenCount(size)}).`
+  if (beforeUsed !== undefined && afterUsed !== undefined && afterUsed < beforeUsed && size !== undefined) {
+    return `Compacted Antigravity context (${formatTokenCount(beforeUsed)} → ${formatTokenCount(afterUsed)} / ${formatTokenCount(size)}).`
   }
-  if (afterUsed !== undefined) {
-    return `Compacted Antigravity context (${formatTokenCount(afterUsed)} tokens).`
+  if (afterUsed !== undefined && beforeUsed !== undefined && afterUsed < beforeUsed) {
+    return `Compacted Antigravity context (${formatTokenCount(beforeUsed)} → ${formatTokenCount(afterUsed)} tokens).`
   }
-  return 'Compacted Antigravity conversation history.'
+  return 'Compacted Antigravity context. Reduced occupancy will update in the ACP status pill on the next turn.'
 }
 
 function classify(error, { stderrTail = '', lastSummary = '' } = {}) {
