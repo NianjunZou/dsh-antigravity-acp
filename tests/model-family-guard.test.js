@@ -181,3 +181,38 @@ test('dispose stops the guard from reacting', async () => {
   assert.equal(h.selects.length, 0)
   assert.equal(h.saved.length, 0)
 })
+
+test('pre-step mismatch discards the rejected claim so agent-loop returnClaims does not re-queue it out of order', async () => {
+  const h = createHarness({
+    hasSnapshot: true,
+    events: [{ type: 'model/selection', data: ANTI }],
+  })
+  const queuedOther = { id: 'm-queued', role: 'user', content: [{ type: 'text', text: 'queued' }] }
+  let claimDiscarded = false
+  const claimed = [{ id: 'm-blocked', role: 'user', content: [{ type: 'text', text: 'blocked' }] }]
+  const inboxState = { nextStep: [], nextTurn: [queuedOther] }
+  h.agent.inbox = {
+    get nextStep() { return inboxState.nextStep },
+    get nextTurn() { return inboxState.nextTurn },
+    clear() {
+      claimDiscarded = true
+      inboxState.nextStep = []
+      inboxState.nextTurn = []
+    },
+    append(target, msg) {
+      if (target === 'next-step') inboxState.nextStep.push(msg)
+      else inboxState.nextTurn.push(msg)
+    },
+    returnClaims() {
+      if (!claimDiscarded) inboxState.nextTurn.unshift(...claimed)
+    },
+  }
+
+  await assert.rejects(
+    async () => { await h.emitPreStep(FACET).result },
+    error => error instanceof LlmError && error.code === 'ACP_MODEL_FAMILY_LOCKED',
+  )
+  h.agent.inbox.returnClaims()
+  assert.equal(claimDiscarded, true)
+  assert.deepEqual(inboxState.nextTurn.map(m => m.id), ['m-queued'])
+})
