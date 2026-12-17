@@ -76,6 +76,9 @@ window.__ModuleLoader__.load({
         statusReconnecting: 'Reconnecting',
         statusCached: 'Cached',
         statusError: 'Error',
+        statusContext: 'ACP ctx',
+        statusCompacted: 'compacted',
+        statusContextHint: 'Real Antigravity context occupancy (DSH ring reflects cumulative per-turn billed input)',
         quotaTitle: 'Antigravity quota',
         quotaCardTitle: 'Account quota',
         quotaCardHint: 'Official agy usage --json with SWR disk cache (zero empty CLI sessions).',
@@ -130,6 +133,9 @@ window.__ModuleLoader__.load({
         statusReconnecting: '重连中',
         statusCached: '缓存',
         statusError: '异常',
+        statusContext: 'ACP 上下文',
+        statusCompacted: '已压缩',
+        statusContextHint: 'Antigravity 真实上下文占用（原生圆环显示单轮多步累计输入计费）',
         quotaTitle: 'Antigravity 配额',
         quotaCardTitle: '账户配额',
         quotaCardHint: '官方 agy usage --json + 磁盘 SWR 缓存，秒开且不产生空 CLI 会话。',
@@ -973,9 +979,19 @@ window.__ModuleLoader__.load({
       }
 
       const contextSize = Number(status.contextSize)
-      if (Number.isFinite(contextSize) && contextSize > 0) {
-        const contextUsed = Number.isFinite(Number(status.contextUsed)) ? Math.max(0, Number(status.contextUsed)) : 0
-        parts.push(`${formatCompactTokens(contextUsed)}/${formatCompactTokens(contextSize)}`)
+      const hasContextUsed = status.contextUsed !== null
+        && status.contextUsed !== undefined
+        && Number.isFinite(Number(status.contextUsed))
+      let hasContextPart = false
+      if (Number.isFinite(contextSize) && contextSize > 0 && hasContextUsed) {
+        const contextUsed = Math.max(0, Number(status.contextUsed))
+        const pct = (contextUsed / contextSize) * 100
+        const pctText = pct > 0 && pct < 10 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
+        parts.push(`${t('statusContext')} ${formatCompactTokens(contextUsed)}/${formatCompactTokens(contextSize)} (${pctText})`)
+        hasContextPart = true
+      } else if (status.compacted) {
+        parts.push(`${t('statusContext')} ${t('statusCompacted')}`)
+        hasContextPart = true
       }
 
       if (status.catalogStale) {
@@ -989,9 +1005,10 @@ window.__ModuleLoader__.load({
       if (parts.length === 0) return null
 
       const summary = parts.join(' · ')
+      const tooltip = hasContextPart ? `${summary}\n${t('statusContextHint')}` : summary
       return h('span', {
         'data-composer-stat': 'antigravity-acp-status',
-        title: summary,
+        title: tooltip,
         'aria-label': summary,
         style: {
           display: 'inline-flex',
