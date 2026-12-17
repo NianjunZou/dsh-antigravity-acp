@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { acpArguments, buildSubprocessEnv } from '../src/host/acp-process.js'
 import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
-import { parseModelRoute, resolveBinaryPath, resolveConfig } from '../src/host/config.js'
+import { CONFIG_KEYS, parseModelRoute, resolveBinaryPath, resolveConfig } from '../src/host/config.js'
 
-test('resolveConfig exposes only the 3 irreducible switches and resolves AGY_PATH override', () => {
-  const cfg = resolveConfig({ stripHostProxyEnv: true })
-  assert.equal(cfg.autoApproveTools, false)
+test('resolveConfig exposes only the 2 irreducible switches, ignores legacy autoApproveTools, and resolves AGY_PATH', () => {
+  assert.deepEqual(CONFIG_KEYS, ['sandbox', 'stripHostProxyEnv'])
+  const cfg = resolveConfig({ autoApproveTools: true, stripHostProxyEnv: true })
+  assert.equal('autoApproveTools' in cfg, false)
+  assert.equal(cfg.autoApproveTools, undefined)
   assert.equal(cfg.sandbox, false)
   assert.equal(cfg.stripHostProxyEnv, true)
   assert.equal(resolveBinaryPath({}), 'agy')
@@ -15,7 +17,7 @@ test('resolveConfig exposes only the 3 irreducible switches and resolves AGY_PAT
   assert.throws(() => resolveConfig({ sandbox: 'yes' }))
 })
 
-test('acpArguments and buildSubprocessEnv strip proxy vars only when stripHostProxyEnv is true', () => {
+test('acpArguments never emits --dangerously-skip-permissions and buildSubprocessEnv strips proxy vars when configured', () => {
   const baseEnv = { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890', https_proxy: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7890', HOME: '/tmp' }
   assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, baseEnv), undefined)
   const stripped = buildSubprocessEnv({ stripHostProxyEnv: true }, baseEnv)
@@ -25,8 +27,9 @@ test('acpArguments and buildSubprocessEnv strip proxy vars only when stripHostPr
   assert.equal(stripped.PATH, '/usr/bin')
   assert.equal(baseEnv.HTTP_PROXY, 'http://127.0.0.1:7890')
 
-  assert.deepEqual(acpArguments({ sandbox: true, autoApproveTools: true }), ['acp', '--sandbox', '--dangerously-skip-permissions'])
-  assert.deepEqual(acpArguments({ sandbox: false, autoApproveTools: false }), ['acp'])
+  assert.deepEqual(acpArguments({ sandbox: true, autoApproveTools: true }), ['acp', '--sandbox'])
+  assert.deepEqual(acpArguments({ sandbox: false, autoApproveTools: true }), ['acp'])
+  assert.equal(acpArguments({ sandbox: true, autoApproveTools: true }).includes('--dangerously-skip-permissions'), false)
 })
 
 test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.32', () => {
@@ -38,10 +41,11 @@ test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.
         category: 'model',
         currentValue: 'gemini-4-neon',
         options: [
-          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { value: 'custom-alpha', name: 'Custom Alpha' },
           { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
           { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
         ],
       },
       {
@@ -71,6 +75,11 @@ test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.
     ],
   }
   const catalog = buildCatalogFromSession(session)
+  assert.deepEqual(
+    catalog.models.map(m => m.id),
+    ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5', 'gemini-pro-orchestrator-neon', 'custom-alpha'],
+  )
+  assert.ok(catalog.models.every(m => m.description === 'ACP · Native tools'))
   const byId = Object.fromEntries(catalog.models.map(m => [m.id, m]))
   assert.deepEqual(byId['gemini-4-neon'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh'])
   assert.deepEqual(byId['gemini-4-carbon'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high'])

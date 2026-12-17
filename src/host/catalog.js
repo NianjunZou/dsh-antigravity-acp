@@ -1,6 +1,12 @@
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { optionEntries, reasoningMetadata } from './model-utils.js'
 
+export const CATALOG_FRESH_TTL_MS = 10 * 60 * 1000
+export const COLD_START_WAIT_MS = 2_500
+export const DISCOVERY_TIMEOUT_MS = 15_000
+export const INCOMPLETE_RECONNECT_COOLDOWN_MS = 60_000
+export const CACHED_MODEL_BADGE = { text: { en: 'Cached', zh: '缓存' }, tone: 'warning' }
+
 const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh']
 const EFFORT_LABELS = {
   low: 'Low',
@@ -13,6 +19,14 @@ const EFFORT_FALLBACK_LADDER = {
   high: ['high', 'medium', 'low', 'xhigh'],
   medium: ['medium', 'high', 'low', 'xhigh'],
   low: ['low', 'medium', 'high', 'xhigh'],
+}
+
+function modelFamilyRank(model) {
+  const identity = `${model?.id ?? ''} ${model?.name ?? ''}`
+  if (/orchestrator/i.test(identity)) return 2
+  if (/gemini/i.test(identity)) return 0
+  if (/claude/i.test(identity)) return 1
+  return 3
 }
 
 /**
@@ -75,10 +89,12 @@ export function buildCatalogFromSession(session) {
     return {
       id,
       name,
-      description: 'Antigravity ACP with agy-native history, plugins, and curated DSH bridge',
+      description: 'ACP · Native tools',
       ...(reasoning === undefined ? {} : { reasoning }),
     }
   })
+
+  models.sort((left, right) => modelFamilyRank(left) - modelFamilyRank(right))
 
   return { models, defaultReasoning: fallbackReasoning, supportsImage }
 }

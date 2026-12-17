@@ -15,13 +15,36 @@ import {
 } from './model-utils.js'
 
 const cancelledPermission = { outcome: { outcome: 'cancelled' } }
+const INTERACTION_PLACEHOLDER_RE = /interaction_[0-9a-f]{8}/i
+
+export function isInteractionPlaceholder(request) {
+  const tc = request?.toolCall
+  if (!tc) return false
+  return INTERACTION_PLACEHOLDER_RE.test(String(tc.name ?? ''))
+    || INTERACTION_PLACEHOLDER_RE.test(String(tc.title ?? ''))
+    || INTERACTION_PLACEHOLDER_RE.test(String(tc.toolCallId ?? ''))
+}
+
+export function buildPermissionReason(toolCall) {
+  const title = typeof toolCall?.title === 'string' ? toolCall.title.trim() : ''
+  const raw = toolCall?.rawInput && typeof toolCall.rawInput === 'object' ? toolCall.rawInput : undefined
+  const detail = raw
+    ? [raw.command, raw.cmd, raw.path, raw.filePath, raw.file, raw.query, raw.pattern, raw.url]
+      .find(value => typeof value === 'string' && value.trim().length > 0)
+      ?.trim()
+    : undefined
+  if (title && detail && !title.includes(detail)) {
+    return `${title}: ${detail}`
+  }
+  return title || detail || 'Antigravity tool request'
+}
 
 /** One persistent agy session bound to a native DSH Session. */
 export class NativeAcpSession {
   #wakeTurn
 
   constructor({
-    runtime, config, agent, approval, session, process, cwd,
+    runtime, config, ctx, agent, approval, session, process, cwd,
     bridges = [], onContextWindow, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
@@ -30,6 +53,7 @@ export class NativeAcpSession {
   }) {
     this.runtime = runtime
     this.config = config
+    this.ctx = ctx
     this.agent = agent
     this.approval = approval
     this.sessionId = session.sessionId
@@ -82,7 +106,7 @@ export class NativeAcpSession {
   }
 
   static async start({
-    runtime, config, agent, approval, cwd, sessionId,
+    runtime, config, ctx, agent, approval, cwd, sessionId,
     bridges = [], onDisconnect, onContextWindow, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
   }) {
@@ -156,6 +180,7 @@ export class NativeAcpSession {
       session = new NativeAcpSession({
         runtime,
         config,
+        ctx,
         agent,
         approval,
         session: response,
@@ -198,34 +223,62 @@ export class NativeAcpSession {
     const update = this.activeUpdate
     const signal = this.promptSignal
     const combinedSignal = AbortSignal.any([signal, rpcSignal].filter(Boolean))
-    if (!update || request.sessionId !== this.sessionId || combinedSignal.aborted) {
+    if (!update || request?.sessionId !== this.sessionId || combinedSignal.aborted) {
       return cancelledPermission
     }
+    if (isInteractionPlaceholder(request)) {
+      return cancelledPermission
+    }
+
+    const selectOption = kind => {
+      const option = kind && request.options?.find(candidate => candidate.kind === kind)
+      return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelledPermission
+    }
+
+    const preset = this.ctx?.get?.('permissionPresets')?.current?.(this.agent?.session)
+    const policy = this.approval?.overrideOf?.(this.agent?.session) ?? this.approval?.config?.policy ?? 'ask'
+
     this.receivedAnyActivity = true
     this.hasSideEffects = true
     this.lastActivityAt = this.now()
+
+    if (preset === 'danger-full-access') {
+      return selectOption('allow_once')
+    }
+
+    if (preset === 'read-only') {
+      const kind = String(request.toolCall?.kind ?? '').trim().toLowerCase()
+      if (kind === 'read' || kind === 'search') {
+        return selectOption('allow_once')
+      }
+      this.permissionDenied = true
+      return selectOption('reject_once')
+    }
+
+    if (policy === 'never') {
+      this.permissionDenied = true
+      return selectOption('reject_once')
+    }
+
     this.pendingPermissions += 1
     try {
       const outcome = await this.approval?.request({
         agent: this.agent,
-        toolName: request.toolCall.kind || 'antigravity',
-        callId: request.toolCall.toolCallId,
-        reason: request.toolCall.title,
+        toolName: request.toolCall?.kind || 'antigravity',
+        callId: request.toolCall?.toolCallId,
+        reason: buildPermissionReason(request.toolCall),
         signal: combinedSignal,
       })
       if (this.activeUpdate !== update || combinedSignal.aborted) return cancelledPermission
-      const denied = outcome === 'rejected' || outcome === 'unavailable' || outcome === undefined
-      if (denied) this.permissionDenied = true
-      const kind = outcome === 'allowed-once' ? 'allow_once' : denied ? 'reject_once' : undefined
-      const option = kind && request.options.find(candidate => candidate.kind === kind)
-      if (option) return { outcome: { outcome: 'selected', optionId: option.optionId } }
+      if (outcome === 'allowed-once') return selectOption('allow_once')
+      this.permissionDenied = true
+      return selectOption('reject_once')
     } catch {
       return cancelledPermission
     } finally {
       this.pendingPermissions = Math.max(0, this.pendingPermissions - 1)
       this.lastActivityAt = this.now()
     }
-    return cancelledPermission
   }
 
   /**
@@ -238,7 +291,9 @@ export class NativeAcpSession {
     if (model) {
       const option = this.configOptions.find(candidate => candidate.id === 'model')
       if (!option || !optionValues(option).includes(model)) {
-        throw new Error(`Antigravity model is unavailable: ${model}`)
+        const error = new AntigravityError('ACP_MODEL_UNAVAILABLE', `Antigravity model is unavailable: ${model}`)
+        error.zeroActivity = false
+        throw error
       }
       if (option.currentValue !== model) {
         const result = await this.process.setConfigOption(this.sessionId, option.id, model)
@@ -446,7 +501,7 @@ export class NativeAcpSession {
           kind: 'error',
           failure: {
             code: 'ACP_PERMISSION_DENIED',
-            message: 'DSH denied an Antigravity tool request and agy ended without a reply. A permission preset whose approval policy is "never" rejects every agy tool request; enable Auto-approve Antigravity tools in Settings → Antigravity ACP, or use a preset that asks.',
+            message: 'DSH denied an Antigravity tool request and agy ended without a reply. Under the current DSH /permission preset (such as read-only or approval policy "never"), that tool request was rejected; switch the session preset with /permission (e.g. workspace-write or danger-full-access) and retry.',
           },
         }
       } else if (!mapper.hasText && stop === 'end_turn') {
@@ -492,9 +547,11 @@ export class NativeAcpSession {
     }
   }
 
-  async compact(signal) {
+  async compact(signal, focus = '') {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
+    const trimmedFocus = typeof focus === 'string' ? focus.trim() : ''
+    const compactPrompt = trimmedFocus ? `/compact ${trimmedFocus}` : '/compact'
     const turnController = new AbortController()
     const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
     const before = this.lastUsage ? { ...this.lastUsage } : undefined
@@ -524,7 +581,7 @@ export class NativeAcpSession {
         text += params.update.content.text ?? ''
       }
     }
-    const pending = this.process.prompt(this.sessionId, '/compact', effectiveSignal).then(
+    const pending = this.process.prompt(this.sessionId, compactPrompt, effectiveSignal).then(
       result => {
         compactResult = result
         done = true

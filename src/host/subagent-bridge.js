@@ -102,9 +102,14 @@ function finalText(blocks) {
   return { text: out }
 }
 
-function settle(record, stopReason, output) {
+function settle(record, stopReason, output, store) {
   record.status = 'settled'
-  record.result = { stopReason, ...finalText(output) }
+  const summary = store?.snapshotBinding?.(record.childId)?.lastSummary
+  record.result = {
+    stopReason,
+    ...finalText(output),
+    ...(summary ? { executionSummary: summary } : {}),
+  }
   for (const ready of record.waiters) ready()
 }
 
@@ -197,7 +202,7 @@ function resolveRequestedRoute(input, defaultRoute, agent) {
  * Host-owned loopback HTTP MCP bridge enabling Antigravity sessions to list and
  * delegate tasks to ANY registered DSH model provider/model under host depth limits.
  */
-export async function openSubagentBridge({ ctx, agent, defaultRouteString, agentPreset }) {
+export async function openSubagentBridge({ ctx, agent, store, defaultRouteString, agentPreset }) {
   const defaultRoute = parseModelRoute(defaultRouteString)
   const subagents = ctx.get?.('subagents')
   const llm = ctx.get?.('llm')
@@ -237,7 +242,7 @@ export async function openSubagentBridge({ ctx, agent, defaultRouteString, agent
   })
   const stopEnd = agent.ctx.on('subagent/end', info => {
     const record = ownRecord(info)
-    if (record?.following && record.runId === info.runId) settle(record, info.stopReason, info.lastAssistantMessage)
+    if (record?.following && record.runId === info.runId) settle(record, info.stopReason, info.lastAssistantMessage, store)
   })
 
   async function invoke(name, input, signal) {
@@ -284,8 +289,8 @@ export async function openSubagentBridge({ ctx, agent, defaultRouteString, agent
         }
         records.set(record.childId, record)
         void activation.result.then(
-          result => settle(record, result.stopReason, result.output),
-          () => settle(record, 'error'),
+          result => settle(record, result.stopReason, result.output, store),
+          () => settle(record, 'error', undefined, store),
         )
         return statusOf(record)
       } finally {
@@ -434,6 +439,7 @@ export async function openSubagentBridge({ ctx, agent, defaultRouteString, agent
       headers: [{ name: 'Authorization', value: authorization.toString() }],
     },
     ownsChild: id => records.has(id),
+    get activeCallCount() { return activeCalls },
     beginPrompt(signal) {
       lifetime.signal.throwIfAborted()
       signal?.throwIfAborted()

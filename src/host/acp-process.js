@@ -68,7 +68,6 @@ function attachStderrTail(error, tail) {
 export function acpArguments(config) {
   const args = ['acp']
   if (config.sandbox) args.push('--sandbox')
-  if (config.autoApproveTools) args.push('--dangerously-skip-permissions')
   return args
 }
 

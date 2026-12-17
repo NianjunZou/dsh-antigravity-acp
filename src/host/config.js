@@ -14,13 +14,11 @@ export const DEFAULT_SLEEP_DRIFT_THRESHOLD_MS = 25_000
 export const DEFAULT_MAX_PROMPT_BYTES = 180_000
 
 export const Config = z.object({
-  autoApproveTools: z.boolean().default(false).volatile(),
   sandbox: z.boolean().default(false).volatile(),
   stripHostProxyEnv: z.boolean().default(false).volatile(),
 })
 
 export const CONFIG_KEYS = [
-  'autoApproveTools',
   'sandbox',
   'stripHostProxyEnv',
 ]

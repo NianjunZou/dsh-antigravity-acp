@@ -1,5 +1,12 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
-import { buildCatalogFromSession } from './catalog.js'
+import {
+  buildCatalogFromSession,
+  CACHED_MODEL_BADGE,
+  CATALOG_FRESH_TTL_MS,
+  COLD_START_WAIT_MS,
+  DISCOVERY_TIMEOUT_MS,
+  INCOMPLETE_RECONNECT_COOLDOWN_MS,
+} from './catalog.js'
 import {
   CONFIG_KEYS,
   configValueEqual,
@@ -20,7 +27,9 @@ import {
   hasActiveImages,
   isAgentMessage,
   isHumanMessage,
+  isSubagentSession,
   MAX_SINGLE_IMAGE_BYTES,
+  optionValues,
   resolvePendingMessages,
 } from './model-utils.js'
 import { NativeAcpSession } from './native-session.js'
@@ -33,7 +42,7 @@ const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const SUBAGENT_SESSION_IDLE_TTL_MS = 3 * 60 * 1000
 const DEFAULT_MAX_CACHED_SESSIONS = 6
 
-const RESTART_CONFIG_KEYS = ['sandbox', 'autoApproveTools', 'stripHostProxyEnv']
+const RESTART_CONFIG_KEYS = ['sandbox', 'stripHostProxyEnv']
 
 function failure(message, code) {
   return new LlmError(message, code)
@@ -83,32 +92,13 @@ export function canStartAntigravitySession({ subagentSession, messages, userMess
   return userMessages.length === 1
 }
 
-function isSubagentSession(agent, ctx) {
-  try {
-    const header = agent?.session?.header
-    if (header?.origin === 'subagent') return true
-    if (Number.isInteger(header?.delegationDepth) && header.delegationDepth > 0) return true
-  } catch {
-    // Fall through to the subagent service lookup.
-  }
-  return isSubagentAgent(ctx, agent)
-}
-
-function isSubagentAgent(ctx, agent) {
-  try {
-    const subagents = ctx.get?.('subagents')
-    if (!subagents || typeof subagents.rootOf !== 'function' || !agent) return false
-    return subagents.rootOf(agent) !== agent
-  } catch {
-    return false
-  }
-}
-
 /**
  * Native DSH LLM adapter backed by persistent, append-only `agy acp` sessions,
  * with per-model reasoning catalogs, curated DSH tool bridging, and all-model subagent routing.
  */
 export class AntigravityAcpAdapter extends LlmAdapter {
+  #hasIncompleteReconnected = false
+
   constructor(config, ctx, store, options = {}) {
     super()
     this.config = config
@@ -120,7 +110,22 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.activePrompts = new Map()
     this.retiring = new Set()
     this.discoveredContextWindows = new Map()
-    this.catalog = undefined
+    const persistedCatalog = store?.getCatalogCache?.()
+    if (persistedCatalog?.models) {
+      this.catalog = {
+        models: persistedCatalog.models,
+        defaultReasoning: persistedCatalog.defaultReasoning,
+        supportsImage: persistedCatalog.supportsImage === true,
+      }
+      this.catalogFetchedAt = typeof persistedCatalog.fetchedAt === 'number'
+        ? persistedCatalog.fetchedAt
+        : undefined
+    } else {
+      this.catalog = undefined
+      this.catalogFetchedAt = undefined
+    }
+    this.catalogStale = false
+    this.incompleteReconnectAt = 0
     this.discovery = undefined
     this.preferFreshDiscovery = false
     this.configGeneration = 0
@@ -128,6 +133,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
     this.subagentIdleTtlMs = options.subagentIdleTtlMs ?? SUBAGENT_SESSION_IDLE_TTL_MS
     this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
+    this.catalogFreshTtlMs = options.catalogFreshTtlMs ?? CATALOG_FRESH_TTL_MS
+    this.coldStartWaitMs = options.coldStartWaitMs ?? COLD_START_WAIT_MS
+    this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? DISCOVERY_TIMEOUT_MS
+    this.incompleteReconnectCooldownMs = options.incompleteReconnectCooldownMs ?? INCOMPLETE_RECONNECT_COOLDOWN_MS
     this.onModelsUpdated = options.onModelsUpdated
     this.now = options.now ?? (() => Date.now())
     this.firstActivityTimeoutMs = options.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS
@@ -277,6 +286,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const restartAll = RESTART_CONFIG_KEYS.some(key => !configValueEqual(next[key], prev[key]))
     if (restartAll) {
       this.catalog = undefined
+      this.catalogFetchedAt = undefined
+      this.catalogStale = false
       this.discovery = undefined
       this.preferFreshDiscovery = false
       this.clearDiscoveredContextWindows()
@@ -325,7 +336,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     for (const session of this.sessions.values()) {
       if (!session?.process || session.disconnected || session.staleAfterSleep) continue
       if (session.config?.sandbox !== config.sandbox
-        || session.config?.autoApproveTools !== config.autoApproveTools
         || session.config?.stripHostProxyEnv !== config.stripHostProxyEnv) continue
       if (Array.isArray(session.configOptions) && session.configOptions.some(option => option.id === 'model')) {
         return session
@@ -334,60 +344,189 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return undefined
   }
 
-  async discover(config = snapshotConfig(this.config)) {
+  #isCatalogFresh() {
+    return typeof this.catalogFetchedAt === 'number'
+      && (this.now() - this.catalogFetchedAt) <= this.catalogFreshTtlMs
+  }
+
+  #formatListedModels(provider, catalog, stale) {
+    const inputModalities = this.inputModalitiesFor(catalog.supportsImage)
+    return catalog.models.map(model => ({
+      ...model,
+      provider,
+      inputModalities,
+      ...(stale ? { badge: CACHED_MODEL_BADGE } : {}),
+    }))
+  }
+
+  #commitCatalog(catalog, { notify = true } = {}) {
+    const prev = this.catalog
+    const wasEmpty = !prev
+    const wasStale = this.catalogStale
+    const wasExpired = !wasEmpty && !this.#isCatalogFresh()
+    const changed = wasEmpty
+      || prev.supportsImage !== catalog.supportsImage
+      || JSON.stringify(prev.models) !== JSON.stringify(catalog.models)
+      || JSON.stringify(prev.defaultReasoning) !== JSON.stringify(catalog.defaultReasoning)
+    const fetchedAt = this.now()
+    this.catalog = catalog
+    this.catalogFetchedAt = fetchedAt
+    this.catalogStale = false
+    this.preferFreshDiscovery = false
+    if (this.store?.putCatalogCache) {
+      const cacheRecord = {
+        fetchedAt: Math.max(0, Math.trunc(fetchedAt)),
+        supportsImage: catalog.supportsImage,
+        models: catalog.models,
+        ...(catalog.defaultReasoning ? { defaultReasoning: catalog.defaultReasoning } : {}),
+      }
+      const writeTask = Promise.resolve()
+        .then(() => this.store.putCatalogCache(cacheRecord))
+        .catch(error => {
+          this.ctx.logger?.warn?.(`antigravity-acp: failed to persist model catalog cache: ${String(error)}`)
+        })
+      this.#track(writeTask)
+    }
+    if (notify && (changed || wasStale || wasExpired) && !this.disposed) {
+      this.onModelsUpdated?.()
+    }
+  }
+
+  #startBackgroundDiscovery(config) {
+    if (this.discovery) return this.discovery
+    const generation = this.configGeneration
+    const discoverySignal = AbortSignal.any([
+      this.disposeController.signal,
+      AbortSignal.timeout(this.discoveryTimeoutMs),
+    ])
+    let discovery
+    discovery = this.#track((async () => {
+      try {
+        const session = await NativeAcpSession.start({
+          runtime: this.ctx.subprocess,
+          config,
+          ctx: this.ctx,
+          agent: undefined,
+          approval: undefined,
+          cwd: process.cwd(),
+          firstActivityTimeoutMs: this.firstActivityTimeoutMs,
+          stallTimeoutMs: this.stallTimeoutMs,
+          cancelWaitMs: this.cancelWaitMs,
+          now: this.now,
+          signal: discoverySignal,
+          logger: this.ctx.logger,
+        })
+        try {
+          const catalog = buildCatalogFromSession(session)
+          if (generation === this.configGeneration && this.discovery === discovery && !this.disposed) {
+            this.#commitCatalog(catalog, { notify: true })
+          }
+          return catalog
+        } finally {
+          await (discoverySignal.aborted ? session.forceClose() : session.close())
+        }
+      } catch (error) {
+        throw classify(error, { stderrTail: error?.stderrTail ?? '' })
+      } finally {
+        if (this.discovery === discovery) this.discovery = undefined
+      }
+    })())
+    this.discovery = discovery
+    return discovery
+  }
+
+  async #waitBoundedDiscovery(config, signal) {
+    if (signal?.aborted) throw failure('Antigravity operation was cancelled.', 'ACP_CANCELLED')
+    const discovery = this.#startBackgroundDiscovery(config)
+    let timer
+    let onAbort
+    try {
+      await Promise.race([
+        discovery.catch(() => undefined),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, this.coldStartWaitMs)
+          timer.unref?.()
+        }),
+        ...(signal ? [new Promise((_, reject) => {
+          onAbort = () => reject(failure('Antigravity operation was cancelled.', 'ACP_CANCELLED'))
+          signal.addEventListener('abort', onAbort, { once: true })
+        })] : []),
+      ])
+    } finally {
+      clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
+    }
+    return this.catalog
+  }
+
+  async discover(config = snapshotConfig(this.config), { allowStale = false } = {}) {
     this.assertDeployment(config)
     if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
-    if (this.catalog) return this.catalog
-    const generation = this.configGeneration
     const liveSession = this.reusableDiscoverySession(config)
     if (liveSession) {
+      const generation = this.configGeneration
       const catalog = buildCatalogFromSession(liveSession)
-      if (generation === this.configGeneration) this.catalog = catalog
-      return catalog
-    }
-    this.discovery ??= (async () => {
-      const session = await NativeAcpSession.start({
-        runtime: this.ctx.subprocess,
-        config,
-        agent: undefined,
-        approval: undefined,
-        cwd: process.cwd(),
-        firstActivityTimeoutMs: this.firstActivityTimeoutMs,
-        stallTimeoutMs: this.stallTimeoutMs,
-        cancelWaitMs: this.cancelWaitMs,
-        now: this.now,
-        signal: this.disposeController.signal,
-        logger: this.ctx.logger,
-      })
-      try {
-        return buildCatalogFromSession(session)
-      } finally {
-        await session.close()
-      }
-    })()
-    const discovery = this.discovery
-    try {
-      const catalog = await discovery
-      if (generation === this.configGeneration && this.discovery === discovery) {
-        this.catalog = catalog
-        this.preferFreshDiscovery = false
+      if (generation === this.configGeneration) {
+        this.#commitCatalog(catalog, { notify: false })
       }
       return catalog
-    } catch (error) {
-      if (this.discovery === discovery) this.discovery = undefined
-      throw classify(error, { stderrTail: error?.stderrTail ?? '' })
     }
+    if (this.catalog && (this.#isCatalogFresh() || allowStale)) {
+      return this.catalog
+    }
+    return this.#startBackgroundDiscovery(config)
   }
 
   async listModels(provider) {
-    const { models, supportsImage } = await this.discover()
-    const inputModalities = this.inputModalitiesFor(supportsImage)
-    return models.map(model => ({ ...model, provider, inputModalities }))
+    const config = snapshotConfig(this.config)
+    this.assertDeployment(config)
+    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
+    const liveSession = this.reusableDiscoverySession(config)
+    if (liveSession) {
+      const generation = this.configGeneration
+      const catalog = buildCatalogFromSession(liveSession)
+      if (generation === this.configGeneration) {
+        this.#commitCatalog(catalog, { notify: false })
+      }
+      return this.#formatListedModels(provider, catalog, false)
+    }
+    if (this.catalog) {
+      if (this.#isCatalogFresh()) {
+        this.catalogStale = false
+        return this.#formatListedModels(provider, this.catalog, false)
+      }
+      this.catalogStale = true
+      void this.#startBackgroundDiscovery(config).catch(() => {})
+      return this.#formatListedModels(provider, this.catalog, true)
+    }
+    const catalog = await this.#waitBoundedDiscovery(config)
+    if (!catalog) return []
+    const stale = !this.#isCatalogFresh()
+    return this.#formatListedModels(provider, catalog, stale)
   }
 
-  async resolveModel(provider, model) {
+  async resolveModel(provider, model, signal) {
     const config = snapshotConfig(this.config)
-    const { models, defaultReasoning, supportsImage } = await this.discover(config)
+    this.assertDeployment(config)
+    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
+    let catalog
+    const liveSession = this.reusableDiscoverySession(config)
+    if (liveSession) {
+      const generation = this.configGeneration
+      catalog = buildCatalogFromSession(liveSession)
+      if (generation === this.configGeneration) {
+        this.#commitCatalog(catalog, { notify: false })
+      }
+    } else if (this.catalog) {
+      catalog = this.catalog
+    } else {
+      catalog = await this.#waitBoundedDiscovery(config, signal)
+    }
+    const { models, defaultReasoning, supportsImage } = catalog ?? {
+      models: [],
+      defaultReasoning: undefined,
+      supportsImage: false,
+    }
     const selected = models.find(candidate => candidate.id === model)
     const reasoning = selected === undefined ? defaultReasoning : selected.reasoning
     return {
@@ -456,7 +595,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       return
     }
     const cachedBeforeAcquire = this.sessions.get(sessionId)
-    const wasReused = Boolean(
+    let wasReused = Boolean(
       cachedBeforeAcquire?.process
       && !cachedBeforeAcquire?.disconnected
       && !cachedBeforeAcquire?.staleAfterSleep,
@@ -467,6 +606,25 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     try {
       session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
       this.assertGeneration(generation)
+      if (wasReused && options.model) {
+        const modelOption = session.configOptions?.find(option => option.id === 'model')
+        const hasRequestedModel = Boolean(modelOption && optionValues(modelOption).includes(options.model))
+        const cooldownElapsed = !this.#hasIncompleteReconnected
+          || (this.now() - this.incompleteReconnectAt) >= this.incompleteReconnectCooldownMs
+        if (!hasRequestedModel && cooldownElapsed) {
+          this.incompleteReconnectAt = this.now()
+          this.#hasIncompleteReconnected = true
+          await (session.forceClose?.() ?? session.close?.())
+          if (this.sessions.get(sessionId) === session) {
+            this.sessions.delete(sessionId)
+            this.sessionMeta.delete(sessionId)
+          }
+          session = undefined
+          wasReused = false
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
+          this.assertGeneration(generation)
+        }
+      }
       if (!binding) {
         binding = {
           agySessionId: session.sessionId,
@@ -571,22 +729,18 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   async #openBridges({ agent }) {
     const bridges = []
     if (!isLocalDeployment(this.ctx)) return bridges
-    let toolBridge
     try {
-      toolBridge = await openDshToolBridge({ ctx: this.ctx, agent })
+      const toolBridge = await openDshToolBridge({ ctx: this.ctx, agent })
       if (toolBridge) bridges.push(toolBridge)
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: curated DSH tool bridge unavailable: ${String(error)}`)
     }
 
-    const alreadyHasSubagentRoutes = Boolean(toolBridge?.hasTool('delegate_with_choice'))
-    if (!alreadyHasSubagentRoutes) {
-      try {
-        const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent })
-        if (subagentBridge) bridges.push(subagentBridge)
-      } catch (error) {
-        this.ctx.logger?.warn?.(`antigravity-acp: built-in subagent bridge unavailable: ${String(error)}`)
-      }
+    try {
+      const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store })
+      if (subagentBridge) bridges.push(subagentBridge)
+    } catch (error) {
+      this.ctx.logger?.warn?.(`antigravity-acp: built-in subagent bridge unavailable: ${String(error)}`)
     }
     return bridges
   }
@@ -607,6 +761,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         session = await NativeAcpSession.start({
           runtime: this.ctx.subprocess,
           config,
+          ctx: this.ctx,
           agent,
           approval: this.ctx.get?.('approval'),
           cwd,
@@ -639,7 +794,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           lastSummary: binding?.lastSummary ?? '',
         })
       }
-      this.sessionMeta.set(sessionId, { isSubagent: isSubagentAgent(this.ctx, agent) })
+      this.sessionMeta.set(sessionId, { isSubagent: isSubagentSession(agent, this.ctx) })
       this.touchSession(sessionId, session)
       this.evictExcessSessions(sessionId)
     } else {
@@ -670,9 +825,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   async compactSession(agent, rawInput = '', signal) {
     const endTask = this.beginTask()
     try {
-    if (typeof rawInput === 'string' && rawInput.trim().length > 0) {
-      return { kind: 'error', text: 'Usage: /compact (no arguments)' }
-    }
+    const focus = typeof rawInput === 'string' ? rawInput.trim() : ''
     if (signal?.aborted) return { kind: 'error', text: 'Antigravity compaction cancelled.' }
     const config = snapshotConfig(this.config)
     const generation = this.configGeneration
@@ -715,7 +868,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           await session.applySelection(selection.model, selection.reasoningEffort)
           this.assertGeneration(generation)
         }
-        const result = await session.compact(operationSignal)
+        const result = await session.compact(operationSignal, focus)
         if (operationSignal?.aborted || result.stopReason === 'cancelled') {
           return { kind: 'error', text: 'Antigravity compaction cancelled.' }
         }
