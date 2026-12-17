@@ -37,6 +37,8 @@ export const PERMANENT_BLOCKLIST = new Set([
   'skill',
   'subagent',
   'subagent_fork',
+  'list_subagent_routes',
+  'delegate_with_choice',
   'run_code',
 ])
 
@@ -45,7 +47,7 @@ export const TOOL_GROUP_MATCHERS = [
   name => name.startsWith('timeline_') || name === 'create_goal' || name === 'update_goal' || name === 'get_goal',
   name => name.startsWith('session_'),
   name => name === 'openidea' || name === 'cordis_inspect',
-  name => name === 'list_subagent_routes' || name === 'delegate_with_choice' || name === 'list_agents' || name === 'send_message' || name === 'wait_agent',
+  name => name === 'list_agents' || name === 'send_message' || name === 'wait_agent',
   name => name === 'enter_worktree' || name === 'exit_worktree' || name === 'plugin_manager' || name.startsWith('schedule_'),
   name => name === 'mcp__playwright__load_tools',
 ]
@@ -175,14 +177,8 @@ async function readJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-function buildBridgeInstructions(toolNames) {
-  const lines = [
-    'Curated DSH host tools. DSH approval, guard, and sandbox rules apply to every call on this server.',
-  ]
-  if (toolNames.has('delegate_with_choice')) {
-    lines.push('When the user asks to delegate a subagent using a specific DSH model (e.g. DeepSeek, Grok, GPT, Opus, or another Antigravity model) or wants the child visible in the DSH subagent list, use list_subagent_routes and delegate_with_choice on this server instead of Antigravity native subagents.')
-  }
-  return lines.join(' ')
+function buildBridgeInstructions() {
+  return 'Curated DSH host tools. DSH approval, guard, and sandbox rules apply to every call on this server.'
 }
 
 /**
@@ -326,7 +322,7 @@ export async function openDshToolBridge({ ctx, agent }) {
           protocolVersion: MCP_VERSIONS.includes(requested) ? requested : MCP_VERSIONS[0],
           capabilities: { tools: {} },
           serverInfo: { name: MCP_NAME, version: manifest.version },
-          instructions: buildBridgeInstructions(new Set(liveTools.map(item => item.name))),
+          instructions: buildBridgeInstructions(),
         }
         break
       }
@@ -387,6 +383,7 @@ export async function openDshToolBridge({ ctx, agent }) {
     },
     hasTool: name => initialNames.has(name),
     toolNames: () => [...initialNames],
+    get activeCallCount() { return activeCalls },
     beginPrompt(signal) {
       lifetime.signal.throwIfAborted()
       signal?.throwIfAborted()

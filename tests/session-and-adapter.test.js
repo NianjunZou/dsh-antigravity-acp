@@ -59,7 +59,6 @@ test('NativeAcpSession.applySelection switches models in-place and degrades unsu
 
 test('AntigravityAcpAdapter.syncConfig retires sessions and invalidates catalog/quota when launch switches change', async () => {
   const backing = {
-    autoApproveTools: false,
     sandbox: false,
     stripHostProxyEnv: false,
   }

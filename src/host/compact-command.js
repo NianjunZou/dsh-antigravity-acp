@@ -58,7 +58,7 @@ export class AntigravityCompactCommand {
       const fiber = agent.ctx.inject(['commands'], scope => {
         scope.commands.register({
           name: 'compact',
-          description: 'Compact the Antigravity ACP conversation history now',
+          description: 'Compact the Antigravity ACP conversation history now (/compact [focus])',
           handler: invocation => this.adapter.compactSession(invocation.agent, invocation.rawInput, invocation.signal),
         })
       })

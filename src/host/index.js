@@ -29,7 +29,7 @@ export async function apply(ctx, input) {
   let active = true
   const adapter = new AntigravityAcpAdapter(config, ctx, store, {
     onModelsUpdated: () => {
-      if (active) registration?.replace([PROVIDER])
+      if (active) ctx.emit?.('llm/models-updated', PROVIDER)
     },
   })
   const quotaService = new AntigravityQuotaService(config, ctx, { store })
@@ -40,7 +40,7 @@ export async function apply(ctx, input) {
       if (!active) return
       const { replaceModels, invalidateQuota } = adapter.syncConfig()
       if (invalidateQuota) quotaService.invalidate({ clearPersisted: false })
-      if (replaceModels && active) registration.replace([PROVIDER])
+      if (replaceModels && active) ctx.emit?.('llm/models-updated', PROVIDER)
     })
 
     guard = new ModelFamilyGuard(ctx, store)

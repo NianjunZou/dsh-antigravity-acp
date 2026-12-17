@@ -2,12 +2,22 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { openSubagentBridge } from '../src/host/subagent-bridge.js'
 
-test('openSubagentBridge lists all DSH models including Antigravity and delegates explicitly', async () => {
+test('openSubagentBridge lists all DSH models including Antigravity, tracks activeCallCount, and attaches executionSummary', async () => {
   const activations = []
+  let bridge
+  let observedActiveCallsDuringStart = 0
   const agent = {
     id: 'root-1',
     ctx: { on: () => () => {} },
     model: { current: () => ({ provider: 'antigravity-acp', model: 'gemini-4-neon' }) },
+  }
+  const store = {
+    snapshotBinding: childId => ({
+      agySessionId: `agy-${childId}`,
+      cwd: '/repo',
+      forwardedUserCount: 1,
+      lastSummary: 'Reviewed auth patch and verified 4 unit tests.',
+    }),
   }
   const ctx = {
     get(key) {
@@ -33,6 +43,7 @@ test('openSubagentBridge lists all DSH models including Antigravity and delegate
           getProvider: name => (name === 'spawn' ? { continuable: true } : undefined),
           resolveMaxDepth: () => 2,
           startActivation: async spec => {
+            observedActiveCallsDuringStart = bridge.activeCallCount
             activations.push(spec)
             return {
               childId: spec.childId,
@@ -47,8 +58,9 @@ test('openSubagentBridge lists all DSH models including Antigravity and delegate
     },
   }
 
-  const bridge = await openSubagentBridge({ ctx, agent, defaultRouteString: undefined })
+  bridge = await openSubagentBridge({ ctx, agent, store, defaultRouteString: undefined })
   assert.ok(bridge)
+  assert.equal(bridge.activeCallCount, 0)
   const authHeader = bridge.mcpServer.headers[0].value
   const endPrompt = bridge.beginPrompt(new AbortController().signal)
   try {
@@ -101,6 +113,9 @@ test('openSubagentBridge lists all DSH models including Antigravity and delegate
     const statusPayload = JSON.parse((await statusRes.json()).result.content[0].text)
     assert.equal(statusPayload.status, 'settled')
     assert.equal(statusPayload.text, 'DONE_FROM_SUBAGENT')
+    assert.equal(statusPayload.executionSummary, 'Reviewed auth patch and verified 4 unit tests.')
+    assert.equal(observedActiveCallsDuringStart, 1)
+    assert.equal(bridge.activeCallCount, 0)
   } finally {
     endPrompt()
     await bridge.close()
