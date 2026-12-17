@@ -85,6 +85,7 @@ updated: 2026-12-18
 - **源码位置**：`packages/client/connection/src/rpc-host.ts`、`packages/client/connection/src/http-bridge.ts`、`packages/account/deepseek-chat-import/README.zh.md`
 - **关键契约**：
   - 精确路由（`ctx.connection.fetch.register`）自动校验 `peer.principal.kind === 'owner'`，同时覆盖浏览器 HTTP 与 Electron 桌面端 `globalThis.__DSH_TRANSPORT__.fetch`。
+  - 当桌面端因 Tailscale 等配置了 `trustedHosts` 时，`ctx.connection.allowsRemoteAuthorities` 为 `true`，但 `webServer.host` 仍绑定 `127.0.0.1`；插件的本机判定应以 `isLoopbackHost(webServer.host)` 为准，而非拒绝 `allowsRemoteAuthorities`。
   - 响应体完整支持 `ReadableStream` 流式逐块输出（例如 `application/x-ndjson`），并在客户端断开连接时经 `res.on('close')` 自动中止 `request.signal`，是瞬态运行状态与配额服务的官方推荐载体。
 
 ### 5.4 `@deepseek-ai/dsh-subagent` 与 Cordis 插件导出
