@@ -8,8 +8,6 @@ import {
 import { AntigravityError, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
 import {
-  buildContextPressureUsage,
-  estimateAssistantBlocksTokens,
   normalizeAcpUsage,
   optionValues,
 } from './model-utils.js'
@@ -45,7 +43,7 @@ export class NativeAcpSession {
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd,
-    bridges = [], onContextWindow, estimateMessage, logger,
+    bridges = [], onContextWindow, onStatusUpdate, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
@@ -64,6 +62,7 @@ export class NativeAcpSession {
     this.process = process
     this.bridges = bridges.filter(Boolean)
     this.onContextWindow = onContextWindow
+    this.onStatusUpdate = onStatusUpdate
     this.estimateMessage = estimateMessage
     this.logger = logger
     this.firstActivityTimeoutMs = firstActivityTimeoutMs
@@ -100,6 +99,10 @@ export class NativeAcpSession {
         used: used ?? this.lastUsage?.used,
         size: size ?? this.lastUsage?.size,
       }
+      this.onStatusUpdate?.({
+        ...(this.lastUsage.used !== undefined ? { contextUsed: this.lastUsage.used } : {}),
+        ...(this.lastUsage.size !== undefined ? { contextSize: this.lastUsage.size } : {}),
+      })
       return { used, size }
     }
     return undefined
@@ -107,7 +110,7 @@ export class NativeAcpSession {
 
   static async start({
     runtime, config, ctx, agent, approval, cwd, sessionId,
-    bridges = [], onDisconnect, onContextWindow, estimateMessage, logger,
+    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
@@ -188,6 +191,7 @@ export class NativeAcpSession {
         cwd,
         bridges: activeBridges,
         onContextWindow,
+        onStatusUpdate,
         estimateMessage,
         logger,
         firstActivityTimeoutMs,
@@ -411,7 +415,7 @@ export class NativeAcpSession {
     }
   }
 
-  async *prompt(input, signal, { onFirstActivity } = {}) {
+  async *prompt(input, signal, { onFirstActivity, onTurnSummary } = {}) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
     const turnController = new AbortController()
@@ -419,13 +423,18 @@ export class NativeAcpSession {
     const endBridgePrompts = this.bridges
       .map(bridge => bridge.beginPrompt?.(effectiveSignal))
       .filter(fn => typeof fn === 'function')
-    const mapper = new EventMapper({ showToolUpdates: this.config?.showToolUpdates !== false })
+    const mapper = new EventMapper({
+      onProcessUpdate: event => {
+        if (event?.type === 'tool') {
+          this.onStatusUpdate?.({ activeTool: event.activeTool ?? null })
+        }
+      },
+    })
     const queue = []
     let wake
     let done = false
     let stop = ''
     let resultUsage
-    let turnUsed
     let failure
     let firstActivityFired = false
     const watchdog = this.#startTurnWatchdog(turnController)
@@ -435,6 +444,12 @@ export class NativeAcpSession {
     this.promptSignal = effectiveSignal
     this.permissionDenied = false
     this.inTurn = true
+    this.onStatusUpdate?.({
+      phase: 'running',
+      activeTool: null,
+      startedAt: this.now(),
+      lastErrorCode: null,
+    })
     this.activeUpdate = params => {
       if (params.sessionId !== this.sessionId || done) return
       if (!params.update || typeof params.update.sessionUpdate !== 'string') return
@@ -451,8 +466,7 @@ export class NativeAcpSession {
       if (params.update.sessionUpdate === 'tool_call' || params.update.sessionUpdate === 'tool_call_update') {
         this.hasSideEffects = true
       }
-      const observed = this.#observeUsageUpdate(params.update)
-      if (observed?.used !== undefined) turnUsed = observed.used
+      this.#observeUsageUpdate(params.update)
       queue.push(...mapper.update(params.update))
       wake?.()
     }
@@ -490,10 +504,16 @@ export class NativeAcpSession {
       if (watchdog.error) throw watchdog.error
       if (failure) throw failure
       await pending
-      const finalizedBlocks = []
       for (const chunk of mapper.end()) {
-        if (chunk.type === 'block-end' && chunk.block) finalizedBlocks.push(chunk.block)
         yield chunk
+      }
+      const summary = mapper.buildLastSummary()
+      if (summary) {
+        try {
+          onTurnSummary?.(summary)
+        } catch {
+          // Summary persistence is best-effort.
+        }
       }
       let reason = finishReason(stop)
       if (!mapper.hasText && this.permissionDenied && (stop === 'end_turn' || stop === 'cancelled')) {
@@ -510,21 +530,6 @@ export class NativeAcpSession {
       if (reason.kind !== 'error') {
         const billedUsage = normalizeAcpUsage(resultUsage)
         if (billedUsage) yield { type: 'usage', usage: billedUsage }
-        if (turnUsed !== undefined && turnUsed > 0) {
-          let replyEstimate
-          if (typeof this.estimateMessage === 'function') {
-            try {
-              replyEstimate = this.estimateMessage({ role: 'assistant', content: finalizedBlocks })
-            } catch {
-              replyEstimate = undefined
-            }
-          }
-          if (typeof replyEstimate !== 'number' || !Number.isSafeInteger(replyEstimate) || replyEstimate < 0) {
-            replyEstimate = estimateAssistantBlocksTokens(finalizedBlocks)
-          }
-          const contextUsage = buildContextPressureUsage(turnUsed, replyEstimate, billedUsage?.outputTokens ?? 0)
-          if (contextUsage) yield { type: 'usage', usage: contextUsage }
-        }
       }
       yield { type: 'finish', reason }
     } catch (error) {
@@ -536,6 +541,11 @@ export class NativeAcpSession {
       this.inTurn = false
       this.activeUpdate = undefined
       this.promptSignal = undefined
+      this.onStatusUpdate?.({
+        phase: 'idle',
+        activeTool: null,
+        startedAt: null,
+      })
       for (const end of endBridgePrompts) end()
       await this.#finishTurnCleanup({
         proc: this.process,
@@ -569,6 +579,12 @@ export class NativeAcpSession {
     this.promptSignal = effectiveSignal
     this.permissionDenied = false
     this.inTurn = true
+    this.onStatusUpdate?.({
+      phase: 'compacting',
+      activeTool: null,
+      startedAt: this.now(),
+      lastErrorCode: null,
+    })
     this.activeUpdate = params => {
       if (params.sessionId !== this.sessionId || done) return
       if (!params.update || typeof params.update.sessionUpdate !== 'string') return
@@ -608,6 +624,12 @@ export class NativeAcpSession {
       const result = compactResult
       const used = afterUsed ?? this.lastUsage?.used
       const size = afterSize ?? this.lastUsage?.size
+      if (used !== undefined || size !== undefined) {
+        this.onStatusUpdate?.({
+          ...(used !== undefined ? { contextUsed: used } : {}),
+          ...(size !== undefined ? { contextSize: size } : {}),
+        })
+      }
       return {
         stopReason: result.stopReason,
         before,
@@ -624,6 +646,11 @@ export class NativeAcpSession {
       this.inTurn = false
       this.activeUpdate = undefined
       this.promptSignal = undefined
+      this.onStatusUpdate?.({
+        phase: 'idle',
+        activeTool: null,
+        startedAt: null,
+      })
       await this.#finishTurnCleanup({
         proc: this.process,
         pending,

@@ -8,10 +8,9 @@ window.__ModuleLoader__.load({
     const namespace = 'antigravityAcp'
     const configNamespace = 'antigravity-acp'
     const PROVIDER = 'antigravity-acp'
-    const USAGE_PROJECTION = 'antigravityAcpUsage'
     const TURN_USAGE_PROJECTION = 'antigravityAcpTurnUsage'
-    const NOTICE_PROJECTION = 'antigravityAcpNotice'
     const QUOTA_ROUTE = '/api/antigravity-acp/quota'
+    const STATUS_ROUTE = '/api/antigravity-acp/status'
     const CLIENT_QUOTA_STALE_MS = 30 * 1000
 
     /**
@@ -57,21 +56,10 @@ window.__ModuleLoader__.load({
         discard: 'Discard changes',
         saveFailed: 'Could not save preferences. Your edits are preserved; try again.',
         externalChange: 'A field you edited changed elsewhere. Your draft is preserved; review before saving.',
-        autoApproveTools: 'Auto-approve agy native tools',
-        autoApproveToolsHint: 'Skip per-tool confirmation for agy native tools (--dangerously-skip-permissions). Bridged DSH tools still obey DSH approval and sandbox rules.',
         sandbox: 'Enable agy sandbox',
         sandboxHint: 'Pass --sandbox to agy acp for extra command isolation.',
         stripHostProxyEnv: 'Strip inherited proxy env vars',
         stripHostProxyEnvHint: 'Clear HTTP_PROXY / HTTPS_PROXY when launching agy. Enable this when using Clash TUN to avoid region errors.',
-        approveRiskTitle: 'Auto-approve agy native tools?',
-        approveRiskBody: 'agy will execute its own native tools (shell commands, file writes) without asking DSH for permission. Bridged DSH tools remain protected by DSH approval and sandbox policies.',
-        approveRiskTerms: 'Use only in trusted workspaces. Turning this off restores per-tool prompts.',
-        approveRiskNote: 'Confirmation stages the switch in your draft. Click Save changes to apply.',
-        riskCancel: 'Cancel',
-        riskConfirm: 'I understand, enable',
-        failedReasoning: 'Thinking from interrupted Antigravity response',
-        usageTitle: 'Antigravity token usage',
-        usageCacheHitPill: 'Cache {percent}%',
         usageCacheHit: 'Cache hit',
         usageInput: 'Uncached input',
         usageCacheRead: 'Cached input',
@@ -82,6 +70,12 @@ window.__ModuleLoader__.load({
         turnUsageConsumed: 'Usage {total}',
         turnUsageModel: 'Provider / model',
         turnUsageReasoning: ' ({tokens} reasoning)',
+        statusIdle: 'Ready',
+        statusRunning: 'Running',
+        statusCompacting: 'Compacting',
+        statusReconnecting: 'Reconnecting',
+        statusCached: 'Cached',
+        statusError: 'Error',
         quotaTitle: 'Antigravity quota',
         quotaCardTitle: 'Account quota',
         quotaCardHint: 'Official agy usage --json with SWR disk cache (zero empty CLI sessions).',
@@ -116,21 +110,10 @@ window.__ModuleLoader__.load({
         discard: '放弃更改',
         saveFailed: '无法保存偏好设置，草稿已保留，请重试。',
         externalChange: '你编辑过的字段已在其他地方发生变化，草稿已保留，请核对后保存。',
-        autoApproveTools: '自动批准 agy 原生工具',
-        autoApproveToolsHint: '跳过 agy 原生工具的逐次确认（--dangerously-skip-permissions）；桥接的 DSH 工具仍受 DSH 审批与沙箱保护。',
         sandbox: '启用 agy 沙箱',
         sandboxHint: '向 agy acp 传递 --sandbox，提供额外的命令隔离。',
         stripHostProxyEnv: '清理代理环境变量',
         stripHostProxyEnvHint: '启动 agy 时清除 HTTP_PROXY / HTTPS_PROXY，Clash TUN 环境推荐开启以避免区域 400。',
-        approveRiskTitle: '要自动批准 agy 原生工具吗？',
-        approveRiskBody: 'agy 将直接执行其原生工具（含 shell 与文件写入），不再向 DSH 请求逐次确认。经桥接调用的 DSH 工具仍严格遵循 DSH 审批与沙箱。',
-        approveRiskTerms: '仅在可信工作区开启；关闭即可恢复逐次确认。',
-        approveRiskNote: '确认后仅写入草稿，点击“保存更改”生效。',
-        riskCancel: '取消',
-        riskConfirm: '我已了解，启用',
-        failedReasoning: 'Antigravity 中断前的思考',
-        usageTitle: 'Antigravity Token 用量',
-        usageCacheHitPill: '缓存命中 {percent}%',
         usageCacheHit: '缓存命中率',
         usageInput: '未缓存输入',
         usageCacheRead: '缓存读取',
@@ -141,6 +124,12 @@ window.__ModuleLoader__.load({
         turnUsageConsumed: '用量 {total}',
         turnUsageModel: '提供方 / 模型',
         turnUsageReasoning: '（含推理 {tokens}）',
+        statusIdle: '就绪',
+        statusRunning: '运行中',
+        statusCompacting: '压缩中',
+        statusReconnecting: '重连中',
+        statusCached: '缓存',
+        statusError: '异常',
         quotaTitle: 'Antigravity 配额',
         quotaCardTitle: '账户配额',
         quotaCardHint: '官方 agy usage --json + 磁盘 SWR 缓存，秒开且不产生空 CLI 会话。',
@@ -167,7 +156,6 @@ window.__ModuleLoader__.load({
 
     function toDraft(value = {}) {
       return {
-        autoApproveTools: value.autoApproveTools === true,
         sandbox: value.sandbox === true,
         stripHostProxyEnv: value.stripHostProxyEnv === true,
       }
@@ -519,76 +507,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function RiskDialog(props) {
-      const { t, kind, useDocumentPortal } = props
-      const cancelRef = React.useRef(null)
-      const confirmRef = React.useRef(null)
-      const dialogRef = React.useRef(null)
-      const latest = React.useRef(props)
-      latest.current = props
-
-      React.useEffect(() => {
-        const previous = typeof document !== 'undefined' ? document.activeElement : null
-        cancelRef.current?.focus?.()
-        const onKeyDown = event => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopImmediatePropagation()
-            latest.current.onCancel()
-            return
-          }
-          if (event.key !== 'Tab') return
-          const first = cancelRef.current
-          const last = confirmRef.current
-          if (!first || !last) return
-          if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault()
-            last.focus()
-          } else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault()
-            first.focus()
-          } else if (!dialogRef.current?.contains(document.activeElement)) {
-            event.preventDefault()
-            first.focus()
-          }
-        }
-        document.addEventListener?.('keydown', onKeyDown, true)
-        return () => {
-          document.removeEventListener?.('keydown', onKeyDown, true)
-          if (previous?.isConnected) previous.focus?.()
-        }
-      }, [])
-
-      const titleId = `dsh-agy-acp-${kind}-risk-title`
-      const bodyId = `dsh-agy-acp-${kind}-risk-body`
-      return h(PortalOverlay, { useDocumentPortal },
-        h('div', { className: 'dsh-agy-acp-risk-root', role: 'presentation' },
-          h('div', { className: 'dsh-agy-acp-risk-mask', 'aria-hidden': true, onClick: props.onCancel }),
-          h('div', {
-            ref: dialogRef,
-            className: 'dsh-agy-acp-risk-dialog',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-labelledby': titleId,
-            'aria-describedby': bodyId,
-            tabIndex: -1,
-          },
-          h('div', { className: 'dsh-agy-acp-risk-content' },
-            h('h2', { id: titleId, className: 'dsh-agy-acp-risk-title' }, t(`${kind}RiskTitle`)),
-            h('div', { id: bodyId, className: 'dsh-agy-acp-risk-body' },
-              h('p', null, t(`${kind}RiskBody`)),
-              h('p', null, t(`${kind}RiskTerms`)),
-              h('p', { className: 'dsh-agy-acp-risk-note' }, t(`${kind}RiskNote`)),
-            ),
-          ),
-          h('div', { className: 'dsh-agy-acp-risk-footer' },
-            h('button', { ref: cancelRef, type: 'button', className: 'dsh-agy-acp-secondary-button', onClick: props.onCancel }, t('riskCancel')),
-            h('button', { ref: confirmRef, type: 'button', className: 'dsh-agy-acp-primary-button', onClick: props.onConfirm }, t('riskConfirm')),
-          )),
-        ),
-      )
-    }
-
     function QuotaCard({ quota, t }) {
       const snapshot = useQuotaSnapshot(quota)
       React.useEffect(() => { quota.ensureLoaded() }, [quota])
@@ -649,11 +567,10 @@ window.__ModuleLoader__.load({
     }
 
     function Editor(props) {
-      const { t, useDocumentPortal } = props
+      const { t } = props
       const [edits, setEdits] = React.useState({})
       const [saving, setSaving] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
-      const [confirming, setConfirming] = React.useState(undefined)
 
       const host = toDraft(props.value)
       const draft = {
@@ -700,17 +617,6 @@ window.__ModuleLoader__.load({
 
       h('section', { className: 'dsh-agy-acp-group' },
         h(SwitchField, {
-          id: 'dsh-agy-acp-autoApproveTools',
-          label: t('autoApproveTools'),
-          hint: t('autoApproveToolsHint'),
-          checked: draft.autoApproveTools,
-          disabled,
-          onChange: value => {
-            if (value) setConfirming('approve')
-            else edit('autoApproveTools', false)
-          },
-        }),
-        h(SwitchField, {
           id: 'dsh-agy-acp-sandbox',
           label: t('sandbox'),
           hint: t('sandboxHint'),
@@ -741,19 +647,7 @@ window.__ModuleLoader__.load({
           className: 'dsh-agy-acp-primary-button',
           disabled: disabled || !dirty,
         }, saving ? t('saving') : t('save')),
-      ),
-
-      confirming ? h(RiskDialog, {
-        t,
-        key: confirming,
-        kind: confirming,
-        useDocumentPortal,
-        onCancel: () => { setConfirming(undefined) },
-        onConfirm: () => {
-          edit('autoApproveTools', true)
-          setConfirming(undefined)
-        },
-      }) : null)
+      ))
     }
 
     function SettingsSection(props) {
@@ -771,7 +665,6 @@ window.__ModuleLoader__.load({
           revision: snapshot.revision,
           writable: snapshot.writable,
           save: props.save,
-          useDocumentPortal: props.useDocumentPortal,
           t,
         })
       }
@@ -832,16 +725,6 @@ window.__ModuleLoader__.load({
       .dsh-agy-acp-primary-button { border: 1px solid transparent; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-layer-3); }
       .dsh-agy-acp-secondary-button { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
       .dsh-agy-acp-primary-button:disabled, .dsh-agy-acp-secondary-button:disabled { opacity: 0.4; cursor: default; }
-      .dsh-agy-acp-risk-root { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; }
-      .dsh-agy-acp-risk-mask { position: absolute; inset: 0; background: var(--dsw-alias-bg-mask-1); backdrop-filter: var(--dsw-mask-blur); }
-      .dsh-agy-acp-risk-dialog { box-sizing: border-box; position: relative; display: flex; flex-direction: column; gap: 20px; width: min(420px, 100%); max-height: 100%; padding: 22px 0 24px; overflow: auto; border-radius: var(--dsw-radius-panel); background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-elevation-prominent); color: var(--dsw-alias-label-primary); }
-      .dsh-agy-acp-risk-content { padding: 0 24px; }
-      .dsh-agy-acp-risk-title { margin: 0 0 12px; font-size: 16px; line-height: 24px; font-weight: 500; }
-      .dsh-agy-acp-risk-body { font-size: 13px; line-height: 20px; }
-      .dsh-agy-acp-risk-body p { margin: 0; }
-      .dsh-agy-acp-risk-body p + p { margin-top: 12px; }
-      .dsh-agy-acp-risk-note { color: var(--dsw-alias-label-secondary); }
-      .dsh-agy-acp-risk-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 0 24px; }
       .dsh-agy-acp-loading { display: flex; justify-content: center; padding: 32px; }
       .dsh-agy-acp-spinner { box-sizing: border-box; width: 20px; height: 20px; border: 2px solid var(--dsw-alias-border-l3); border-top-color: var(--dsw-alias-brand-primary); border-radius: 50%; animation: dsh-agy-acp-spin 800ms linear infinite; }
       .dsh-agy-acp-quota-card { margin-bottom: 16px; padding: 14px 16px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg, 12px); background: var(--dsw-alias-bg-layer-2, transparent); }
@@ -864,86 +747,6 @@ window.__ModuleLoader__.load({
       .dsh-agy-acp-quota-meta { margin: 10px 0 0; }
       @keyframes dsh-agy-acp-spin { to { transform: rotate(360deg); } }
     `
-
-    const ROUTE_EVENT_KIND = 'antigravity-acp/request-route'
-    const FAILED_REASONING_KIND = 'antigravity-acp/failed-reasoning'
-    const CHAT_NODE_SLOT = 'conversation.chat.node'
-    const startMatch = event => ({ id: String(event.seq), role: 'start' })
-    const unchanged = context => context.state
-
-    function extractFailedReasoning(stream) {
-      if (!Array.isArray(stream)) return []
-      const blocks = new Map()
-      let finish
-      const blockOf = index => {
-        if (!Number.isSafeInteger(index) || index < 0) return undefined
-        if (!blocks.has(index)) blocks.set(index, { parts: [] })
-        return blocks.get(index)
-      }
-      const append = (index, texts) => {
-        if (!Array.isArray(texts) || !texts.every(item => typeof item === 'string')) return
-        const block = blockOf(index)
-        if (block && block.final === undefined) {
-          for (const item of texts) block.parts.push(item)
-        }
-      }
-      for (const record of stream) {
-        if (record?.type === 'reasoning-chunks') { append(record.index, record.texts); continue }
-        if (record?.type !== 'chunk') continue
-        const chunk = record.chunk
-        if (chunk?.type === 'block-start' && chunk.blockType === 'reasoning') blockOf(chunk.index)
-        else if (chunk?.type === 'reasoning-delta') append(chunk.index, [chunk.text])
-        else if (chunk?.type === 'block-end' && chunk.block?.type === 'reasoning' && typeof chunk.block.text === 'string') {
-          const block = blockOf(chunk.index)
-          if (block && block.final === undefined) block.final = chunk.block.text
-        } else if (chunk?.type === 'finish') finish = chunk.reason?.kind
-      }
-      if (finish !== 'error' && finish !== 'aborted') return []
-      return [...blocks.values()].map(b => b.final ?? b.parts.join('')).filter(text => text.trim() !== '')
-    }
-
-    function registerFailedReasoning(ctx, label) {
-      ctx.uiConversation.events.register({
-        kind: ROUTE_EVENT_KIND,
-        match: { 'request/header': startMatch },
-        start: (_context, { event }) => ({ provider: event.data?.header?.config?.provider }),
-        update: unchanged,
-      })
-      ctx.uiConversation.events.register({
-        kind: FAILED_REASONING_KIND,
-        target: 'chat',
-        match: { 'assistant/attempt': startMatch },
-        start: (_context, { event }, reader) => ({
-          blocks: reader.previous(ROUTE_EVENT_KIND)?.state?.provider === PROVIDER
-            ? extractFailedReasoning(event.data?.stream)
-            : [],
-        }),
-        update: unchanged,
-        buildViewNode(context) {
-          const blocks = context.state?.blocks
-          if (!blocks?.length || !context.start) return null
-          return {
-            key: context.key,
-            kind: FAILED_REASONING_KIND,
-            id: context.id,
-            target: 'chat',
-            anchorSeq: context.start.event.seq,
-            location: context.start.location,
-            visibility: 'visible',
-            groupTree: 'process',
-            data: { blocks },
-          }
-        },
-      })
-      const FailedReasoning = ({ node, locale }) => h('details', null,
-        h('summary', null, label(locale)),
-        node.data.blocks.map((text, index) => h('p', {
-          key: index,
-          style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-        }, text)),
-      )
-      ctx.slots.inject(CHAT_NODE_SLOT, () => ctx.slots.register({ name: CHAT_NODE_SLOT, key: FAILED_REASONING_KIND }, FailedReasoning))
-    }
 
     function usePopoverPosition(open, rootRef, panelRef, setOpen, minWidth = 312) {
       const [pos, setPos] = React.useState(null)
@@ -1005,155 +808,218 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Additive composer dock pill showing true Antigravity cumulative usage & weighted cache-hit rate. */
-    function ComposerUsagePill({ useProjection, useDocumentPortal, t }) {
-      const agyUsage = useProjection?.(USAGE_PROJECTION)
-      const [open, setOpen] = React.useState(false)
-      const [hovered, setHovered] = React.useState(false)
-      const rootRef = React.useRef(null)
-      const panelRef = React.useRef(null)
-
-      const uncachedInputTokens = agyUsage?.uncachedInputTokens ?? 0
-      const cacheReadTokens = agyUsage?.cacheReadTokens ?? 0
-      const cacheWriteTokens = agyUsage?.cacheWriteTokens ?? 0
-      const outputTokens = agyUsage?.outputTokens ?? 0
-      const billedInput = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
-      const total = billedInput + outputTokens
-      const visible = Boolean(agyUsage) && (billedInput > 0 || outputTokens > 0)
-
-      React.useEffect(() => { if (!visible && open) setOpen(false) }, [visible, open])
-      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, 312)
-      if (!visible) return null
-
-      const cacheHit = formatCacheHitPercent(cacheReadTokens, billedInput)
-      const cacheHitText = cacheHit !== null ? t('usageCacheHitPill', { percent: cacheHit }) : null
-      const totalText = t('usageCount', { count: formatCompactTokens(total) })
-      const fullText = cacheHitText ? `${totalText} · ${cacheHitText}` : totalText
-      const exactCount = value => t('usageCount', { count: formatExactTokens(value) })
-      const rows = [
-        cacheHit !== null && [t('usageCacheHit'), `${cacheHit}%`],
-        [t('usageInput'), exactCount(uncachedInputTokens)],
-        [t('usageCacheRead'), exactCount(cacheReadTokens)],
-        cacheWriteTokens !== 0 && [t('usageCacheWrite'), exactCount(cacheWriteTokens)],
-        [t('usageOutput'), exactCount(outputTokens)],
-      ].filter(Boolean)
-
-      const buttonStyle = {
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '6px',
-        padding: '1px 8px',
-        border: 'none',
-        borderRadius: 'var(--dsw-radius-sm, 6px)',
-        background: open || hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
-        color: open || hovered ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-tertiary)',
-        font: 'inherit',
-        fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
-        fontVariantNumeric: 'tabular-nums',
-        whiteSpace: 'nowrap',
-        cursor: 'pointer',
-      }
-
-      return h('span', { ref: rootRef, style: { display: 'inline-flex', minWidth: 0 }, 'data-composer-stat': 'antigravity-acp-usage' },
-        h('button', {
-          type: 'button',
-          style: buttonStyle,
-          'aria-haspopup': 'dialog',
-          'aria-expanded': open,
-          'aria-label': fullText,
-          title: open ? undefined : fullText,
-          onMouseEnter: () => setHovered(true),
-          onMouseLeave: () => setHovered(false),
-          onClick: () => setOpen(current => !current),
-        }, h(DatabaseIcon), h('span', null, fullText)),
-        open ? h(PortalOverlay, { useDocumentPortal },
-          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('usageTitle'), style: popoverPanelStyle(pos, 300, 420) },
-            h('div', {
-              style: {
-                display: 'flex', justifyContent: 'space-between', gap: '16px',
-                marginBottom: '8px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500,
-              },
-            },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h(DatabaseIcon), t('usageTitle')),
-            h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, exactCount(total))),
-            h('dl', {
-              style: {
-                display: 'grid', gridTemplateColumns: 'minmax(76px, auto) minmax(0, 1fr)',
-                gap: '6px 16px', margin: 0, paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)',
-              },
-            }, rows.flatMap(([label, val], idx) => [
-              h('dt', { key: `dt-${idx}`, style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, label),
-              h('dd', { key: `dd-${idx}`, style: { margin: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, val),
-            ]))),
-        ) : null,
-      )
-    }
-
-    /**
-     * DSH 0.3.0-rc.3 renders a native `usage` pill from the `tokenUsage`
-     * projection. That projection's last-wins usage sample is the synthetic
-     * context-pressure chunk this adapter emits after the billed chunk (needed
-     * for ContextMeter), so the native numbers lose cache fields. Shadow the
-     * native `usage` cell at a lower priority: Antigravity sessions show the
-     * true billed totals from `antigravityAcpUsage`, all other sessions keep
-     * the native pill untouched.
-     */
-    /**
-     * Invisible session-scope bridge: subscribes to the `antigravityAcpNotice`
-     * projection and surfaces its text through the official composer notice
-     * channel (`conversation.input.for(actx).notify`). First observed seq is
-     * only a baseline, so reopening a Session never replays an old notice.
-     */
-    function AntigravityNoticeBridge({ useProjection, sessionId, getSessions }) {
-      const notice = useProjection?.(NOTICE_PROJECTION)
-      const stateRef = React.useRef({ sessionId: null, baseline: 0 })
-
-      React.useEffect(() => {
-        if (notice === undefined) return
-        const state = stateRef.current
-        if (state.sessionId !== sessionId) {
-          stateRef.current = { sessionId, baseline: notice?.seq ?? 0 }
-          return
-        }
-        if (!notice || typeof notice.seq !== 'number' || notice.seq <= state.baseline) return
-        state.baseline = notice.seq
+    function statusRouteUrl(sessionId) {
+      const path = `${STATUS_ROUTE}?sessionId=${encodeURIComponent(sessionId)}&stream=1`
+      if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI) {
         try {
-          const sessions = getSessions?.()
-          const actx = sessions?.scope?.(sessionId)
-          if (!actx) return
-          const conversation = actx.get?.('conversation')
-          conversation?.input?.for?.(actx)?.notify?.('info', notice.text)
-        } catch (error) {
-          // Notice is best-effort; never break rendering.
-          console.warn('antigravity-acp: failed to surface the composer notice', error)
+          return new URL(path, document.baseURI).toString()
+        } catch {
+          return path
         }
-      }, [notice, sessionId, getSessions])
-
-      return null
+      }
+      return path
     }
 
-    function AntigravityUsageDockEntry(props) {
-      const agyUsage = props.useProjection?.(USAGE_PROJECTION)
-      const selection = props.useProjection?.('modelSelection')
-      const directoryCurrent = useModelDirectoryCurrent(props.getModelDirectories, props.sessionId)
+    function formatActiveTool(activeTool) {
+      if (!activeTool) return ''
+      if (typeof activeTool === 'string') return activeTool.trim()
+      if (typeof activeTool === 'object') {
+        const candidate = activeTool.title || activeTool.name || activeTool.label || activeTool.kind || ''
+        return typeof candidate === 'string' ? candidate.trim() : ''
+      }
+      return ''
+    }
+
+    function isActiveStatusPhase(phase) {
+      return phase === 'running' || phase === 'compacting' || phase === 'reconnecting'
+    }
+
+    /** Additive composer dock pill showing live Antigravity runtime phase, elapsed time, context occupancy, and health. */
+    function ComposerStatusPill({ useProjection, t, getModelDirectories, sessionId }) {
+      const selection = useProjection?.('modelSelection')
+      const directoryCurrent = useModelDirectoryCurrent(getModelDirectories, sessionId)
       const activeRoute = selection?.next ?? selection?.lastUsed ?? directoryCurrent ?? undefined
       const isAntigravity = selectedProviderOf({ next: activeRoute }) === PROVIDER
-      const mode = props.useChatSettings?.(snapshot => snapshot?.value?.performanceUsage) ?? 'detailed'
-      if (isAntigravity) return agyUsage ? h(ComposerUsagePill, props) : null
-      const NativeUsagePill = props.findNativeUsage?.()
-      if (!NativeUsagePill) return null
-      return h(NativeUsagePill, {
-        useProjection: props.useProjection,
-        usePerformanceUsage: selector => selector(mode),
-        t: props.chatT,
-      })
+      const [status, setStatus] = React.useState(null)
+      const [now, setNow] = React.useState(() => Date.now())
+
+      React.useEffect(() => {
+        if (!isAntigravity || !sessionId) {
+          setStatus(null)
+          return undefined
+        }
+        const carrier = resolveFetchCarrier()
+        if (!carrier) return undefined
+
+        let cancelled = false
+        let reconnectTimer = null
+        let activeController = null
+        let activeReader = null
+
+        const applySnapshot = payload => {
+          if (cancelled || !payload || typeof payload !== 'object') return
+          const next = payload.status && typeof payload.status === 'object' ? payload.status : payload
+          if (typeof next !== 'object' || next === null) return
+          const receivedAt = Date.now()
+          setStatus({ ...next, _receivedAt: receivedAt })
+          setNow(receivedAt)
+        }
+
+        const consumeNdjsonText = text => {
+          if (!text) return
+          for (const line of text.split(/\r?\n/)) {
+            const trimmed = line.trim()
+            if (!trimmed) continue
+            try {
+              applySnapshot(JSON.parse(trimmed))
+            } catch {
+              // Ignore malformed NDJSON lines.
+            }
+          }
+        }
+
+        const connect = async () => {
+          if (cancelled) return
+          const controller = typeof AbortController === 'function' ? new AbortController() : null
+          activeController = controller
+          let retryDelayMs = 3000
+          try {
+            const response = await carrier(statusRouteUrl(sessionId), {
+              method: 'GET',
+              credentials: 'same-origin',
+              ...(controller ? { signal: controller.signal } : {}),
+            })
+            if (cancelled) return
+            if (!response?.ok) {
+              retryDelayMs = response?.status === 403 ? 15000 : 4000
+            } else {
+              const reader = response.body?.getReader?.()
+              if (reader && typeof TextDecoder === 'function') {
+                activeReader = reader
+                const decoder = new TextDecoder()
+                let buffer = ''
+                while (!cancelled) {
+                  const chunk = await reader.read()
+                  if (chunk?.done) break
+                  buffer += decoder.decode(chunk.value, { stream: true })
+                  const lines = buffer.split(/\r?\n/)
+                  buffer = lines.pop() ?? ''
+                  for (const line of lines) {
+                    const trimmed = line.trim()
+                    if (!trimmed) continue
+                    try {
+                      applySnapshot(JSON.parse(trimmed))
+                    } catch {
+                      // Ignore malformed NDJSON lines.
+                    }
+                  }
+                }
+                buffer += decoder.decode()
+                consumeNdjsonText(buffer)
+                retryDelayMs = 2000
+              } else if (typeof response.text === 'function') {
+                const text = await response.text()
+                consumeNdjsonText(text)
+                retryDelayMs = 5000
+              }
+            }
+          } catch {
+            // Reconnect on transient stream failures unless disposed.
+          } finally {
+            if (activeController === controller) activeController = null
+            activeReader = null
+          }
+          if (!cancelled) {
+            reconnectTimer = setTimeout(() => { void connect() }, retryDelayMs)
+          }
+        }
+
+        void connect()
+
+        return () => {
+          cancelled = true
+          if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+          try { activeController?.abort?.() } catch {}
+          try { void activeReader?.cancel?.().catch?.(() => {}) } catch {}
+        }
+      }, [isAntigravity, sessionId])
+
+      const isActive = isAntigravity && isActiveStatusPhase(status?.phase)
+      React.useEffect(() => {
+        if (!isActive || typeof setInterval !== 'function') return undefined
+        const timer = setInterval(() => setNow(Date.now()), 500)
+        return () => {
+          if (typeof clearInterval === 'function') clearInterval(timer)
+        }
+      }, [isActive])
+
+      if (!isAntigravity || !sessionId || !status) return null
+
+      const phaseLabels = {
+        idle: t('statusIdle'),
+        running: t('statusRunning'),
+        compacting: t('statusCompacting'),
+        reconnecting: t('statusReconnecting'),
+      }
+      const phaseLabel = phaseLabels[status.phase] || t('statusIdle')
+      const parts = []
+
+      if (isActive) {
+        const baseElapsed = Number.isFinite(Number(status.elapsedMs)) ? Math.max(0, Number(status.elapsedMs)) : 0
+        const drift = Math.max(0, now - (status._receivedAt ?? now))
+        const elapsedSeconds = Math.floor((baseElapsed + drift) / 1000)
+        const activity = formatActiveTool(status.activeTool) || phaseLabel
+        parts.push(`${activity} ${elapsedSeconds}s`)
+      }
+
+      const contextSize = Number(status.contextSize)
+      if (Number.isFinite(contextSize) && contextSize > 0) {
+        const contextUsed = Number.isFinite(Number(status.contextUsed)) ? Math.max(0, Number(status.contextUsed)) : 0
+        parts.push(`${formatCompactTokens(contextUsed)}/${formatCompactTokens(contextSize)}`)
+      }
+
+      if (status.catalogStale) {
+        parts.push(t('statusCached'))
+      }
+
+      if (status.lastErrorCode) {
+        parts.push(`${t('statusError')}: ${status.lastErrorCode}`)
+      }
+
+      if (parts.length === 0) return null
+
+      const summary = parts.join(' · ')
+      return h('span', {
+        'data-composer-stat': 'antigravity-acp-status',
+        title: summary,
+        'aria-label': summary,
+        style: {
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '1px 8px',
+          borderRadius: 'var(--dsw-radius-sm, 6px)',
+          color: status.lastErrorCode
+            ? 'var(--dsw-alias-state-error-primary)'
+            : status.catalogStale
+              ? 'var(--dsw-alias-state-warn-label)'
+              : 'var(--dsw-alias-label-tertiary)',
+          font: 'inherit',
+          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+          maxWidth: '320px',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        },
+      }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, summary))
     }
 
     /** Additive composer dock pill showing 5h / 7d remaining quota with SWR refresh. */
     function ComposerQuotaPill({ useProjection, useDocumentPortal, quota, t, getModelDirectories, sessionId }) {
       const selection = useProjection?.('modelSelection')
       const directoryCurrent = useModelDirectoryCurrent(getModelDirectories, sessionId)
-      const agyUsage = useProjection?.(USAGE_PROJECTION)
+      const turnUsageMap = useProjection?.(TURN_USAGE_PROJECTION)
       const activeRoute = selection?.next ?? selection?.lastUsed ?? directoryCurrent ?? undefined
       const isAntigravity = selectedProviderOf({ next: activeRoute }) === PROVIDER
       const activeModel = isAntigravity ? activeRoute?.model : undefined
@@ -1162,12 +1028,12 @@ window.__ModuleLoader__.load({
       const [hovered, setHovered] = React.useState(false)
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
-      const lastUsageTotalRef = React.useRef(0)
+      const lastTurnRef = React.useRef({ sessionId: undefined, signature: '' })
 
-      const usageTotal = agyUsage
-        ? (agyUsage.uncachedInputTokens ?? 0) + (agyUsage.cacheReadTokens ?? 0)
-          + (agyUsage.cacheWriteTokens ?? 0) + (agyUsage.outputTokens ?? 0)
-        : 0
+      const turnEntries = turnUsageMap && typeof turnUsageMap === 'object' ? Object.values(turnUsageMap) : []
+      const turnSignature = turnEntries.length > 0
+        ? `${turnEntries.length}:${turnEntries.reduce((sum, entry) => sum + (entry?.totalTokens ?? 0), 0)}`
+        : ''
 
       React.useEffect(() => {
         if (!isAntigravity) {
@@ -1179,12 +1045,16 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!isAntigravity) return
-        if (usageTotal > 0 && usageTotal !== lastUsageTotalRef.current) {
-          const hadPrevious = lastUsageTotalRef.current > 0
-          lastUsageTotalRef.current = usageTotal
+        if (lastTurnRef.current.sessionId !== sessionId) {
+          lastTurnRef.current = { sessionId, signature: turnSignature }
+          return
+        }
+        if (turnSignature && turnSignature !== lastTurnRef.current.signature) {
+          const hadPrevious = lastTurnRef.current.signature !== ''
+          lastTurnRef.current = { sessionId, signature: turnSignature }
           if (hadPrevious) quota.maybeRefreshAfterTurn()
         }
-      }, [isAntigravity, usageTotal, quota])
+      }, [isAntigravity, sessionId, turnSignature, quota])
 
       const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, 332)
       if (!isAntigravity) return null
@@ -1359,40 +1229,14 @@ window.__ModuleLoader__.load({
         // The model directory service may attach after us; read lazily.
         const getModelDirectories = () => ctx.get?.('modelDirectories')
 
-        ctx.inject(['uiConversation'], scope => registerFailedReasoning(scope, () => t('failedReasoning')))
-
-        // Shadow the native `usage` dock cell (same id, lower priority) so
-        // Antigravity sessions show true billed usage instead of the
-        // context-pressure sample; other sessions still get the native pill.
+        // Additive dock pill showing live Antigravity runtime status, elapsed time, and context occupancy.
         ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock',
-          id: 'usage',
-          order: 1,
-          priority: -1,
+          id: 'antigravity-acp-status',
+          order: 20,
           locale: namespace,
-          inject: () => ({
-            ...(chatForm ? { hooks: { chatSettings: chatForm } } : {}),
-            t,
-            chatT: ctx.locale.bind('chat'),
-            getModelDirectories,
-            findNativeUsage: () => {
-              for (const entry of ctx.slots.entries('conversation.composer.dock')) {
-                if (entry?.options?.id === 'usage' && entry.component !== AntigravityUsageDockEntry) return entry.component
-              }
-              return null
-            },
-          }),
-        }, AntigravityUsageDockEntry)), 'antigravity-acp: usage pill shadow')
-
-        // Invisible bridge that turns the notice projection into an immediate
-        // composer notice via the official conversation.input interface.
-        ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock',
-          id: 'antigravity-acp-notice',
-          order: 100,
-          locale: namespace,
-          inject: () => ({ t, getSessions: () => ctx.get?.('sessions') }),
-        }, AntigravityNoticeBridge)), 'antigravity-acp: notice bridge')
+          inject: () => ({ t, getModelDirectories }),
+        }, ComposerStatusPill)), 'antigravity-acp: composer status pill')
 
         // Quota shows as a compact ring on the composer tool row, next to the
         // permission and model controls (rendered in hero and composer alike).

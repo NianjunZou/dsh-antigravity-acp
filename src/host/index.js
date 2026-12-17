@@ -4,10 +4,8 @@ import { AntigravityCompactCommand } from './compact-command.js'
 import { Config, resolveConfig } from './config.js'
 import { ModelFamilyGuard } from './model-family-guard.js'
 import { AntigravityQuotaService, QUOTA_ROUTE } from './quota-service.js'
-import {
-  antigravityTurnUsageProjectionDefinition,
-  antigravityUsageProjectionDefinition,
-} from './usage-projection.js'
+import { RuntimeStatusService, STATUS_ROUTE } from './runtime-status.js'
+import { antigravityTurnUsageProjectionDefinition } from './usage-projection.js'
 
 export const name = 'antigravity-acp'
 export const inject = [
@@ -27,7 +25,9 @@ export async function apply(ctx, input) {
   let guard
   let compactCommand
   let active = true
+  const statusService = new RuntimeStatusService(ctx)
   const adapter = new AntigravityAcpAdapter(config, ctx, store, {
+    statusService,
     onModelsUpdated: () => {
       if (active) ctx.emit?.('llm/models-updated', PROVIDER)
     },
@@ -52,7 +52,6 @@ export async function apply(ctx, input) {
     if (typeof ctx.inject === 'function') {
       ctx.inject(['sessionProjections'], async scope => {
         try {
-          await scope.sessionProjections.register(antigravityUsageProjectionDefinition)
           await scope.sessionProjections.register(antigravityTurnUsageProjectionDefinition)
         } catch (error) {
           ctx.logger?.warn?.(`antigravity-acp: failed to register session usage projections: ${String(error)}`)
@@ -67,6 +66,12 @@ export async function apply(ctx, input) {
           requestBody: 'buffered',
           fetch: request => quotaService.handleRequest(request),
         }), 'antigravity-acp: quota route')
+        scope.effect(() => scope.connection.fetch.register({
+          path: STATUS_ROUTE,
+          methods: ['GET'],
+          requestBody: 'buffered',
+          fetch: request => statusService.handleRequest(request),
+        }), 'antigravity-acp: status route')
       })
     }
 
@@ -80,6 +85,7 @@ export async function apply(ctx, input) {
           } finally {
             await Promise.allSettled([
               quotaService.dispose(),
+              statusService.dispose(),
               adapter.dispose(),
             ])
           }
@@ -97,6 +103,7 @@ export async function apply(ctx, input) {
       } finally {
         await Promise.allSettled([
           quotaService.dispose(),
+          statusService.dispose(),
           adapter.dispose(),
         ])
       }

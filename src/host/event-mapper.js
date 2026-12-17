@@ -2,10 +2,10 @@ import { MarkdownFileLinkRewriter } from './file-links.js'
 import { ProcessTracker } from './process-updates.js'
 
 export class EventMapper {
-  constructor({ showToolUpdates = true } = {}) {
+  constructor({ onProcessUpdate } = {}) {
     this.blocks = new Map()
-    this.showToolUpdates = showToolUpdates
-    this.process = showToolUpdates ? new ProcessTracker() : undefined
+    this.onProcessUpdate = onProcessUpdate
+    this.process = new ProcessTracker()
   }
 
   get hasText() {
@@ -14,18 +14,27 @@ export class EventMapper {
   }
 
   update(update) {
+    if (!update || typeof update !== 'object') return []
     if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
       if (update.content?.type !== 'text' || !update.content.text) return []
       const type = update.sessionUpdate === 'agent_thought_chunk' ? 'reasoning' : 'text'
       return this.#appendChunk(type, update.content.text)
     }
-    if (!this.process) return []
-    const summary = this.process.consume(update)
-    if (!summary) return []
-    const block = this.blocks.get('reasoning')
-    const tail = block ? `${block.text}${block.rewriter.pending}` : ''
-    const leading = !tail ? '' : tail.endsWith('\n\n') ? '' : tail.endsWith('\n') ? '\n' : '\n\n'
-    return this.#appendChunk('reasoning', `${leading}${summary}\n\n`)
+    if (
+      update.sessionUpdate === 'tool_call'
+      || update.sessionUpdate === 'tool_call_update'
+      || update.sessionUpdate === 'plan'
+      || update.sessionUpdate === 'plan_update'
+    ) {
+      const result = this.process.consume(update)
+      if (result) this.onProcessUpdate?.(result)
+      return []
+    }
+    return []
+  }
+
+  buildLastSummary(maxBytes = 2048) {
+    return this.process.buildLastSummary(maxBytes)
   }
 
   #appendChunk(type, rawText) {

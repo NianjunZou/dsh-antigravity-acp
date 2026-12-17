@@ -69,9 +69,10 @@ test('client module registers expected slots/locale and cleans up completely on 
 
   plugin.apply(ctx)
   assert.equal(activeLocales.has('antigravityAcp'), true)
-  const usageShadow = activeSlots.get('conversation.composer.dock:usage')
-  assert.equal(usageShadow?.priority, -1)
-  assert.equal(usageShadow?.order, 1)
+  assert.equal(activeSlots.has('conversation.composer.dock:usage'), false)
+  assert.equal(activeSlots.has('conversation.composer.dock:antigravity-acp-notice'), false)
+  assert.equal(activeSlots.has('conversation.chat.node:antigravity-acp/failed-reasoning'), false)
+  assert.equal(activeSlots.get('conversation.composer.dock:antigravity-acp-status')?.order, 20)
   assert.equal(activeSlots.get('conversation.input.right:antigravity-acp-quota')?.order, 3)
   assert.equal(activeSlots.get('conversation.chat.assistant-actions:antigravity-acp-turn-usage')?.order, 25)
   assert.equal(activeSlots.get('settings.section:antigravity-acp')?.order, 62)

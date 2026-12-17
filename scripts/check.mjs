@@ -25,6 +25,29 @@ if (/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(clientSource)) {
   fail('src/client/index.js must not require() internal @deepseek-ai/dsh-client-* packages')
 }
 
+if (clientSource.includes('conversation.chat.node')) {
+  fail('src/client/index.js must not register or reference conversation.chat.node')
+}
+if (clientSource.includes('conversation.input.model.label')) {
+  fail('src/client/index.js must not register or shadow conversation.input.model.label')
+}
+if (/\bid\s*:\s*['"]usage['"]/.test(clientSource)) {
+  fail('src/client/index.js must not shadow native id: "usage"')
+}
+if (clientSource.includes('autoApproveTools')) {
+  fail('src/client/index.js must not contain autoApproveTools')
+}
+
+const hostConfigSource = readFileSync(join(root, 'src/host/config.js'), 'utf8')
+if (hostConfigSource.includes('autoApproveTools')) {
+  fail('src/host/config.js must not contain autoApproveTools')
+}
+
+const acpProcessSource = readFileSync(join(root, 'src/host/acp-process.js'), 'utf8')
+if (acpProcessSource.includes('--dangerously-skip-permissions')) {
+  fail('src/host/acp-process.js must not contain --dangerously-skip-permissions')
+}
+
 for (const lang of ['en', 'zh']) {
   const localePath = join(root, 'locale', `${lang}.json`)
   const locale = JSON.parse(readFileSync(localePath, 'utf8'))
@@ -56,6 +79,16 @@ function collectJs(dir) {
     else if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs')) out.push(full)
   }
   return out
+}
+
+for (const file of collectJs(join(root, 'src'))) {
+  const source = readFileSync(file, 'utf8')
+  if (source.includes('appendPluginRecord')) {
+    fail(`${file} must not reference private API appendPluginRecord`)
+  }
+  if (source.includes('effectivePolicy')) {
+    fail(`${file} must not reference private API effectivePolicy`)
+  }
 }
 
 for (const file of [...collectJs(join(root, 'src')), join(root, 'scripts/check.mjs')]) {
