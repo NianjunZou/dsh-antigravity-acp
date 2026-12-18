@@ -17,7 +17,8 @@ updated: 2026-12-18
 ## 1. 运行环境与常用命令
 
 - **技术栈**：Pure ESM（`"type": "module"`），Node.js `>=22.19`，零构建直跑（`src/` 直接执行）。
-- **目标宿主**：DeepSeek Harness `>=0.3.0-rc.2 <0.4.0-0`（核验基线 `dsh-v0.3.0-rc.4`）+ 官方 `agy acp >=1.5.28`（`@agentclientprotocol/sdk@2.9.1`）。
+- **目标宿主**：DeepSeek Harness `0.3.0-rc.4`（精确版本，`engines.dsh = 0.3.0-rc.4`）+ 官方 `agy acp >=1.5.28`（`@agentclientprotocol/sdk@2.9.1`）。
+- **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例：DSH `0.3.0-rc.4` → 插件 `0.3.0-rc.4.1`。`engines.dsh` 与 DSH peerDependencies 固定为对应 DSH 的精确版本；同一 DSH 版本上的改动递增最后一段。`0.1/0.2` 为旧独立编号。
 - **常用命令**：
   - 安装依赖：`npm ci`
   - 完整检查（manifest、patch、Client 边界、语法与全部单测）：`npm run check`
@@ -60,6 +61,9 @@ updated: 2026-12-18
 - 游标更新（`lastForwardedMessageId` / `forwardedUserCount`）必须采用两阶段提交（仅在收到首个有效 `session/update` 或 `prompt` 正常结束时推进）。
 - 所有 `SubprocessHandle.waitForExit()` 调用必须附带有限 `AbortSignal` 超时上限，绝不允许无界等待阻塞 `dispose()` 或 `BindingStore.close()`。
 - 保留的 `sessionProjections`（如 `antigravityAcpTurnUsage`）必须具备 `stateSchema`、`stateVersion`、纯同步不抛错的 `apply(state, event)`，并在无变化时复用原状态引用。
+- ACP 工具活动只经 `plugin:antigravity-acp/tool-activity` 仅日志记录与自有 key `antigravity-tool-activity` 的只读节点呈现；不得进入 surface，不得发 `tool-call` StreamChunk。
+- DSH rewind 只有 DSH surface 效果：遇 `dsh-rewind` 标记时重锚游标、继续同一个 agy 会话，并在状态胶囊提示「Antigravity ACP 模式不支持回退」；不得拒发锁死会话，也不得静默 fork。
+- 旧 Antigravity ACP 会话首次接管必须先弹确认（`shell.overlay`），确认后才 `autoAdopt()` 写 `legacyTakeover` 可选 binding 字段；不加设置开关、不提供逐条选择。
 
 ### Ask First（先确认再动）
 - 新增运行时依赖，或修改 `package.json` 中的 `dsh` / `engines` 字段。
@@ -68,9 +72,9 @@ updated: 2026-12-18
 
 ### Never（绝对禁止）
 - **禁止**在 `src/client/index.js` 中 `require('@deepseek-ai/dsh-client-*')`，或将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
-- **禁止**在 Client 侧注册或 shadow `conversation.chat.node`、`conversation.input.model.label`、原生 `usage` 槽位以及任何决策/审批/问答卡片。
+- **禁止**在 Client 侧 shadow 原生 `conversation.chat.node` key（如 `tool-call`）、`conversation.input.model.label`、原生 `usage` 槽位以及任何决策/审批/问答卡片；允许以**自有新 key**只读呈现自有数据（如 `antigravity-tool-activity`）。
 - **禁止**将 `approvalPolicy === 'never'` 或 `preset === 'auto'` 直接等同于无审批自动放行；**禁止**调用宿主私有方法 `ctx.approval.effectivePolicy()`；**禁止**将 `permissionPresets` 放入 Host 根 `inject`（须通过 `ctx.get?.('permissionPresets')` 可选读取）。
-- **禁止**新增 `agent/request` 监听器，或调用已弃用的 `eventAt()` / `snapshotEvents()` / `ownEvents()`，或使用 `appendPluginRecord` 私有字段绕过方案。
+- **禁止**新增 `agent/request` 监听器，或调用已弃用的 `eventAt()` / `snapshotEvents()` / `ownEvents()`。**唯一例外**：`src/host/adapter.js` 可通过 `@deepseek-ai/dsh-session-store` 的公开导出 `appendPluginRecord` 写 `plugin:antigravity-acp/tool-activity` 的 `ignorable` 仅日志记录；不得写 surface 或原生 `tool/call`。
 - **禁止**对 `agy acp` 承接非对话 `purpose` 的 `utility()` 后台请求，或实施任何形式的 OAuth 令牌提取、多账号号池、MCP 停泊架空原生工具等类反代逻辑。
 - **禁止**提交本机绝对路径（含用户家目录或应用安装路径）、凭据、令牌或临时调试文件。
 
@@ -80,3 +84,4 @@ updated: 2026-12-18
 
 - 采用 Conventional Commits：`type(scope): short summary`（例如 `feat(session): add sleep-wake reconnect and two-stage cursor`）。
 - 架构或契约调整须同步更新 [docs/](docs/README.md) 对应文档与 `CHANGELOG.md`。
+- `UNSUPPORTED_REASONING_EFFORT` 是 DSH 在 `adapter.prepareCall` 预检阶段抛出的错误（发生在 `step/start` 之后，已 claim 的用户消息会被吞掉）：`resolveModel()` 保持逐模型精确，但 `prepareCall` 必须用 `withDispatchCompatibleReasoning` 返回宽容档位（真实集合 ∪ low/medium/high/xhigh/max/minimal/off），再由 `applySelection` 按 agy 活会话的 `thought_level` 用 `resolveTargetEffort` 降级。不要再加手动「重新检查」当作解法；接管复制 effort 仍按当前目录校验/降级。

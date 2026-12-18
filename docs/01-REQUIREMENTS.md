@@ -76,3 +76,12 @@ updated: 2026-12-18
 - **不做多账号管理与号池轮换**：不提供账号切换器、自动换号或凭证托管功能。
 - **不替换 DSH 全局 `AgentFactory` 或 `ctx.compaction`**：保持与其他官方及第三方插件完全和平共存。
 - **不支持非本机部署（Remote / Non-Localhost Host）**：`agy acp` 与回环 MCP 桥严格限定在 localhost 环境运行。
+
+## 5. v0.3 范围调整（2026-12-18）
+
+- 原 P8 / 非目标中的「零 `conversation.chat.node`」是 v0.2 的约束。v0.3 起允许**自有新 key** 的只读 conversation chat node 来呈现 ACP 工具活动（`antigravity-tool-activity`），并允许经 `appendPluginRecord` 写 `plugin:antigravity-acp/tool-activity` 仅日志事件。
+- 原意「禁止 shadow 原生槽位 / 卡片」不变：仍禁止覆盖 `tool-call` 等原生 key、`usage` shadow、`conversation.input.model.label` 抢占与任何决策/审批/问答卡片；工具活动节点纯展示、无审批/重试/执行。
+- **DSH 回退只提示、不锁死会话**：回退后 `rebaseBindingAfterRewind` 重锚游标，继续同一个 agy 会话，并在状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 上下文实际未回退。不自动 fork、不拒发。
+- **首次确认后接管旧 Antigravity ACP 会话**：读旧插件 `sidecar.sqlite` 的 bindings；首次经 `shell.overlay` 弹窗确认，确认后才自动写 binding、切换模型；首次 `stream()` 由 `legacyTakeover.promptOrdinal` 转游标，继续原 agy 会话。无设置开关、无逐条选择；确认后不再提示。
+
+- **reasoning 档位失配的自动防护**：DSH 会在 `prepareCall` 预检时用 `resolveModel()` 的 reasoning 目录严格校验；不匹配抛 `UNSUPPORTED_REASONING_EFFORT`，且此刻已 claim 的用户消息会被 DSH 吞掉。`resolveModel()` 保持逐模型精确；`prepareCall` 用 `withDispatchCompatibleReasoning` 返回宽容档位（真实集合 ∪ low/medium/high/xhigh/max/minimal/off）让预检放行；`applySelection` 再按 agy 活会话的 `thought_level` 降级。接管复制 effort 按当前目录校验/降级。不提供手动「重新检查 ACP」。

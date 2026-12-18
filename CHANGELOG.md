@@ -2,6 +2,24 @@
 
 All notable changes to `@pianner/dsh-antigravity-acp` are documented in this file.
 
+> **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.3.0-rc.4` → 本插件 `0.3.0-rc.4.1`；同一 DSH 版本上的改动递增最后一段。`engines.dsh` 固定为其对应 DSH 的精确版本；升级 DSH 后请安装对应版本的插件。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
+
+## [0.3.0-rc.4.1] — 2026-12-18
+
+**DSH 兼容**：仅 `0.3.0-rc.4`（`engines.dsh = 0.3.0-rc.4`）。
+
+### Added
+- **ACP 工具活动只读可见性**：新增 `ToolActivityTracker`，把 ACP `tool_call` / `tool_call_update` 合并为有界完整展示快照（title/name/kind/status、输入输出摘要、content、locations、exitCode、耗时），以 `appendPluginRecord` 写 `plugin:antigravity-acp/tool-activity` 仅日志记录（自动 `ignorable:true`，不进 surface/模型上下文）。Client 注册自有 `antigravity-tool-activity` ConversationNodeDefinition 与 `conversation.chat.node` 新 key，渲染可折叠的只读工具活动行；turn 结束仍未到终态的工具以 `ended:true` 显示「已中断」。**不发** `tool-call` StreamChunk、不 shadow 原生 `tool-call` 节点、不改审批/模型切换/看门狗。
+- **DSH 回退：提示不支持但不锁死 ACP 会话**：检测到 `dsh-rewind` 的 `source.kind === 'dsh-rewind'` 标记后，`rebaseBindingAfterRewind` 把 `forwardedUserCount` / `lastForwardedMessageId` 重锚到回退标记前保留的 prompt，继续使用同一个 `agySessionId`；`RuntimeStatusService` 的 `rewindNotice` 让 composer 状态胶囊提示「Antigravity ACP 模式不支持回退」，下一普通轮次清除。**不**拒发、不自动 fork、不新建 agy 会话；agy 的上下文实际没有被回退。
+- **首次确认后接管旧 Antigravity ACP 会话**：`LegacyTakeoverService` 只读读取 `@zaimokuza/dsh-acp-adapter` 的 `dsh-acp/sidecar.sqlite` `bindings`，列出 `acp-antigravity-acp` 等旧会话。Client 通过 `shell.overlay` 首次弹出确认框（数量/标题）；确认后才 `autoAdopt()`：写我们的 binding（`agySessionId`/cwd + `legacyTakeover.promptOrdinal`）并尝试把会话模型选到 `antigravity-acp`。首次 `stream()` 用 `adoptLegacyTakeoverBinding` 把旧 `committedPromptOrdinal` 转为游标；无设置开关，旧插件数据不改。确认后不再提示。
+- **reasoning 档位失配的自动防护（取代手动「重新检查」）**：DSH `LlmRuntime.prepareCall` 会在调用 `stream()` 前用 `adapter.resolveModel().reasoning.efforts` 严格校验当前 Session 的 `reasoningEffort`，不匹配即抛 `UNSUPPORTED_REASONING_EFFORT`；该错误发生在 agent-loop `step/start` 之后，inbox claim 已结算，用户消息会被丢掉（问题会话 `session-ebe7153c…` 的 turn 74–76 三条消息即此）。现在 `adapter.prepareCall` 通过 `withDispatchCompatibleReasoning` 返回宽容档位集合（真实逐模型 efforts ∪ low/medium/high/xhigh/max/minimal/off，无档位模型也一样），让 DSH 预检放行；真正下发前由 `NativeAcpSession.applySelection` 按活会话的 `thought_level` 选项用 `resolveTargetEffort` 降级（新增 max/minimal/off 词表映射）。`resolveModel()` / 模型选择器仍保持逐模型精确。接管旧会话时依旧按目标模型目录校验/降级。移除上一轮加入的设置页「重新检查 ACP」按钮与 `/api/antigravity-acp/recheck` 路由（重新检查不是解决办法）。
+
+### Changed
+- `@deepseek-ai/dsh-session-store` 作为 peerDependency（运行期与宿主共享同一模块实例）+ devDependency（独立测试）；其余 DSH peer 包在锁文件中对齐到 `0.3.0-rc.4` 测试基线。
+- v0.2 的 `AGENTS.md` / `scripts/check.mjs` 边界收窄：允许自有只读 `conversation.chat.node` 新 key 与 `plugin:` 仅日志记录；仍禁止覆盖原生 key、写 surface 或发 `tool-call` StreamChunk。
+
+---
+
 ## [0.2.0] — 2026-12-18
 
 完整设计文档集见 [docs/README.md](docs/README.md) 与 [docs/04-ARCHITECTURE-v0.2.md](docs/04-ARCHITECTURE-v0.2.md)。
