@@ -1,0 +1,303 @@
+import { isInteractionPlaceholder } from './process-updates.js'
+
+/**
+ * The only persisted artifact of the read-only Antigravity tool activity view.
+ *
+ * It is a plugin record: the rc.4 session reader
+ * refuses unknown event types unless they carry `ignorable: true`, and only
+ * the `@deepseek-ai/dsh-session-store` plugin-record writer can write that envelope. The record is log-only (not a
+ * surface event): it never reaches `deriveMessages()` or the model.
+ */
+export const TOOL_ACTIVITY_EVENT = 'plugin:antigravity-acp/tool-activity'
+export const TOOL_ACTIVITY_VERSION = 1
+
+const MAX_NAME_CHARS = 120
+const MAX_TITLE_CHARS = 200
+const MAX_KIND_CHARS = 40
+const MAX_SUMMARY_CHARS = 200
+const MAX_TEXT_BYTES = 1024
+const MAX_CONTENT_BYTES = 2048
+const MAX_CONTENT_ITEMS = 8
+const MAX_LOCATIONS = 5
+const MAX_PATH_CHARS = 300
+const MAX_EVENT_BYTES = 4096
+
+const INPUT_KEYS = ['command', 'cmd', 'path', 'file_path', 'filePath', 'file', 'pattern', 'query', 'url']
+const OUTPUT_KEYS = ['error', 'message', 'stderr', 'output', 'stdout', 'text', 'result']
+
+function isTerminalStatus(status) {
+  return status === 'completed' || status === 'failed'
+}
+
+function clipChars(value, max) {
+  if (typeof value !== 'string') return ''
+  if (value.length <= max) return value
+  return `${value.slice(0, Math.max(0, max - 1))}…`
+}
+
+function clipUtf8(value, maxBytes) {
+  if (typeof value !== 'string') return ''
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
+  let out = value
+  while (out.length > 0 && Buffer.byteLength(`${out}…`, 'utf8') > maxBytes) {
+    out = out.slice(0, -1)
+  }
+  return `${out}…`
+}
+
+function singleLine(value, maxChars = MAX_SUMMARY_CHARS) {
+  if (typeof value !== 'string') return ''
+  const collapsed = value.replace(/\s+/g, ' ').trim()
+  if (!collapsed) return ''
+  return clipChars(collapsed, maxChars)
+}
+
+function bytesOf(value) {
+  try {
+    return Buffer.byteLength(JSON.stringify(value), 'utf8')
+  } catch {
+    return Infinity
+  }
+}
+
+function summarizeInput(rawInput) {
+  if (typeof rawInput === 'string') return singleLine(rawInput) || undefined
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
+  for (const key of INPUT_KEYS) {
+    const value = rawInput[key]
+    if (typeof value === 'string' && value.trim()) return singleLine(value) || undefined
+  }
+  return undefined
+}
+
+function summarizeOutput(rawOutput) {
+  if (typeof rawOutput === 'string') return singleLine(rawOutput) || undefined
+  if (!rawOutput || typeof rawOutput !== 'object' || Array.isArray(rawOutput)) return undefined
+  for (const key of OUTPUT_KEYS) {
+    const value = rawOutput[key]
+    if (typeof value === 'string' && value.trim()) return singleLine(value) || undefined
+  }
+  return undefined
+}
+
+function extractExitCode(rawOutput) {
+  if (!rawOutput || typeof rawOutput !== 'object' || Array.isArray(rawOutput)) return undefined
+  const candidate = rawOutput.exit_code ?? rawOutput.exitCode
+  return Number.isSafeInteger(candidate) ? candidate : undefined
+}
+
+function extractErrorMessage(rawOutput) {
+  if (!rawOutput || typeof rawOutput !== 'object' || Array.isArray(rawOutput)) return undefined
+  for (const key of ['error', 'message', 'stderr']) {
+    const value = rawOutput[key]
+    if (typeof value === 'string' && value.trim()) return singleLine(value) || undefined
+  }
+  return undefined
+}
+
+function normalizeContent(content) {
+  if (!Array.isArray(content)) return undefined
+  const items = []
+  for (const item of content) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    if (item.type === 'content') {
+      const inner = item.content
+      if (inner && typeof inner === 'object' && inner.type === 'text' && typeof inner.text === 'string') {
+        items.push({ type: 'text', text: clipUtf8(inner.text, MAX_TEXT_BYTES) })
+      } else if (inner && typeof inner === 'object' && typeof inner.type === 'string') {
+        items.push({ type: 'content', contentType: clipChars(inner.type, MAX_KIND_CHARS) })
+      } else {
+        items.push({ type: 'content', contentType: 'unknown' })
+      }
+    } else if (item.type === 'diff' && typeof item.path === 'string') {
+      items.push({ type: 'diff', path: clipChars(item.path, MAX_PATH_CHARS) })
+    } else if (item.type === 'terminal' && typeof item.terminalId === 'string') {
+      items.push({ type: 'terminal', terminalId: clipChars(item.terminalId, 120) })
+    } else if (item.type === 'session' && typeof item.sessionId === 'string') {
+      items.push({ type: 'session', sessionId: clipChars(item.sessionId, 120) })
+    } else {
+      items.push({ type: 'other', contentType: typeof item.type === 'string' ? clipChars(item.type, MAX_KIND_CHARS) : 'unknown' })
+    }
+    if (items.length >= MAX_CONTENT_ITEMS) break
+  }
+
+  const limited = []
+  let total = 0
+  for (const item of items) {
+    const itemBytes = bytesOf(item)
+    if (total + itemBytes > MAX_CONTENT_BYTES) break
+    limited.push(item)
+    total += itemBytes
+  }
+  return limited.length > 0 ? limited : undefined
+}
+
+function normalizeLocations(locations) {
+  if (!Array.isArray(locations)) return undefined
+  const out = []
+  for (const location of locations) {
+    if (!location || typeof location !== 'object') continue
+    if (typeof location.path !== 'string' || !location.path.trim()) continue
+    const entry = { path: clipChars(location.path.trim(), MAX_PATH_CHARS) }
+    if (Number.isSafeInteger(location.line) && location.line >= 0) entry.line = location.line
+    out.push(entry)
+    if (out.length >= MAX_LOCATIONS) break
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function firstText(content) {
+  if (!Array.isArray(content)) return undefined
+  for (const item of content) {
+    if (item?.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
+      return singleLine(item.text)
+    }
+  }
+  return undefined
+}
+
+/** Keep every snapshot bounded even when an adapter sends very large content. */
+function boundSnapshot(snapshot) {
+  if (bytesOf(snapshot) <= MAX_EVENT_BYTES) return snapshot
+  const out = { ...snapshot }
+  while (Array.isArray(out.content) && out.content.length > 0 && bytesOf(out) > MAX_EVENT_BYTES) {
+    out.content = out.content.slice(0, -1)
+  }
+  if (out.content?.length === 0) delete out.content
+  while (Array.isArray(out.locations) && out.locations.length > 0 && bytesOf(out) > MAX_EVENT_BYTES) {
+    out.locations = out.locations.slice(0, -1)
+  }
+  if (out.locations?.length === 0) delete out.locations
+  for (const key of ['title', 'inputSummary', 'outputSummary', 'error', 'name']) {
+    if (bytesOf(out) <= MAX_EVENT_BYTES) break
+    if (typeof out[key] === 'string') out[key] = clipChars(out[key], 80)
+  }
+  return out
+}
+
+export class ToolActivityTracker {
+  constructor({ now = () => Date.now() } = {}) {
+    this.now = now
+    this.states = new Map()
+    this.lastSignatures = new Map()
+  }
+
+  /**
+   * Consume one ACP session update. Returns a full display snapshot only when
+   * the merge produces a visible change; duplicate/irrelevant updates return
+   * undefined.
+   */
+  observe(update) {
+    if (!update || typeof update !== 'object') return undefined
+    if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return undefined
+    if (typeof update.toolCallId !== 'string' || !update.toolCallId) return undefined
+    if (isInteractionPlaceholder(update)) return undefined
+
+    const toolCallId = update.toolCallId
+    const now = this.now()
+    const prev = this.states.get(toolCallId)
+    const state = { ...(prev ?? { toolCallId, startedAt: now }), toolCallId }
+
+    if ('name' in update) setString(state, 'name', update.name, MAX_NAME_CHARS)
+    if ('title' in update) setString(state, 'title', update.title, MAX_TITLE_CHARS)
+    if ('kind' in update) setString(state, 'kind', update.kind, MAX_KIND_CHARS)
+    if ('status' in update) setString(state, 'status', update.status, MAX_KIND_CHARS)
+
+    if ('content' in update) {
+      const content = normalizeContent(update.content)
+      if (content) state.content = content
+      else delete state.content
+    }
+    if ('locations' in update) {
+      const locations = normalizeLocations(update.locations)
+      if (locations) state.locations = locations
+      else delete state.locations
+    }
+    if ('rawInput' in update) {
+      const inputSummary = summarizeInput(update.rawInput)
+      if (inputSummary) state.inputSummary = inputSummary
+      else delete state.inputSummary
+    }
+    if ('rawOutput' in update) {
+      const outputSummary = summarizeOutput(update.rawOutput)
+      if (outputSummary) state.outputSummary = outputSummary
+      else delete state.outputSummary
+      const exitCode = extractExitCode(update.rawOutput)
+      if (exitCode !== undefined) state.exitCode = exitCode
+      else delete state.exitCode
+      const errorMessage = extractErrorMessage(update.rawOutput)
+      if (errorMessage) state.error = errorMessage
+      else delete state.error
+    }
+
+    const snapshot = this.#snapshot(state, now)
+    const { updatedAt: _updatedAt, durationMs: _durationMs, ...signatureFields } = snapshot
+    const signature = JSON.stringify(signatureFields)
+    if (this.lastSignatures.get(toolCallId) === signature) return undefined
+
+    this.states.set(toolCallId, state)
+    this.lastSignatures.set(toolCallId, signature)
+    return snapshot
+  }
+
+  /**
+   * Called when a prompt/compact turn ends. Non-terminal tool calls get an
+   * explicit `ended` marker (a local display state), never a fabricated ACP
+   * status. Returns the final snapshots to append.
+   */
+  finishTurn() {
+    const now = this.now()
+    const out = []
+    for (const state of this.states.values()) {
+      if (isTerminalStatus(state.status)) continue
+      out.push(boundSnapshot({
+        ...this.#snapshot(state, now),
+        ended: true,
+        updatedAt: now,
+        durationMs: Math.max(0, now - state.startedAt),
+      }))
+    }
+    this.states.clear()
+    this.lastSignatures.clear()
+    return out
+  }
+
+  #snapshot(state, now) {
+    const snapshot = {
+      v: TOOL_ACTIVITY_VERSION,
+      toolCallId: state.toolCallId,
+      startedAt: state.startedAt,
+      updatedAt: now,
+    }
+    if (state.name) snapshot.name = state.name
+    if (state.kind) snapshot.kind = state.kind
+    if (state.title) snapshot.title = state.title
+    if (state.status) snapshot.status = state.status
+    if (state.inputSummary) snapshot.inputSummary = state.inputSummary
+    if (state.outputSummary) snapshot.outputSummary = state.outputSummary
+    if (state.content) snapshot.content = state.content
+    if (state.locations) snapshot.locations = state.locations
+    if (state.exitCode !== undefined) snapshot.exitCode = state.exitCode
+    if (state.error) snapshot.error = state.error
+    if (!state.error && state.status === 'failed') {
+      const fallback = firstText(state.content)
+      if (fallback) snapshot.error = fallback
+    }
+    if (isTerminalStatus(state.status)) snapshot.durationMs = Math.max(0, now - state.startedAt)
+    return boundSnapshot(snapshot)
+  }
+}
+
+function setString(state, key, value, max) {
+  if (value === null || value === undefined) {
+    delete state[key]
+    return
+  }
+  if (typeof value !== 'string') return
+  const clean = value.trim()
+  if (!clean) {
+    delete state[key]
+    return
+  }
+  state[key] = clipChars(clean, max)
+}
