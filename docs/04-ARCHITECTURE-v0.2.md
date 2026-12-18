@@ -287,3 +287,68 @@ const bindingSchema = z.object({
 | 执行 `/compact [focus]` | 透传 `agy` 原生压缩（受看门狗保护），完成后状态胶囊 0 延迟更新 `used/size` |
 | 主会话委派不同 `antigravity-acp/*` 子代理 | 单一 `dsh_subagents` 通道可用，独立绑定、3m 短 TTL，结算附带 `lastSummary` |
 | 宿主触发后台 `purpose`（标题/压缩/自动审阅） | 快速返回 `ACP_UTILITY_DISABLED`，零一次性空 `agy` 进程 |
+
+---
+
+## 9. v0.3：ACP 工具活动只读可见性
+
+v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_update` 只进 `ProcessTracker`（状态胶囊与 `lastSummary`）。v0.3 在不改执行面的前提下补一条只读过程记录：
+
+- **Host**：`src/host/tool-activity.js` 的 `ToolActivityTracker` 按 `toolCallId` 合并 ACP 部分更新，产出**完整展示快照**（`v`、`toolCallId`、`name`/`kind`/`title`/`status`、`inputSummary`、`outputSummary`、`content`、`locations`、`exitCode`、`error`、`startedAt`/`updatedAt`/`durationMs`、派生 `ended`）。仅在快照变化时，`adapter` 用 `appendPluginRecord(agent.session, TOOL_ACTIVITY_EVENT, snapshot)` 落盘；`try/catch` 包住，失败不影响 prompt。
+- **事件**：`plugin:antigravity-acp/tool-activity`，自动带 `ignorable:true`、非 surface（`deriveEventMessage === null`）。**不能**改回普通 `session.append` 写未知 type：rc.4 的 `validateStoredEvents` 会在读回时拒绝该会话。
+- **生命周期**：`NativeAcpSession.prompt` / `compact` 的 `finally` 对所有未到 `completed` / `failed` 的 tool call 补 `ended:true`（不改 `status`，不伪造 `cancelled`）；`finishTurn` 后清空 in-memory tracker。
+- **状态**：Client 按 ACP v1 四态 `pending` / `in_progress` / `completed` / `failed` 显示；缺失或未知显示「未知」；`ended:true` 显示「已中断」；不向 ACP 回写状态。
+- **Client**：`src/client/index.js` 的 `toolActivityDefinition` 使用 kind `antigravity-tool-activity`，以 `conversation.chat.node` **新 key** + `ctx.effect` 注册只读 renderer。`match` 对每条快照事件都返回 `{ id: toolCallId, role: 'start' }`（每条都是完整快照，后到 start 按 DSH 规则仍走 update）。不注册、不覆盖原生 `tool-call` key。
+- **边界**：不进 `deriveMessages()`、不发给 agy、不花 token；不加 `agent/pre-step` 守卫、不动 `activePrompts` / watchdog / 审批；单事件 ≤4 KiB（content ≤2 KiB/8 项，locations ≤5）。
+- **依赖**：`@deepseek-ai/dsh-session-store` 同时声明为 `peerDependencies`（运行期与宿主共享实例，`appendPluginRecord` 需要同模块实例）与 `devDependencies`（测试）。
+- **测试**：`tests/tool-activity.test.js` 覆盖合并、截断、`ended` 补写、rc.4 真 `Session` 的 `appendPluginRecord` 与 `NativeAcpSession` 回调。
+
+### 9.1 DSH 回退：提示不支持，不锁死 ACP 会话
+
+- **背景**：`dsh-rewind-plugin@0.28.1` 追加 `user/message`（`source.kind === 'dsh-rewind'`, `surfaceOp.replace`）遮蔽 DSH surface；它改不了 agy 的上下文。ACP v1 没有 `session/rewind`；agy 的 `session/fork` 会丢父会话 prompt cache，因此不自动 fork。
+- **处理**：`adapter.stream()` 先正常 `resolvePendingMessages`；仅当 `diverged` 且 `hasDshRewindMarker(options.messages)` 时，用 `rebaseBindingAfterRewind` 把 `forwardedUserCount` 重锚为回退标记前 `isPromptMessage` 的数量，`lastForwardedMessageId` 设为其中最后一个 prompt id（无则删掉），再重新 resolve；成功则继续使用**同一个** `agySessionId`（不新建、不 fork），`pending` 里的新区块只取 `pendingPrompts` 发给 agy，回退标记不会发给 agy。
+- **幂等**：仅 `diverged` 时重锚；写入游标后（`forwardedUserCount` + `lastForwardedMessageId` 更新）下一轮直接按 `message-id` 匹配，不会再次重锚。没有 rewind 标记的 `diverged` 仍抛 `ACP_HISTORY_DIVERGED`。
+- **提示**：重锚成功时 `RuntimeStatusService.update(sessionId, { rewindNotice: true })`，快照多一个 `rewindNotice`；Client 在 composer 状态胶囊显示「Antigravity ACP 模式不支持回退」，tooltip 说明「DSH 回退仅隐藏对话显示，Antigravity 的上下文没有被回退」。下一个普通轮次置回 false。
+- **代价**：DSH 显示已回退，但 agy 上下文保留回退前全部内容（可能引用被隐藏内容）——这是有意的「提醒继续」，不是真正的上下文回退。
+
+---
+
+## 10. 首次确认后接管其他 Antigravity ACP 插件旧会话（v0.3）
+
+**目标**：用户从 `@zaimokuza/dsh-acp-adapter` 等旧 Antigravity ACP 插件迁来时，旧 DSH 会话（provider `acp-antigravity-acp`）无需新建即可继续使用原 agy 会话。
+
+- **读取旧绑定**：`src/host/legacy-takeover.js` 的 `LegacyTakeoverService` 只读打开旧插件 sidecar：`dshHomePath('dsh-acp')/sidecar.sqlite` 的 `bindings` 表（`dsh_session_id`, `time`, `acp_provider_id`, `acp_session_id`, `payload`）；不写、不删旧库。过滤 `acp_provider_id` 或 `payload.provider` 含 `antigravity` 且 `payload.agentSessionId`、`canonicalCwd` 齐全的行。
+- **首次确认（用户有感知）**：`GET /api/antigravity-acp/legacy-takeover` **只读**返回候选；Client 通过 `shell.overlay` 的 `LegacyTakeoverConfirm` 在存在 pending（未接管且未绑定）时弹一次确认框：写明数量/标题、说明会继续原 agy 会话并切换到新的 Antigravity ACP。用户点「确认接管」→ `POST {}` → `autoAdopt()`；「暂不」只关闭当前弹窗，不写 binding。**默认即首次弹窗，无设置开关、无逐条选择**。
+- **确认后才接管**：`autoAdopt()` 遍历候选，未绑定的写入我们的 BindingStore：`agySessionId = payload.agentSessionId`、`cwd = canonicalCwd`、`forwardedUserCount = 0`、`legacyTakeover = { promptOrdinal: committedPromptOrdinal, fromProvider, at }`，并尝试 `agent.model.select({ provider: 'antigravity-acp', model: <原模型>, reasoningEffort? })`；原模型不在我们目录或 session 不可唤醒时失败不中断。重复调用幂等（已接管跳过）；成功后 pending 归零，后续不再弹窗（已切换好，无需再感知）。
+- **首次 stream 转游标**：`adoptLegacyTakeoverBinding(messages, binding, isPromptMessage)` 用 `promptOrdinal` 找到应视为已发送的最后一个 prompt：`forwardedUserCount = ordinal`（若 ordinal 不在 `0..prompts.length-1` 则回退 `prompts.length-1`），`lastForwardedMessageId = prompts[ordinal-1].id`（无则删除），随后删除 `legacyTakeover`。新 prompt 才作为 pending 发给同一个 `agySessionId`（继续 resume 原 agy 会话，不 fork、不新建）。
+- **设置页**：`LegacyTakeoverSection` 只做只读状态：「N 个待确认 / 已接管 N 个 / 无」；**没有开关，没有候选操作按钮**。旧插件数据仍原样保留。
+- **边界**：只在 localhost 启用；无旧 sidecar 时 `available:false` 无副作用；模型切换失败时不改全局默认；如果用户想手选，只需在会话模型菜单选 `antigravity-acp`。`legacyTakeover` 是 `bindingSchema` 的可选字段（version 1 不变）。
+- **验证**：`tests/legacy-takeover.test.js`：读候选、GET 只读、takeOver 建 binding 并切模型、旧库不变、非 Antigravity 行不接管、autoAdopt 幂等/全量、local 403；`tests/binding-and-recovery.test.js`：带 `legacyTakeover` 的 binding 首次 stream 只发新 prompt 且 resume 原 agy session、游标变成 `forwardedUserCount=3`/`lastForwardedMessageId=u3`。`tests/client-cleanup.test.js` 断言 `shell.overlay` 确认框已注册。Node 22/24/26 `npm run check` 79/79。
+
+
+---
+
+## 12. reasoning 档位失配（UNSUPPORTED_REASONING_EFFORT）与自动降级（v0.3）
+
+### 12.1 现象、根因与「吞消息」
+
+旧 ACP 插件偶发 `provider "acp-antigravity-acp" model "gemini-4-hydrogen" does not support reasoning effort "medium"`（`UNSUPPORTED_REASONING_EFFORT`），其他会话仍正常。问题会话 `session-ebe7153c-799b-4bc8-baa4-d5b97f0c7d55` 的事件证据：
+
+- seq 725 用户消息「感觉还是在罗列…」只出现在 `agent/inbox/spliced` 的 inserted；727 被 claim（removedCount 1）；728 `step/start`；729 `step/end`；730 `turn/end` reason error。**没有 `user/message` surface 事件**，消息 id 在整份会话里只出现这一次 → 被吞了。
+- turn 75/76 的「继续」「可读性还是差…」同样被吞；seq 743 重发同文才在 747 成为 `user/message` 并完成。
+- `model/selection` 长期带 `reasoningEffort: medium`；agy 1.6.0 实测 `gemini-4-hydrogen` 的 `thought_level` 有 low/medium/high/xhigh。所以不是模型真不支持，而是旧插件 `resolveModel` 的目录/缓存和已选档位脱节。
+
+机制：DSH core `LlmRuntime.prepareCall()` → `adapter.prepareCall()` → `normalizeModelInfo()` → `resolveCallWithInfo()` 用 adapter 返回的 `reasoning.efforts` 严格校验，不匹配（或 reasoning 缺省）就在 adapter `stream()` 之前抛 `UNSUPPORTED_REASONING_EFFORT`。agent-loop 在 `preStep` claim 完消息、`prepareRequest` 之前已 append `step/start`，而 inbox projection 在 `step/start` 结算 claim（`claim.pending=[]`）；出错后 `inbox.returnClaims()` 已无事可做 → 用户消息从 transcript 消失。旧插件的「重新检查」只是把目录刷回来，不解决同款风险；用户明确拒绝「重新检查」作为答案。
+
+### 12.2 我们的修复（已实现）
+
+1. **dispatch 宽容、picker 精确**：`resolveModel()`（模型选择器、`sessionController.selectModel` 的 `resolveCallConfig`）保持逐模型精确 efforts。`adapter.prepareCall` 返回的 model 用 `withDispatchCompatibleReasoning` 扩成真实集合 ∪ `low/medium/high/xhigh/max/minimal/off`；无 reasoning 的模型也给该 union 且不设 `defaultEffort`（避免凭空默认档位）。这样 Session 里旧 effort、冷启动空目录、过期缓存都不会再让 DSH 预检提前抛错。
+2. **真正下发前降级**：`NativeAcpSession.applySelection(model, effort)` 切模型后用该 agy 会话最新的 `thought_level` 选项走 `resolveTargetEffort`；新增 `max→xhigh→high→…`、`minimal/off→low→…` 映射；未知档位优先保留 `currentValue`。不会把不支持的档位送进 agy。
+3. **接管仍降级**：`legacy-takeover` 复制旧 `reasoningEffort` 前按目标模型当前目录校验/降级，无档位就省略；运行时 `applySelection` 二次兜底。
+4. **移除手动 recheck**：上一轮加入的设置页「重新检查 ACP」按钮、`/api/antigravity-acp/recheck` 路由和 `adapter.recheckCatalog()` 已删除——不只是提供一个按钮。
+
+### 12.3 验证
+
+- 新增 `tests/reasoning-effort-compat.test.js`：用安装版 rc.4 的 `LlmRuntime` 复现「严格 metadata → `resolveCallWithInfo` 抛 `UNSUPPORTED_REASONING_EFFORT`」；断言 `adapter.prepareCall` 的宽容集合让 `medium/xhigh/max/off`（以及目录外模型）通过 `runtime.prepareCall`；`resolveModel` 仍只有 low/high；`withDispatchCompatibleReasoning` 去重并保留 defaultEffort；`resolveTargetEffort` 的 max/minimal/off 映射。
+- `tests/legacy-takeover.test.js` 保留降级测试（xhigh→high、medium 保留、无档位省略）。
+- Node 22/24/26 `npm run check`、`git diff --check`（结果见交付说明）；真机 DSH agent-loop 未跑，避免动用户会话。

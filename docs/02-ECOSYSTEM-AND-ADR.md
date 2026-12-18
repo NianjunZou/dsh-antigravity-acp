@@ -81,7 +81,7 @@ updated: 2026-12-18
 - **决策**：
   1. 坚持官方 `agy acp` 协议直连，完整保留 `agy` 原生工具、技能与会话状态；仅通过回环 MCP 桥补充 DSH 独有能力与全模型 Subagent 调度。
   2. 不走 MCP 停泊续轮，不引入 OAuth 令牌操作或账号池，拒绝宿主非对话 `utility()` 后台调用。
-  3. Client 侧绝不注册或覆盖 `conversation.chat.node`、`conversation.input.model.label`、原生 `usage` 槽位或任何决策/审批/问答卡片。
+  3. Client 侧绝不注册或覆盖 `conversation.chat.node`、`conversation.input.model.label`、原生 `usage` 槽位或任何决策/审批/问答卡片。（v0.2 口径；v0.3 起允许自有新 key 的只读工具活动节点，见 [01 §5](01-REQUIREMENTS.md) 与 [04 §9](04-ARCHITECTURE-v0.2.md)）
 - **权衡**：`agy` 原生执行的工具不以原生 `tool/call` 节点进入 DSH 聊天流，改由“结构化 `lastSummary` + 独立实时状态胶囊”弥补可观测性与上下文透明度。
 
 ### ADR-0002：锚定 `LlmAdapter` + 极薄 `agent/pre-step` + `ctx.connection.fetch` 执行切面

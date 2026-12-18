@@ -114,3 +114,18 @@ updated: 2026-12-18
   1. **连接生命周期**：`connection.closed`（`Promise<void>`）与 `connection.signal` 在 JSON-RPC 传输终止时必定 settle/abort，必须与 `child.done` 双轨联动监控断连。
   2. **权限取消信号**：`onRequest(methods.client.session.requestPermission, ({ params, signal }) => ...)` 提供每请求独立的 `AbortSignal`；当 agent 在 `session/cancel` 后发出 `$/cancel_request` 时该信号立即中止，客户端须据此撤销审批弹窗并返回 `cancelled`。
   3. **会话加载回放**：调用 `session/load`（能力标识为 `initializeResult.agentCapabilities.loadSession === true`）时，agent 会通过 `session/update` 通知流重放历史记录，客户端必须在加载期间屏蔽历史回放对实时状态与用量指标的污染。
+
+---
+
+## 8. v0.3 增补：rc.4 工具活动可见性的扩展点（2026-12-18）
+
+- **插件记录必须是 ignorable**：`dsh-session-persistence` 的 `validateStoredEvents` 拒绝未知类型且未带 `ignorable:true` 的已存事件，抛 `SessionFormatUnsupportedError`。`@deepseek-ai/dsh-session-store` 导出的 `appendPluginRecord(session, type, data)` 写 `ignorable:true` 并返回 seq，type 必须符合 `plugin:` 语法（`plugin:antigravity-acp/tool-activity`）；`pluginRecordOf(event)` 可读回。
+- **模块实例**：`appendPluginRecord` 使用模块私有的 Session 品牌；`@deepseek-ai/dsh-session-store` 必须同时声明 `peerDependencies` 与 `devDependencies`，运行期由 profile resolution 提供宿主同一实例，devDependency 供测试。
+- **不是 surface**：该事件 `isSurfaceEligibleType === false`、`deriveEventMessage` 返回 `null`；不能带 `surfaceOp`，也不进 `deriveMessages()`。
+- **Client 扩展点**：`ctx.uiConversation.events.register(definition)` 支持业务自定义 `ConversationNodeDefinition`（`kind`、`target:'chat'`、`match/start/update/buildViewNode`）；`conversation.chat.node` 的 keyed 槽位按 `key` 注册渲染器。必须使用**新 key**（本插件 `antigravity-tool-activity`），不得覆盖原生 `tool-call`、`assistant-step`、`turn-error` 等 key；`uiConversation` 放入 Client `inject`。
+- **快照事件的自愈性**：事件若都是“完整快照”，`match` 对每条都返回 `{ id, role: 'start' }` 即可：最早 start 初始化 State，后续匹配（含其他 start）都走 `update`；历史分页只剩尾部也能渲染。
+- **类型层**：业务可用声明合并扩展 `SessionEventMap` / `ChatNodeDataMap`（TypeScript only；运行时纯 JS 注册不需要编译）。
+- **回退标记**：`dsh-rewind-plugin@0.28.1` 以 `user/message`（`source.kind === 'dsh-rewind'`, `surfaceOp: {op:'replace', startSeq, endSeq}`）遮蔽 surface；DSH 无 append 前否决钩子，rewind 插件没有 per-provider 准入。我们在 `stream()` 发现该标记且游标 `diverged` 时重锚 binding 游标并继续同一 agy 会话，不是回退 agy 上下文。
+- **旧 ACP 绑定**：`@zaimokuza/dsh-acp-adapter` 存于 `dshHomePath('dsh-acp')/sidecar.sqlite` 的 `bindings` 表（JSON `payload`: `agentSessionId`, `canonicalCwd`, `committedPromptOrdinal`, `provider` 等）。我们用只读方式读它并写自己的 `legacyTakeover` binding → 首次 `stream()` 再把旧 ordinal 转成 `lastForwardedMessageId` 游标。
+
+- **reasoning 校验与「吞消息」**：`@deepseek-ai/dsh-llm` 的 `LlmRuntime.prepareCall` 用 `adapter.prepareCall(...).model.reasoning.efforts` 严格校验 Session 的 `reasoningEffort`，不在列表就**在 `stream()` 被调用前**抛 `UNSUPPORTED_REASONING_EFFORT`。agent-loop 先 append `step/start`，inbox projection 在 `step/start` 结算 claim（`claim.pending=[]`），随后 `prepareRequest` 抛错；catch 里的 `inbox.returnClaims()` 已无消息可还 → 用户消息从 transcript 消失（`session-ebe7153c…` turn 74–76 实证：inbox removed 后无 `user/message`，直接 `turn/end` error）。因此：`resolveModel()` / picker 保持逐模型精确，而 `adapter.prepareCall` 用 `withDispatchCompatibleReasoning` 把 efforts 扩成真实集合 ∪ `low/medium/high/xhigh/max/minimal/off`（无 reasoning 模型也给 union、不设 defaultEffort），预检放行后 `applySelection` 按该 agy 会话 `thought_level` 允许值用 `resolveTargetEffort` 降级（含 max/minimal/off 映射）。不要把手动 recheck 当解法。

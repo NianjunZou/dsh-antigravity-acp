@@ -1,8 +1,21 @@
 # @pianner/dsh-antigravity-acp
 
-Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harness (`>=0.3.0-rc.2 <0.4.0-0`).
+Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harness `0.3.0-rc.4`.
 
-专为 **DeepSeek Harness (DSH)** 打造的 **`agy acp` 专精轻量插件（`v0.2.0`）**：通过官方 `agy acp`（JSON-RPC stdio）复用本机登录态与原生工具/技能，提供非阻塞 SWR 模型目录、合盖休眠自愈与双段看门狗、DSH 原生 `/permission` 动态权限裁决、单一 `dsh_subagents` 全模型路由、SWR 配额胶囊与零侵入运行态/真实用量统计。
+专为 **DeepSeek Harness (DSH)** 打造的 **`agy acp` 专精轻量插件（`v0.3.0-rc.4.1`）**：通过官方 `agy acp`（JSON-RPC stdio）复用本机登录态与原生工具/技能，提供非阻塞 SWR 模型目录、合盖休眠自愈与双段看门狗、DSH 原生 `/permission` 动态权限裁决、单一 `dsh_subagents` 全模型路由、SWR 配额胶囊、零侵入运行态/真实用量统计，以及会话内只读的 ACP 工具活动记录。
+
+## 版本与 DSH 兼容
+
+版本号跟随 DSH 的完整版本（含预发布后缀），最后一段是插件自己的迭代号：
+
+| DSH 版本 | 本插件版本 |
+|---|---|
+| `0.3.0-rc.4` | `0.3.0-rc.4.1` |
+
+- 插件 `0.3.0-rc.4.1` **仅适用于 DSH `0.3.0-rc.4`**（`engines.dsh` 是精确值）。
+- 同一 DSH 版本上的插件修复/改进递增最后一段：`0.3.0-rc.4.2`、`0.3.0-rc.4.3` …
+- DSH 升级到 `0.3.0-rc.5` 等新版本时，安装对应新版本的插件；不要跨 DSH 版本套用。
+- 旧编号 `0.1.0` / `0.2.0` 是采用本规则之前的历史版本（实际也面向 DSH `0.3.0-rc` 线），仅作历史记录。
 
 ## Documentation
 
