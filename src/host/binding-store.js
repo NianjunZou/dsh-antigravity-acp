@@ -10,6 +10,11 @@ const bindingSchema = z.object({
   lastAgyModel: z.string().min(1).optional().catch(undefined),
   lastReasoningEffort: z.string().min(1).optional().catch(undefined),
   lastSummary: z.string().max(2048).optional().catch(undefined),
+  legacyTakeover: z.object({
+    promptOrdinal: z.number().int().nonnegative().optional().catch(undefined),
+    fromProvider: z.string().optional().catch(undefined),
+    at: z.number().int().nonnegative().optional().catch(undefined),
+  }).optional().catch(undefined),
   updatedAt: z.number().int().nonnegative().optional().catch(undefined),
 })
 

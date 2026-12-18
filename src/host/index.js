@@ -5,6 +5,7 @@ import { Config, resolveConfig } from './config.js'
 import { ModelFamilyGuard } from './model-family-guard.js'
 import { AntigravityQuotaService, QUOTA_ROUTE } from './quota-service.js'
 import { RuntimeStatusService, STATUS_ROUTE } from './runtime-status.js'
+import { LEGACY_TAKEOVER_ROUTE, LegacyTakeoverService } from './legacy-takeover.js'
 import { antigravityTurnUsageProjectionDefinition } from './usage-projection.js'
 
 export const name = 'antigravity-acp'
@@ -33,6 +34,7 @@ export async function apply(ctx, input) {
     },
   })
   const quotaService = new AntigravityQuotaService(config, ctx, { store })
+  const legacyTakeover = new LegacyTakeoverService(ctx, { store, adapter })
 
   try {
     registration = ctx.llm.registerAdapter([PROVIDER], adapter)
@@ -72,6 +74,12 @@ export async function apply(ctx, input) {
           requestBody: 'buffered',
           fetch: request => statusService.handleRequest(request),
         }), 'antigravity-acp: status route')
+        scope.effect(() => scope.connection.fetch.register({
+          path: LEGACY_TAKEOVER_ROUTE,
+          methods: ['GET', 'POST'],
+          requestBody: 'buffered',
+          fetch: request => legacyTakeover.handleRequest(request),
+        }), 'antigravity-acp: legacy takeover route')
       })
     }
 
@@ -86,6 +94,7 @@ export async function apply(ctx, input) {
             await Promise.allSettled([
               quotaService.dispose(),
               statusService.dispose(),
+              legacyTakeover.dispose(),
               adapter.dispose(),
             ])
           }
@@ -104,6 +113,7 @@ export async function apply(ctx, input) {
         await Promise.allSettled([
           quotaService.dispose(),
           statusService.dispose(),
+          legacyTakeover.dispose(),
           adapter.dispose(),
         ])
       }
