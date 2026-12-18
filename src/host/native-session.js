@@ -7,6 +7,7 @@ import {
 } from './config.js'
 import { AntigravityError, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
+import { ToolActivityTracker } from './tool-activity.js'
 import {
   normalizeAcpUsage,
   optionValues,
@@ -43,7 +44,7 @@ export class NativeAcpSession {
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd,
-    bridges = [], onContextWindow, onStatusUpdate, estimateMessage, logger,
+    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
@@ -63,6 +64,7 @@ export class NativeAcpSession {
     this.bridges = bridges.filter(Boolean)
     this.onContextWindow = onContextWindow
     this.onStatusUpdate = onStatusUpdate
+    this.onToolActivity = onToolActivity
     this.estimateMessage = estimateMessage
     this.logger = logger
     this.firstActivityTimeoutMs = firstActivityTimeoutMs
@@ -83,6 +85,15 @@ export class NativeAcpSession {
 
   get currentModel() {
     return this.configOptions.find(option => option.id === 'model')?.currentValue
+  }
+
+  #reportToolActivity(snapshot) {
+    if (typeof this.onToolActivity !== 'function') return
+    try {
+      this.onToolActivity(snapshot)
+    } catch (error) {
+      this.logger?.warn?.(`antigravity-acp: tool activity observer failed: ${String(error)}`)
+    }
   }
 
   #observeUsageUpdate(update, { emitStatus = true } = {}) {
@@ -118,7 +129,7 @@ export class NativeAcpSession {
 
   static async start({
     runtime, config, ctx, agent, approval, cwd, sessionId,
-    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, estimateMessage, logger,
+    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
@@ -200,6 +211,7 @@ export class NativeAcpSession {
         bridges: activeBridges,
         onContextWindow,
         onStatusUpdate,
+        onToolActivity,
         estimateMessage,
         logger,
         firstActivityTimeoutMs,
@@ -444,6 +456,7 @@ export class NativeAcpSession {
         }
       },
     })
+    const activity = new ToolActivityTracker({ now: this.now })
     const queue = []
     let wake
     let done = false
@@ -481,6 +494,8 @@ export class NativeAcpSession {
         this.hasSideEffects = true
       }
       this.#observeUsageUpdate(params.update)
+      const activitySnapshot = activity.observe(params.update)
+      if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
       queue.push(...mapper.update(params.update))
       wake?.()
     }
@@ -560,6 +575,7 @@ export class NativeAcpSession {
         activeTool: null,
         startedAt: null,
       })
+      for (const snapshot of activity.finishTurn()) this.#reportToolActivity(snapshot)
       for (const end of endBridgePrompts) end()
       await this.#finishTurnCleanup({
         proc: this.process,
@@ -578,6 +594,7 @@ export class NativeAcpSession {
     const compactPrompt = trimmedFocus ? `/compact ${trimmedFocus}` : '/compact'
     const turnController = new AbortController()
     const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
+    const activity = new ToolActivityTracker({ now: this.now })
     const before = this.lastUsage ? { ...this.lastUsage } : undefined
     let done = false
     let compactResult
@@ -608,6 +625,8 @@ export class NativeAcpSession {
       this.receivedAnyActivity = true
       this.lastActivityAt = this.now()
       const observed = this.#observeUsageUpdate(params.update, { emitStatus: false })
+      const activitySnapshot = activity.observe(params.update)
+      if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
       if (observed?.used !== undefined) afterUsed = observed.used
       if (observed?.size !== undefined) afterSize = observed.size
       if (params.update?.sessionUpdate === 'agent_message_chunk' && params.update.content?.type === 'text') {
@@ -677,6 +696,7 @@ export class NativeAcpSession {
         activeTool: null,
         startedAt: null,
       })
+      for (const snapshot of activity.finishTurn()) this.#reportToolActivity(snapshot)
       await this.#finishTurnCleanup({
         proc: this.process,
         pending,

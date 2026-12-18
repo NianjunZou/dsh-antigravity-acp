@@ -34,10 +34,11 @@ test('client module registers expected slots/locale and cleans up completely on 
     if (name === 'react-dom') return { createPortal: () => null }
     throw new Error(`Unexpected require: ${name}`)
   })
-  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms'])
+  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms', 'uiConversation'])
 
   const activeSlots = new Map()
   const activeLocales = new Set()
+  const activeDefinitions = new Map()
   const effects = []
 
   const ctx = {
@@ -50,6 +51,14 @@ test('client module registers expected slots/locale and cleans up completely on 
     },
     configForms: {
       get: () => ({ mutate: async () => true }),
+    },
+    uiConversation: {
+      events: {
+        register: definition => {
+          activeDefinitions.set(definition.kind, definition)
+          return () => { activeDefinitions.delete(definition.kind) }
+        },
+      },
     },
     slots: {
       inject: (_name, fn) => fn(),
@@ -69,6 +78,10 @@ test('client module registers expected slots/locale and cleans up completely on 
 
   plugin.apply(ctx)
   assert.equal(activeLocales.has('antigravityAcp'), true)
+  assert.equal(activeDefinitions.has('antigravity-tool-activity'), true)
+  assert.equal(activeSlots.has('conversation.chat.node:antigravity-tool-activity'), true)
+  assert.equal(activeSlots.has('shell.overlay:antigravity-acp-legacy-takeover-confirm'), true)
+  assert.equal(activeSlots.has('conversation.chat.node:tool-call'), false)
   assert.equal(activeSlots.has('conversation.composer.dock:usage'), false)
   assert.equal(activeSlots.has('conversation.composer.dock:antigravity-acp-notice'), false)
   assert.equal(activeSlots.has('conversation.chat.node:antigravity-acp/failed-reasoning'), false)
@@ -79,7 +92,32 @@ test('client module registers expected slots/locale and cleans up completely on 
   assert.equal(activeSlots.has('conversation.composer.dock:antigravity-acp-usage'), false)
   assert.equal(activeSlots.has('conversation.hero.options:antigravity-acp-hero-quota'), false)
 
+  const definition = activeDefinitions.get('antigravity-tool-activity')
+  const activityEvent = {
+    type: 'plugin:antigravity-acp/tool-activity',
+    seq: 4,
+    time: 5,
+    data: { v: 1, toolCallId: 'tc-1', title: 'Run tests', status: 'in_progress' },
+  }
+  const matched = definition.match(activityEvent)
+  assert.equal(matched.id, 'tc-1')
+  assert.equal(matched.role, 'start')
+  assert.equal(definition.match({ type: 'tool/call' }), null)
+  assert.equal(definition.start({}, { event: activityEvent }).toolCallId, 'tc-1')
+  assert.equal(definition.update({}, { event: activityEvent }).title, 'Run tests')
+  const viewNode = definition.buildViewNode({
+    key: 'antigravity-tool-activity:tc-1',
+    id: 'tc-1',
+    state: activityEvent.data,
+    start: { event: activityEvent, location: { kind: 'unresolved' } },
+    matches: [{ event: activityEvent }],
+  })
+  assert.equal(viewNode.kind, 'antigravity-tool-activity')
+  assert.equal(viewNode.anchorSeq, 4)
+  assert.equal(viewNode.visibility, 'visible')
+
   for (const dispose of effects) dispose?.()
   assert.equal(activeLocales.size, 0)
   assert.equal(activeSlots.size, 0)
+  assert.equal(activeDefinitions.size, 0)
 })

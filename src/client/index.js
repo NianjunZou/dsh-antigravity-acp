@@ -1468,8 +1468,138 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function formatActivityDuration(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return ''
+      if (ms < 1000) return `${Math.round(ms)}ms`
+      if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`
+      const minutes = Math.floor(ms / 60_000)
+      const seconds = Math.round((ms % 60_000) / 1000)
+      return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`
+    }
+
+    function toolActivityStatusText(t, data) {
+      if (data?.ended === true && data.status !== 'completed' && data.status !== 'failed') {
+        return t('toolActivityInterrupted')
+      }
+      switch (data?.status) {
+        case 'pending': return t('toolActivityPending')
+        case 'in_progress': return t('toolActivityRunning')
+        case 'completed': return t('toolActivityCompleted')
+        case 'failed': return t('toolActivityFailed')
+        default: return t('toolActivityUnknown')
+      }
+    }
+
+    function toolActivityStatusColor(data) {
+      if (data?.ended === true && data.status !== 'completed' && data.status !== 'failed') {
+        return 'var(--dsw-alias-state-warn-label)'
+      }
+      if (data?.status === 'failed') return 'var(--dsw-alias-state-error-primary)'
+      if (data?.status === 'completed') return 'var(--dsw-alias-state-success-primary)'
+      if (data?.status === 'in_progress') return 'var(--dsw-alias-brand-primary)'
+      return 'var(--dsw-alias-label-tertiary)'
+    }
+
+    function toolActivityContentText(content) {
+      if (!Array.isArray(content)) return ''
+      return content.map(item => {
+        if (item?.type === 'text') return item.text
+        if (item?.type === 'diff') return `diff: ${item.path}`
+        if (item?.type === 'terminal') return `terminal: ${item.terminalId}`
+        if (item?.type === 'session') return `session: ${item.sessionId}`
+        if (item?.type === 'content') return `[${item.contentType || 'content'}]`
+        return `[${item?.contentType || item?.type || 'content'}]`
+      }).filter(Boolean).join('\n')
+    }
+
+    /** Read-only chat row for an ACP tool snapshot. Never executes or approves anything. */
+    function ToolActivityRow({ node, t }) {
+      const data = node?.data
+      const defaultOpen = data?.ended !== true && (data?.status === 'in_progress' || data?.status === 'pending')
+      const [manualOpen, setManualOpen] = React.useState(null)
+      const open = manualOpen === null ? defaultOpen : manualOpen
+      if (!data || typeof data !== 'object') return null
+
+      const title = typeof data.title === 'string' && data.title
+        ? data.title
+        : typeof data.name === 'string' && data.name
+          ? data.name
+          : typeof data.toolCallId === 'string' ? data.toolCallId : t('toolActivityLabel')
+      const statusText = toolActivityStatusText(t, data)
+      const duration = Number(data.durationMs)
+      const contentText = toolActivityContentText(data.content)
+      const filesText = Array.isArray(data.locations)
+        ? data.locations.map(location => location.line === undefined
+          ? location.path
+          : `${location.path}:${location.line}`).join('\n')
+        : ''
+      const rows = []
+      if (data.inputSummary) rows.push([t('toolActivityInput'), data.inputSummary])
+      if (contentText) rows.push([t('toolActivityOutput'), contentText])
+      if (data.outputSummary && data.outputSummary !== contentText) rows.push([t('toolActivityOutput'), data.outputSummary])
+      if (filesText) rows.push([t('toolActivityFiles'), filesText])
+      if (Number.isSafeInteger(data.exitCode)) rows.push([t('toolActivityExitCode'), String(data.exitCode)])
+      if (data.error) rows.push([t('toolActivityError'), data.error])
+      const hasDetails = rows.length > 0
+
+      return h('div', { style: { margin: '2px 0', color: 'var(--dsw-alias-label-secondary)' } },
+        h('button', {
+          type: 'button',
+          'aria-expanded': hasDetails ? open : undefined,
+          title: hasDetails ? t(open ? 'toolActivityHideDetails' : 'toolActivityShowDetails') : undefined,
+          onClick: hasDetails ? () => setManualOpen(!open) : undefined,
+          style: {
+            display: 'flex', alignItems: 'center', gap: '6px', width: '100%', padding: '2px 0',
+            border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left',
+            cursor: hasDetails ? 'pointer' : 'default', minWidth: 0,
+          },
+        },
+        h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', width: '7px', height: '7px', borderRadius: '999px', background: toolActivityStatusColor(data) } }),
+        h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, title),
+        typeof data.kind === 'string' && data.kind
+          ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, data.kind)
+          : null,
+        h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, statusText),
+        Number.isFinite(duration) && duration >= 0
+          ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)', fontVariantNumeric: 'tabular-nums' } }, formatActivityDuration(duration))
+          : null,
+        hasDetails ? h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸') : null,
+        ),
+        hasDetails && open
+          ? h('div', { style: { margin: '4px 0 6px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '4px' } },
+            rows.map(([label, value], index) => h('div', { key: index, style: { display: 'grid', gridTemplateColumns: '64px minmax(0, 1fr)', gap: '8px', alignItems: 'start' } },
+              h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, label),
+              h('span', { style: { minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary)' } }, value))))
+          : null,
+      )
+    }
+
+    const toolActivityDefinition = {
+      kind: TOOL_ACTIVITY_KIND,
+      target: 'chat',
+      match: event => event?.type === TOOL_ACTIVITY_EVENT && typeof event.data?.toolCallId === 'string'
+        ? { id: event.data.toolCallId, role: 'start' }
+        : null,
+      start: (_context, match) => match.event.data,
+      update: (_context, match) => match.event.data,
+      buildViewNode: context => {
+        if (!context.state) return null
+        const first = context.matches?.[0]
+        return {
+          key: context.key,
+          kind: TOOL_ACTIVITY_KIND,
+          id: context.id,
+          target: 'chat',
+          anchorSeq: context.start?.event?.seq ?? first?.event?.seq ?? 0,
+          location: context.start?.location ?? first?.location ?? { kind: 'unresolved' },
+          visibility: 'visible',
+          data: context.state,
+        }
+      },
+    }
+
     return {
-      inject: ['slots', 'locale', 'configForms'],
+      inject: ['slots', 'locale', 'configForms', 'uiConversation'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-acp: locale')
         const form = ctx.configForms.get(configNamespace)
@@ -1505,6 +1635,23 @@ window.__ModuleLoader__.load({
           locale: namespace,
           inject: () => ({ ...(chatForm ? { hooks: { chatSettings: chatForm } } : {}), t }),
         }, AssistantTurnUsageAction)), 'antigravity-acp: turn usage action')
+
+        // Read-only, own-key conversation node for ACP tool activity.
+        // It never registers or shadows the native `tool-call` key.
+        ctx.effect(() => ctx.uiConversation.events.register(toolActivityDefinition), 'antigravity-acp: tool activity definition')
+        ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+          name: 'conversation.chat.node',
+          key: TOOL_ACTIVITY_KIND,
+          locale: namespace,
+          inject: () => ({ t }),
+        }, ToolActivityRow)), 'antigravity-acp: tool activity chat node')
+
+        ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'antigravity-acp-legacy-takeover-confirm',
+          locale: namespace,
+          inject: () => ({ t }),
+        }, LegacyTakeoverConfirm)), 'antigravity-acp: legacy takeover confirmation')
 
         ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',

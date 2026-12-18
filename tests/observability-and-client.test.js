@@ -184,9 +184,12 @@ test('Case 5: NativeAcpSession.prompt emits only single real billedUsage chunk (
   assert.equal(summaries.length, 0)
 })
 
-test('Case 6: Client module has zero native slot shadows, zero chat.node, zero dsh-client-* requires, and clean root inject', () => {
+test('Case 6: Client module only adds its own chat node key, never shadows native slots, and has a clean root inject', () => {
   const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
-  assert.equal(source.includes('conversation.chat.node'), false)
+  assert.equal(source.includes('antigravity-tool-activity'), true)
+  assert.equal((source.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length, 1)
+  assert.equal(source.includes("key: 'tool-call'"), false)
+  assert.equal(source.includes("id: 'usage'"), false)
   assert.equal(source.includes('conversation.input.model.label'), false)
   assert.equal(/\bid\s*:\s*['"]usage['"]/.test(source), false)
   assert.equal(/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(source), false)
@@ -202,7 +205,7 @@ test('Case 6: Client module has zero native slot shadows, zero chat.node, zero d
     if (name === 'react-dom') return { createPortal: () => null }
     throw new Error(`Unexpected require: ${name}`)
   })
-  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms'])
+  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms', 'uiConversation'])
 })
 
 test('isLocalDeployment allows loopback webServer even when connection.allowsRemoteAuthorities is true (Tailscale trustedHosts)', () => {

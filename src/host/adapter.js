@@ -1,4 +1,5 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { truncateSummary } from './binding-store.js'
 import {
   buildCatalogFromSession,
@@ -165,6 +166,22 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         lastSleepTick = currentNow
       }, sleepCheckIntervalMs)
       this.sleepTimer.unref?.()
+    }
+  }
+
+  /** Best-effort, log-only view of ACP tool activity. Never let it affect a prompt. */
+  #toolActivitySink(agent) {
+    let warned = false
+    return snapshot => {
+      if (typeof appendPluginRecord !== 'function') return
+      if (!agent?.session || typeof agent.session.append !== 'function') return
+      try {
+        appendPluginRecord(agent.session, TOOL_ACTIVITY_EVENT, snapshot)
+      } catch (error) {
+        if (warned) return
+        warned = true
+        this.ctx.logger?.warn?.(`antigravity-acp: failed to record tool activity: ${String(error)}`)
+      }
     }
   }
 
@@ -828,6 +845,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           signal: startSignal,
           onContextWindow: (model, size, activeAgent) => this.recordContextWindow(model, size, activeAgent),
           onStatusUpdate: patch => this.statusService?.update?.(sessionId, patch),
+          onToolActivity: this.#toolActivitySink(agent),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
           onDisconnect: exitedSession => {
