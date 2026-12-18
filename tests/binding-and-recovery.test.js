@@ -13,8 +13,9 @@ import {
   isSessionNotFoundError,
   publicError,
 } from '../src/host/errors.js'
-import { isAgentMessage, isHumanMessage, resolvePendingMessages } from '../src/host/model-utils.js'
+import { isAgentMessage, isHumanMessage, rebaseBindingAfterRewind, resolvePendingMessages } from '../src/host/model-utils.js'
 import { NativeAcpSession } from '../src/host/native-session.js'
+import { RuntimeStatusService } from '../src/host/runtime-status.js'
 
 function createSchemaValidatingStorageDomain(initialData = {}) {
   const backing = new Map()
@@ -268,6 +269,93 @@ test('resolvePendingMessages falls back to forwardedUserCount for legacy binding
   const shrunk = resolvePendingMessages([], legacyBinding, promptPred)
   assert.equal(shrunk.diverged, true)
   assert.equal(shrunk.matchedBy, 'diverged')
+})
+
+test('DSH rewind re-anchors the cursor and continues the same agy session with a reminder notice', async () => {
+  const marker = { id: 'rw-1', role: 'user', source: { kind: 'dsh-rewind' }, content: [{ type: 'text', text: '(empty message)' }] }
+  const bound = { agySessionId: 'agy-before-rewind', cwd: '/repo/recovery', forwardedUserCount: 2, lastForwardedMessageId: 'u2' }
+  const rebased = rebaseBindingAfterRewind([userMsg('u1', 'one'), assistantMsg('a1', 'ok'), marker], bound, isHumanMessage)
+  assert.equal(rebased.forwardedUserCount, 1)
+  assert.equal(rebased.lastForwardedMessageId, 'u1')
+  assert.equal(rebased.agySessionId, 'agy-before-rewind')
+  const afterRebase = resolvePendingMessages([userMsg('u1', 'one'), assistantMsg('a1', 'ok'), marker, userMsg('u3', 'continue')], rebased, isHumanMessage)
+  assert.equal(afterRebase.diverged, false)
+  assert.deepEqual(afterRebase.pendingPrompts.map(m => m.id), ['u3'])
+  const toFirst = rebaseBindingAfterRewind([marker, userMsg('u3', 'only one retained prompt')], bound, isHumanMessage)
+  assert.equal(toFirst.forwardedUserCount, 0)
+  assert.equal('lastForwardedMessageId' in toFirst, false)
+  assert.deepEqual(
+    resolvePendingMessages([marker, userMsg('u3', 'only one retained prompt')], toFirst, isHumanMessage).pendingPrompts.map(m => m.id),
+    ['u3'],
+  )
+  assert.equal(rebaseBindingAfterRewind([userMsg('u1', 'one')], bound, isHumanMessage), undefined)
+
+  const storageDomain = createSchemaValidatingStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  let spawnCount = 0
+  let resumedId
+  const promptedTexts = []
+  const { ctx } = makeRecoveryEnv(storageDomain, () => {
+    spawnCount += 1
+    return createRecoveryChild((app) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+        .onRequest(methods.agent.session.resume, ({ params }) => {
+          resumedId = params.sessionId
+          return { configOptions: sampleConfigOptions() }
+        })
+        .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+          promptedTexts.push(params.prompt.map(block => block.text ?? '').join(''))
+          await client.notify(methods.client.session.update, {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'continued' } },
+          })
+          return { stopReason: 'end_turn' }
+        })
+    })
+  })
+  await store.put('dsh-rec-1', bound)
+  const statusService = new RuntimeStatusService({ get: () => undefined })
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, { sleepCheckIntervalMs: 0, statusService })
+
+  try {
+    const messages = [
+      userMsg('u1', 'one'),
+      assistantMsg('a1', 'ok'),
+      marker,
+      userMsg('u3', 'continue after rewind'),
+    ]
+    const chunks = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-1',
+      messages,
+    }))
+    assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'continued'))
+    assert.equal(spawnCount, 1)
+    assert.equal(resumedId, 'agy-before-rewind')
+    assert.equal(promptedTexts[0], 'continue after rewind')
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 2)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u3')
+    assert.equal(statusService.getSnapshot('dsh-rec-1').rewindNotice, true)
+
+    // The marker stays in the transcript, but later turns must NOT re-anchor again.
+    const next = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-1',
+      messages: [...messages, assistantMsg('a3', 'continued'), userMsg('u4', 'next question')],
+    }))
+    assert.ok(next.some(chunk => chunk.type === 'text-delta' && chunk.text === 'continued'))
+    assert.equal(promptedTexts[1], 'next question')
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 3)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u4')
+    assert.equal(statusService.getSnapshot('dsh-rec-1').rewindNotice, false)
+  } finally {
+    await adapter.dispose()
+    await statusService.dispose()
+    await store.close()
+  }
 })
 
 test('errors.js classifies auth, network/proxy, session-not-found, RPC, AntigravityError, and disconnect accurately', () => {
@@ -686,6 +774,63 @@ test('transient failure preserves agySessionId, and ACP_SESSION_NOT_FOUND preser
     )
     assert.equal(store.get('dsh-rec-1').agySessionId, 'agy-keep-42')
     assert.equal(store.get('dsh-rec-1').lastSummary, persistedSummary)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('legacy takeover binding adopts the old prompt ordinal and resumes the same agy session', async () => {
+  const storageDomain = createSchemaValidatingStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  let spawnCount = 0
+  let resumedId
+  const prompted = []
+  const { ctx } = makeRecoveryEnv(storageDomain, () => {
+    spawnCount += 1
+    return createRecoveryChild(app => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+        .onRequest(methods.agent.session.resume, ({ params }) => {
+          resumedId = params.sessionId
+          return { configOptions: sampleConfigOptions() }
+        })
+        .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+          prompted.push(params.prompt.map(block => block.text ?? '').join(''))
+          await client.notify(methods.client.session.update, {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'adopted ok' } },
+          })
+          return { stopReason: 'end_turn' }
+        })
+    })
+  })
+  await store.put('dsh-rec-1', {
+    agySessionId: 'agy-legacy-adopt',
+    cwd: '/repo/recovery',
+    forwardedUserCount: 0,
+    legacyTakeover: { promptOrdinal: 2, fromProvider: 'acp-antigravity-acp' },
+  })
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, { sleepCheckIntervalMs: 0 })
+  try {
+    const chunks = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-1',
+      messages: [
+        userMsg('u1', 'one'), assistantMsg('a1', 'ok'),
+        userMsg('u2', 'two'), assistantMsg('a2', 'ok2'),
+        userMsg('u3', 'three'),
+      ],
+    }))
+    assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'adopted ok'))
+    assert.equal(spawnCount, 1)
+    assert.equal(resumedId, 'agy-legacy-adopt')
+    assert.deepEqual(prompted, ['three'])
+    const after = store.get('dsh-rec-1')
+    assert.equal(after.forwardedUserCount, 3)
+    assert.equal(after.lastForwardedMessageId, 'u3')
+    assert.equal('legacyTakeover' in after, false)
   } finally {
     await adapter.dispose()
     await store.close()

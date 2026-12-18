@@ -68,6 +68,64 @@ export function isAgentMessage(message) {
   return message.source?.kind === 'agent-message'
 }
 
+/** A rewind plugin marker: a DSH user/message with its own source kind. */
+export function isDshRewindMarker(message) {
+  return message?.role === 'user' && message?.source?.kind === 'dsh-rewind'
+}
+
+export function hasDshRewindMarker(messages) {
+  return Array.isArray(messages) && messages.some(isDshRewindMarker)
+}
+
+/**
+ * Antigravity ACP does not support in-place rewind: `dsh-rewind` only masks
+ * the DSH transcript, while agy keeps its own context. Re-anchor the forwarded
+ * cursor to the last prompt before the latest rewind marker so the next prompt
+ * can continue on the same agy session; the UI shows a reminder.
+ */
+export function rebaseBindingAfterRewind(messages, binding, isPromptMessage = isHumanMessage) {
+  if (!binding || !Array.isArray(messages)) return undefined
+  let markerIndex = -1
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (isDshRewindMarker(messages[i])) { markerIndex = i; break }
+  }
+  if (markerIndex < 0) return undefined
+
+  let retainedCount = 0
+  let lastRetainedId
+  for (let i = 0; i < markerIndex; i += 1) {
+    const message = messages[i]
+    if (!isPromptMessage(message)) continue
+    retainedCount += 1
+    if (typeof message.id === 'string' && message.id) lastRetainedId = message.id
+  }
+
+  const next = { ...binding, forwardedUserCount: retainedCount }
+  if (lastRetainedId) next.lastForwardedMessageId = lastRetainedId
+  else delete next.lastForwardedMessageId
+  return next
+}
+
+/**
+ * First call after a legacy takeover: our binding starts with `legacyTakeover`
+ * (old plugin's committed prompt ordinal). Turn that into our normal cursor so
+ * the pending new prompt is the only thing sent to the adopted agy session.
+ */
+export function adoptLegacyTakeoverBinding(messages, binding, isPromptMessage = isHumanMessage) {
+  if (!binding?.legacyTakeover) return undefined
+  const prompts = Array.isArray(messages) ? messages.filter(isPromptMessage) : []
+  const ordinal = binding.legacyTakeover.promptOrdinal
+  let forwarded
+  if (Number.isInteger(ordinal) && ordinal >= 0 && ordinal < prompts.length) forwarded = ordinal
+  else forwarded = Math.max(0, prompts.length - 1)
+  const next = { ...binding, forwardedUserCount: forwarded }
+  const lastId = forwarded > 0 ? prompts[forwarded - 1]?.id : undefined
+  if (typeof lastId === 'string' && lastId) next.lastForwardedMessageId = lastId
+  else delete next.lastForwardedMessageId
+  delete next.legacyTakeover
+  return next
+}
+
 export function isSubagentSession(agent, ctx) {
   try {
     const header = agent?.session?.header

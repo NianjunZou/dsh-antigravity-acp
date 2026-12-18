@@ -11,7 +11,10 @@ window.__ModuleLoader__.load({
     const TURN_USAGE_PROJECTION = 'antigravityAcpTurnUsage'
     const QUOTA_ROUTE = '/api/antigravity-acp/quota'
     const STATUS_ROUTE = '/api/antigravity-acp/status'
+    const LEGACY_TAKEOVER_ROUTE = '/api/antigravity-acp/legacy-takeover'
     const CLIENT_QUOTA_STALE_MS = 30 * 1000
+    const TOOL_ACTIVITY_EVENT = 'plugin:antigravity-acp/tool-activity'
+    const TOOL_ACTIVITY_KIND = 'antigravity-tool-activity'
 
     /**
      * The provider the composer is currently pointed at. Same rule as the
@@ -79,6 +82,36 @@ window.__ModuleLoader__.load({
         statusContext: 'ACP ctx',
         statusCompacted: 'compacted',
         statusContextHint: 'Real Antigravity context occupancy (DSH ring reflects cumulative per-turn billed input)',
+        statusRewindNotice: 'Antigravity ACP does not support rewind',
+        statusRewindHint: 'DSH rewind only hides the transcript; the Antigravity context was not rewound.',
+        toolActivityLabel: 'Antigravity tool',
+        toolActivityPending: 'Waiting',
+        toolActivityRunning: 'Running',
+        toolActivityCompleted: 'Completed',
+        toolActivityFailed: 'Failed',
+        toolActivityInterrupted: 'Interrupted',
+        toolActivityUnknown: 'Status unknown',
+        toolActivityInput: 'Input',
+        toolActivityOutput: 'Output',
+        toolActivityFiles: 'Files',
+        toolActivityDuration: 'Duration',
+        toolActivityExitCode: 'Exit code',
+        toolActivityError: 'Error',
+        toolActivityShowDetails: 'Show details',
+        toolActivityHideDetails: 'Hide details',
+        legacyTitle: 'Old Antigravity ACP sessions',
+        legacyHint: 'Old sessions from other Antigravity ACP plugins can be taken over to continue with the same agy session. You are asked once; after confirming, no more prompts.',
+        legacyScanning: 'Checking old ACP sessions…',
+        legacyEmpty: 'No old Antigravity ACP sessions found.',
+        legacyPending: '{count} old Antigravity ACP session(s) are waiting for confirmation.',
+        legacyTakenCount: 'Took over {count} old Antigravity ACP session(s).',
+        legacyConfirmTitle: 'Take over old Antigravity ACP sessions?',
+        legacyConfirmBody: 'Found {count} session(s) created by another Antigravity ACP plugin. Taking over continues with the same agy session and switches this DSH session to Antigravity ACP. You will not be prompted again.',
+        legacyConfirmAccept: 'Take over',
+        legacyConfirmLater: 'Not now',
+        legacyConfirmBusy: 'Taking over…',
+        legacyConfirmFailed: 'Takeover failed: {message}',
+        legacyConfirmDone: 'Sessions taken over.',
         quotaTitle: 'Antigravity quota',
         quotaCardTitle: 'Account quota',
         quotaCardHint: 'Official agy usage --json with SWR disk cache (zero empty CLI sessions).',
@@ -136,6 +169,36 @@ window.__ModuleLoader__.load({
         statusContext: 'ACP 上下文',
         statusCompacted: '已压缩',
         statusContextHint: 'Antigravity 真实上下文占用（原生圆环显示单轮多步累计输入计费）',
+        statusRewindNotice: 'Antigravity ACP 模式不支持回退',
+        statusRewindHint: 'DSH 回退仅隐藏对话显示，Antigravity 的上下文没有被回退。',
+        toolActivityLabel: 'Antigravity 工具',
+        toolActivityPending: '等待',
+        toolActivityRunning: '运行中',
+        toolActivityCompleted: '完成',
+        toolActivityFailed: '失败',
+        toolActivityInterrupted: '已中断',
+        toolActivityUnknown: '状态未知',
+        toolActivityInput: '输入',
+        toolActivityOutput: '输出',
+        toolActivityFiles: '文件',
+        toolActivityDuration: '耗时',
+        toolActivityExitCode: '退出码',
+        toolActivityError: '错误',
+        toolActivityShowDetails: '展开详情',
+        toolActivityHideDetails: '收起详情',
+        legacyTitle: '旧 Antigravity ACP 会话',
+        legacyHint: '其他 Antigravity ACP 插件绑定的旧会话可以接管后继续使用同一个 agy 会话。首次会请你确认；确认后自动切换，不再提示。',
+        legacyScanning: '正在检查旧 ACP 会话…',
+        legacyEmpty: '没有找到旧 Antigravity ACP 会话。',
+        legacyPending: '发现 {count} 个旧 Antigravity ACP 会话，等待确认接管。',
+        legacyTakenCount: '已接管 {count} 个旧 Antigravity ACP 会话。',
+        legacyConfirmTitle: '发现旧 Antigravity ACP 会话',
+        legacyConfirmBody: '检测到 {count} 个由其他 Antigravity ACP 插件创建的会话。接管后会用原来的 agy 会话继续，并把这个 DSH 会话切换到 Antigravity ACP。确认后不再提示。',
+        legacyConfirmAccept: '确认接管',
+        legacyConfirmLater: '暂不',
+        legacyConfirmBusy: '正在接管…',
+        legacyConfirmFailed: '接管失败：{message}',
+        legacyConfirmDone: '已接管并切换。',
         quotaTitle: 'Antigravity 配额',
         quotaCardTitle: '账户配额',
         quotaCardHint: '官方 agy usage --json + 磁盘 SWR 缓存，秒开且不产生空 CLI 会话。',
@@ -194,6 +257,17 @@ window.__ModuleLoader__.load({
         }
       }
       return path
+    }
+
+    function legacyTakeoverUrl() {
+      if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI) {
+        try {
+          return new URL(LEGACY_TAKEOVER_ROUTE, document.baseURI).toString()
+        } catch {
+          return LEGACY_TAKEOVER_ROUTE
+        }
+      }
+      return LEGACY_TAKEOVER_ROUTE
     }
 
     function createQuotaStore() {
@@ -656,6 +730,157 @@ window.__ModuleLoader__.load({
       ))
     }
 
+    function LegacyTakeoverSection({ t }) {
+      const [state, setState] = React.useState({ status: 'loading', items: [], error: '' })
+
+      React.useEffect(() => {
+        let cancelled = false
+        const run = async () => {
+          try {
+            const carrier = resolveFetchCarrier()
+            if (!carrier) throw new Error('fetch unavailable')
+            const response = await carrier(legacyTakeoverUrl(), {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json' },
+            })
+            const payload = await response.json().catch(() => null)
+            if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+            const value = payload.value || {}
+            if (!cancelled) setState({ status: 'ready', items: Array.isArray(value.items) ? value.items : [], error: '' })
+          } catch (error) {
+            if (!cancelled) setState({ status: 'error', items: [], error: String(error?.message ?? error) })
+          }
+        }
+        void run()
+        return () => { cancelled = true }
+      }, [])
+
+      const pending = state.items.filter(item => !item.alreadyTakenByUs && !item.alreadyBoundByUs).length
+      const taken = state.items.filter(item => item.alreadyTakenByUs).length
+      return h('section', { style: { marginTop: '18px', paddingTop: '14px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
+        h('h3', { style: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } }, t('legacyTitle')),
+        h('p', { style: { margin: '4px 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyHint')),
+        state.status === 'loading'
+          ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyScanning'))
+          : null,
+        state.error
+          ? h('p', { role: 'alert', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error)
+          : null,
+        state.status === 'ready'
+          ? pending > 0
+            ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, t('legacyPending', { count: pending }))
+            : taken > 0
+              ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyTakenCount', { count: taken }))
+              : h('p', { style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyEmpty'))
+          : null,
+      )
+    }
+
+    function LegacyTakeoverConfirm({ t }) {
+      const [state, setState] = React.useState({ status: 'loading', items: [], error: '', busy: false, hidden: false })
+
+      React.useEffect(() => {
+        let cancelled = false
+        const run = async () => {
+          try {
+            const carrier = resolveFetchCarrier()
+            if (!carrier) return
+            const response = await carrier(legacyTakeoverUrl(), {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json' },
+            })
+            const payload = await response.json().catch(() => null)
+            if (!payload || payload.ok !== true) return
+            const value = payload.value || {}
+            if (!cancelled) {
+              setState(prev => ({ ...prev, status: 'ready', items: Array.isArray(value.items) ? value.items : [] }))
+            }
+          } catch {
+            // The settings page reports fetch errors; the modal stays hidden here.
+          }
+        }
+        void run()
+        return () => { cancelled = true }
+      }, [])
+
+      const pending = state.items.filter(item => !item.alreadyTakenByUs && !item.alreadyBoundByUs)
+      const confirm = async () => {
+        setState(prev => ({ ...prev, busy: true, error: '' }))
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(legacyTakeoverUrl(), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: '{}',
+          })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          const value = payload.value || {}
+          if (value.failed > 0) {
+            setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: `${value.failed} session(s)` }) }))
+            return
+          }
+          setState(prev => ({ ...prev, busy: false, hidden: true, items: [] }))
+        } catch (error) {
+          setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: String(error?.message ?? error) }) }))
+        }
+      }
+
+      if (state.hidden || state.status !== 'ready' || pending.length === 0) return null
+      return h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 2200, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: 'rgba(0, 0, 0, 0.35)',
+        },
+        onKeyDown: event => { if (event.key === 'Escape' && !state.busy) setState(prev => ({ ...prev, hidden: true })) },
+      },
+      h('div', {
+        role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'antigravity-acp-legacy-confirm-title',
+        style: {
+          width: 'min(480px, calc(100vw - 32px))', maxHeight: 'min(70vh, 640px)', overflow: 'auto', boxSizing: 'border-box',
+          padding: '18px 20px', borderRadius: 'var(--dsw-radius-lg, 12px)', background: 'var(--dsw-alias-bg-layer-3)',
+          border: '0.5px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-primary)',
+          boxShadow: '0 12px 42px rgba(0, 0, 0, 0.28)',
+        },
+      },
+      h('h3', { id: 'antigravity-acp-legacy-confirm-title', style: { margin: '0 0 8px', fontSize: '15px', lineHeight: '22px', fontWeight: 500 } }, t('legacyConfirmTitle')),
+      h('p', { style: { margin: '0 0 10px', fontSize: '13px', lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('legacyConfirmBody', { count: pending.length })),
+      pending.length > 0
+        ? h('ul', { style: { margin: '0 0 10px', paddingLeft: '18px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px' } },
+          pending.slice(0, 6).map(item => h('li', { key: item.sessionId, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || item.sessionId)))
+        : null,
+      state.error
+        ? h('p', { role: 'alert', style: { margin: '0 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error)
+        : null,
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' } },
+        h('button', {
+          type: 'button',
+          disabled: state.busy,
+          onClick: () => setState(prev => ({ ...prev, hidden: true })),
+          style: {
+            border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)',
+            color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)',
+            padding: '5px 14px', font: 'inherit', fontSize: '13px', cursor: state.busy ? 'default' : 'pointer',
+          },
+        }, t('legacyConfirmLater')),
+        h('button', {
+          type: 'button',
+          disabled: state.busy,
+          onClick: () => { void confirm() },
+          style: {
+            border: '1px solid transparent', background: 'var(--dsw-alias-label-primary)',
+            color: 'var(--dsw-alias-bg-layer-3)', borderRadius: 'var(--dsw-radius-md, 8px)',
+            padding: '5px 14px', font: 'inherit', fontSize: '13px', cursor: state.busy ? 'default' : 'pointer',
+            opacity: state.busy ? 0.5 : 1,
+          },
+        }, state.busy ? t('legacyConfirmBusy') : t('legacyConfirmAccept')),
+      )))
+    }
+
     function SettingsSection(props) {
       const snapshot = props.useSettings(value => value)
       const { t } = props
@@ -682,6 +907,7 @@ window.__ModuleLoader__.load({
         ),
         props.quota ? h(QuotaCard, { quota: props.quota, t }) : null,
         content,
+        h(LegacyTakeoverSection, { t }),
       )
     }
 
@@ -994,6 +1220,10 @@ window.__ModuleLoader__.load({
         hasContextPart = true
       }
 
+      if (status.rewindNotice) {
+        parts.push(t('statusRewindNotice'))
+      }
+
       if (status.catalogStale) {
         parts.push(t('statusCached'))
       }
@@ -1005,7 +1235,10 @@ window.__ModuleLoader__.load({
       if (parts.length === 0) return null
 
       const summary = parts.join(' · ')
-      const tooltip = hasContextPart ? `${summary}\n${t('statusContextHint')}` : summary
+      const tooltipLines = [summary]
+      if (hasContextPart) tooltipLines.push(t('statusContextHint'))
+      if (status.rewindNotice) tooltipLines.push(t('statusRewindHint'))
+      const tooltip = tooltipLines.join('\n')
       return h('span', {
         'data-composer-stat': 'antigravity-acp-status',
         title: tooltip,
@@ -1018,7 +1251,7 @@ window.__ModuleLoader__.load({
           borderRadius: 'var(--dsw-radius-sm, 6px)',
           color: status.lastErrorCode
             ? 'var(--dsw-alias-state-error-primary)'
-            : status.catalogStale
+            : status.catalogStale || status.rewindNotice
               ? 'var(--dsw-alias-state-warn-label)'
               : 'var(--dsw-alias-label-tertiary)',
           font: 'inherit',

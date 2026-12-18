@@ -24,17 +24,21 @@ import { isLocalDeployment } from './deployment.js'
 import { openDshToolBridge } from './dsh-tool-bridge.js'
 import { AntigravityError, classifyAcpError, isAuthRequired } from './errors.js'
 import {
+  adoptLegacyTakeoverBinding,
   buildPromptBlocks,
   hasActiveImages,
+  hasDshRewindMarker,
   isAgentMessage,
   isHumanMessage,
   isSubagentSession,
   MAX_SINGLE_IMAGE_BYTES,
   optionValues,
+  rebaseBindingAfterRewind,
   resolvePendingMessages,
 } from './model-utils.js'
 import { NativeAcpSession } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
+import { TOOL_ACTIVITY_EVENT } from './tool-activity.js'
 import { PROVIDER } from './usage-projection.js'
 
 export { PROVIDER }
@@ -583,10 +587,29 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (binding && binding.cwd !== cwd) {
       throw failure('The workspace of an Antigravity-bound Session cannot change. Start a new Session in the other directory.', 'ACP_WORKSPACE_CHANGED')
     }
-    const previousCount = binding?.forwardedUserCount ?? 0
-    const resolved = resolvePendingMessages(options.messages, binding, isPromptMessage)
+    let previousCount = binding?.forwardedUserCount ?? 0
+    if (binding?.legacyTakeover) {
+      binding = adoptLegacyTakeoverBinding(options.messages, binding, isPromptMessage)
+      previousCount = binding.forwardedUserCount
+    }
+    let resolved = resolvePendingMessages(options.messages, binding, isPromptMessage)
+    let rewindRebased = false
+    if (resolved.diverged && hasDshRewindMarker(options.messages)) {
+      const rebased = rebaseBindingAfterRewind(options.messages, binding, isPromptMessage)
+      if (rebased) {
+        binding = rebased
+        previousCount = binding.forwardedUserCount
+        resolved = resolvePendingMessages(options.messages, binding, isPromptMessage)
+        rewindRebased = !resolved.diverged
+      }
+    }
     if (resolved.diverged) {
       throw failure('The DSH history no longer matches the agy history. Start a new Antigravity Session instead.', 'ACP_HISTORY_DIVERGED')
+    }
+    if (rewindRebased) {
+      this.statusService?.update?.(sessionId, { rewindNotice: true })
+    } else if (this.statusService?.getSnapshot?.(sessionId)?.rewindNotice) {
+      this.statusService.update(sessionId, { rewindNotice: false })
     }
     const { pending, pendingPrompts: pendingHumanMessages } = resolved
     if (!pending.length) {
