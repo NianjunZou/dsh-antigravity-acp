@@ -12,9 +12,16 @@ function fail(message) { errors.push(message) }
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
 const clientSource = readFileSync(join(root, 'src/client/index.js'), 'utf8')
+const toolActivitySource = readFileSync(join(root, 'src/host/tool-activity.js'), 'utf8')
 
 if (pkg.name !== '@pianner/dsh-antigravity-acp') fail(`Unexpected package.json name: ${pkg.name}`)
 if (!pkg.engines?.dsh) fail('package.json missing engines.dsh')
+if (!toolActivitySource.includes("export const TOOL_ACTIVITY_EVENT = 'plugin:antigravity-acp/tool-activity'")) {
+  fail('tool activity must use the rc.4 plugin: record namespace')
+}
+if (toolActivitySource.includes('surfaceOp')) {
+  fail('tool activity must stay a log-only (non-surface) record')
+}
 const escapedName = pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 if (!new RegExp(`^\\s*name:\\s*(['"])${escapedName}\\1\\s*$`, 'm').test(patch)) {
   fail(`cordis.patch.yml must declare a quoted "name: '${pkg.name}'"`)
@@ -25,8 +32,17 @@ if (/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(clientSource)) {
   fail('src/client/index.js must not require() internal @deepseek-ai/dsh-client-* packages')
 }
 
-if (clientSource.includes('conversation.chat.node')) {
-  fail('src/client/index.js must not register or reference conversation.chat.node')
+// Only our own read-only chat node key is allowed. Native node keys stay untouched.
+if (!clientSource.includes("const TOOL_ACTIVITY_KIND = 'antigravity-tool-activity'")) {
+  fail('src/client/index.js must declare its own TOOL_ACTIVITY_KIND')
+}
+if ((clientSource.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length !== 1) {
+  fail('src/client/index.js must register exactly one conversation.chat.node renderer')
+}
+for (const nativeKey of ['tool-call', 'usage', 'assistant-step', 'turn-error', 'user']) {
+  if (new RegExp(`\\bkey:\\s*['"]${nativeKey}['"]`).test(clientSource)) {
+    fail(`src/client/index.js must not shadow native conversation.chat.node key: ${nativeKey}`)
+  }
 }
 if (clientSource.includes('conversation.input.model.label')) {
   fail('src/client/index.js must not register or shadow conversation.input.model.label')
@@ -83,8 +99,8 @@ function collectJs(dir) {
 
 for (const file of collectJs(join(root, 'src'))) {
   const source = readFileSync(file, 'utf8')
-  if (source.includes('appendPluginRecord')) {
-    fail(`${file} must not reference private API appendPluginRecord`)
+  if (source.includes('appendPluginRecord') && file !== join(root, 'src/host/adapter.js')) {
+    fail(`${file} must not reference appendPluginRecord; only src/host/adapter.js writes plugin: records`)
   }
   if (source.includes('effectivePolicy')) {
     fail(`${file} must not reference private API effectivePolicy`)
