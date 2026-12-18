@@ -284,8 +284,10 @@ test('Case 2: stale cache returns 0ms with Cached badge, runs single-flight back
     const listedViaRuntime = await runtime.listModels(PROVIDER)
     assert.deepEqual(listedViaRuntime[0].badge, CACHED_MODEL_BADGE)
 
-    // Wait for background single-flight refresh to settle.
-    await new Promise(resolve => setTimeout(resolve, 80))
+    // Wait for background single-flight refresh to settle (bounded polling; parallel suites can be slow).
+    for (let i = 0; i < 100 && (spawnCount === 0 || refreshUpdates === 0); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
     assert.equal(spawnCount, 1)
     assert.equal(refreshUpdates, 1)
     assert.equal(adapter.catalogStale, false)

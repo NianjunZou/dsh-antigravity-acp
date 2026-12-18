@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { PassThrough, Readable } from 'node:stream'
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import { agent as acpAgent, methods, ndJsonStream, RequestError } from '@agentclientprotocol/sdk'
 import { AcpProcess, MAX_STDERR_TAIL_BYTES } from '../src/host/acp-process.js'
 import { AntigravityAcpAdapter } from '../src/host/adapter.js'
@@ -251,6 +251,12 @@ function createAdapterCtx({ agent, spawnFn, approval = undefined }) {
     },
   }
 }
+
+// Node 22's test runner ends the process when only unref'ed timers remain (watchdog,
+// AbortSignal.timeout). Production always has host handles; tests must hold the loop.
+let keepAliveTimer
+before(() => { keepAliveTimer = setInterval(() => {}, 1000) })
+after(() => clearInterval(keepAliveTimer))
 
 const humanMsg = (id, text) => ({
   id,
