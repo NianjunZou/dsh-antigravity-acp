@@ -8,6 +8,7 @@ import {
   COLD_START_WAIT_MS,
   DISCOVERY_TIMEOUT_MS,
   INCOMPLETE_RECONNECT_COOLDOWN_MS,
+  withDispatchCompatibleReasoning,
 } from './catalog.js'
 import {
   CONFIG_KEYS,
@@ -130,7 +131,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.catalogStale = false
     this.incompleteReconnectAt = 0
     this.discovery = undefined
-    this.preferFreshDiscovery = false
     this.configGeneration = 0
     this.lastConfig = snapshotConfig(config)
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
@@ -309,7 +309,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.catalogFetchedAt = undefined
       this.catalogStale = false
       this.discovery = undefined
-      this.preferFreshDiscovery = false
       this.clearDiscoveredContextWindows()
       this.retireAllSessions()
     } else {
@@ -352,7 +351,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   reusableDiscoverySession(config) {
-    if (this.preferFreshDiscovery) return undefined
     for (const session of this.sessions.values()) {
       if (!session?.process || session.disconnected || session.staleAfterSleep) continue
       if (session.config?.sandbox !== config.sandbox
@@ -393,7 +391,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.catalogFetchedAt = fetchedAt
     this.catalogStale = false
     this.statusService?.setCatalogStale?.(false)
-    this.preferFreshDiscovery = false
     if (this.store?.putCatalogCache) {
       const cacheRecord = {
         fetchedAt: Math.max(0, Math.trunc(fetchedAt)),
@@ -568,7 +565,12 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const resolved = await this.resolveModel(provider, model, signal)
     this.assertGeneration(generation)
     return {
-      model: resolved,
+      // DSH validates a Session's persisted reasoningEffort against this
+      // metadata before calling stream(). Accept every level the adapter can
+      // degrade, otherwise a stale Session effort aborts the step after the
+      // inbox claim and the user's message disappears. applySelection() picks
+      // a real thought_level on the live ACP session.
+      model: { ...resolved, reasoning: withDispatchCompatibleReasoning(resolved.reasoning) },
       stream: options => this.streamWithConfig(options, config, generation),
     }
   }

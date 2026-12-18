@@ -19,6 +19,50 @@ const EFFORT_FALLBACK_LADDER = {
   high: ['high', 'medium', 'low', 'xhigh'],
   medium: ['medium', 'high', 'low', 'xhigh'],
   low: ['low', 'medium', 'high', 'xhigh'],
+  // DSH's own vocabulary (used by other providers) can end up in a persisted
+  // Session selection. Map it onto the agy thought_level ladder instead of
+  // letting DSH reject the call before the adapter can adjust the level.
+  max: ['xhigh', 'high', 'medium', 'low'],
+  minimal: ['low', 'medium', 'high', 'xhigh'],
+  off: ['low', 'medium', 'high', 'xhigh'],
+}
+
+/**
+ * Effort ids accepted by the dispatch path only (`adapter.prepareCall`).
+ *
+ * DSH validates the requested effort against the metadata it gets from
+ * `prepareCall` and throws UNSUPPORTED_REASONING_EFFORT before our adapter
+ * `stream()` runs. At that point the inbox claim is already settled, so the
+ * user's message is swallowed. The agy catalog can change (or be a stale
+ * cache) while a Session still holds the previous effort. Make the dispatch
+ * metadata a supportive superset: DSH lets the call through and
+ * `NativeAcpSession.applySelection` degrades to a thought_level the live
+ * session actually offers. The picker/selection metadata (`resolveModel`)
+ * stays exact.
+ */
+const DISPATCH_EFFORT_NAMES = {
+  ...EFFORT_LABELS,
+  max: 'Max',
+  minimal: 'Minimal',
+  off: 'Off',
+}
+
+export function withDispatchCompatibleReasoning(reasoning) {
+  const byId = new Map()
+  for (const effort of Array.isArray(reasoning?.efforts) ? reasoning.efforts : []) {
+    if (effort && typeof effort.id === 'string' && effort.id.length > 0) byId.set(effort.id, effort)
+  }
+  for (const id of [...EFFORT_ORDER, 'max', 'minimal', 'off']) {
+    if (!byId.has(id)) byId.set(id, { id: ReasoningEffortId(id), name: DISPATCH_EFFORT_NAMES[id] })
+  }
+  const efforts = [...byId.values()]
+  const defaultEffort = reasoning?.defaultEffort && byId.has(reasoning.defaultEffort)
+    ? reasoning.defaultEffort
+    : undefined
+  return {
+    efforts,
+    ...(defaultEffort === undefined ? {} : { defaultEffort }),
+  }
 }
 
 function modelFamilyRank(model) {
@@ -109,7 +153,7 @@ export function resolveTargetEffort(thinkingOption, requestedEffort) {
   const allowed = optionEntries(thinkingOption).map(entry => entry.value).filter(Boolean)
   if (allowed.length === 0) return undefined
   if (allowed.includes(requestedEffort)) return requestedEffort
-  const ladder = EFFORT_FALLBACK_LADDER[requestedEffort] ?? EFFORT_ORDER
+  const ladder = EFFORT_FALLBACK_LADDER[requestedEffort] ?? [thinkingOption.currentValue, ...EFFORT_ORDER].filter(Boolean)
   for (const candidate of ladder) {
     if (allowed.includes(candidate)) return candidate
   }
