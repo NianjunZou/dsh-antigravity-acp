@@ -35,6 +35,7 @@ export class DiagnosticsService {
         hasLiveSession: Boolean(this.adapter?.sessions?.has?.(sessionId)),
         phase: status?.phase ?? 'idle',
         lastErrorCode: status?.lastErrorCode ?? null,
+        delivery: status?.delivery ?? null,
         legacyTakeover: Boolean(binding?.legacyTakeover),
         forkedFrom: binding?.forkedFrom ? { sessionId: binding.forkedFrom.sessionId ?? null, agySessionId: binding.forkedFrom.agySessionId ?? null } : null,
         updatedAt: binding?.updatedAt ?? null,
