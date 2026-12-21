@@ -32,12 +32,19 @@ if (/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(clientSource)) {
   fail('src/client/index.js must not require() internal @deepseek-ai/dsh-client-* packages')
 }
 
-// Only our own read-only chat node key is allowed. Native node keys stay untouched.
-if (!clientSource.includes("const TOOL_ACTIVITY_KIND = 'antigravity-tool-activity'")) {
-  fail('src/client/index.js must declare its own TOOL_ACTIVITY_KIND')
+// Only our own read-only chat node keys are allowed. Native node keys stay untouched.
+const ownChatNodeKinds = [
+  ['TOOL_ACTIVITY_KIND', 'antigravity-tool-activity'],
+  ['PLAN_KIND', 'antigravity-plan'],
+  ['COMMANDS_KIND', 'antigravity-commands'],
+]
+for (const [constant, kind] of ownChatNodeKinds) {
+  if (!clientSource.includes(`const ${constant} = '${kind}'`)) {
+    fail(`src/client/index.js must declare its own ${constant}`)
+  }
 }
-if ((clientSource.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length !== 1) {
-  fail('src/client/index.js must register exactly one conversation.chat.node renderer')
+if ((clientSource.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length !== ownChatNodeKinds.length) {
+  fail(`src/client/index.js must register exactly ${ownChatNodeKinds.length} conversation.chat.node renderers (our own keys only)`)
 }
 for (const nativeKey of ['tool-call', 'usage', 'assistant-step', 'turn-error', 'user']) {
   if (new RegExp(`\\bkey:\\s*['"]${nativeKey}['"]`).test(clientSource)) {
@@ -60,8 +67,9 @@ if (hostConfigSource.includes('autoApproveTools')) {
 }
 
 const acpProcessSource = readFileSync(join(root, 'src/host/acp-process.js'), 'utf8')
-if (acpProcessSource.includes('--dangerously-skip-permissions')) {
-  fail('src/host/acp-process.js must not contain --dangerously-skip-permissions')
+if (acpProcessSource.includes('--dangerously-skip-permissions')
+  && !acpProcessSource.includes("if (config.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions')")) {
+  fail('src/host/acp-process.js may pass --dangerously-skip-permissions only when config.dangerouslySkipPermissions is explicitly true')
 }
 
 for (const lang of ['en', 'zh']) {

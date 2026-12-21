@@ -187,7 +187,9 @@ test('Case 5: NativeAcpSession.prompt emits only single real billedUsage chunk (
 test('Case 6: Client module only adds its own chat node key, never shadows native slots, and has a clean root inject', () => {
   const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
   assert.equal(source.includes('antigravity-tool-activity'), true)
-  assert.equal((source.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length, 1)
+  assert.equal(source.includes('antigravity-plan'), true)
+  assert.equal(source.includes('antigravity-commands'), true)
+  assert.equal((source.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length, 3)
   assert.equal(source.includes("key: 'tool-call'"), false)
   assert.equal(source.includes("id: 'usage'"), false)
   assert.equal(source.includes('conversation.input.model.label'), false)

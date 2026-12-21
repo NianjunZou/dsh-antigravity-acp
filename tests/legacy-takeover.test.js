@@ -55,6 +55,12 @@ function tmpLegacyDb() {
     canonicalCwd: '/repo/legacy',
     committedPromptOrdinal: 2,
     provider: 'antigravity',
+    // The old adapter's launch fingerprint blocks resumption after env edits;
+    // takeover deliberately ignores it and adopts by the stable agy session id.
+    launchFingerprint: {
+      command: '/old/path/agy', args: ['acp'], envKeys: ['HTTP_PROXY'],
+      nativeStateEnv: [{ key: 'HOME', present: true, hash16: '0000000000000000' }],
+    },
   }
   db.prepare('insert into bindings values (?, ?, ?, ?, ?)').run(
     'session-old-1', 1000, 'acp-antigravity-acp', 'agy-old-session-1', JSON.stringify(payload),

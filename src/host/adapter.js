@@ -38,6 +38,8 @@ import {
   rebaseBindingAfterRewind,
   resolvePendingMessages,
 } from './model-utils.js'
+import { COMMANDS_EVENT, PLAN_EVENT } from './acp-snapshots.js'
+import { forkPrefixMatches, forkPromptCursor, inheritedForkCount } from './fork-source.js'
 import { NativeAcpSession } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
 import { TOOL_ACTIVITY_EVENT } from './tool-activity.js'
@@ -49,7 +51,7 @@ const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const SUBAGENT_SESSION_IDLE_TTL_MS = 3 * 60 * 1000
 const DEFAULT_MAX_CACHED_SESSIONS = 6
 
-const RESTART_CONFIG_KEYS = ['sandbox', 'stripHostProxyEnv']
+const RESTART_CONFIG_KEYS = ['sandbox', 'stripHostProxyEnv', 'dangerouslySkipPermissions']
 
 function failure(message, code) {
   return new LlmError(message, code)
@@ -169,20 +171,97 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  /** Best-effort, log-only view of ACP tool activity. Never let it affect a prompt. */
-  #toolActivitySink(agent) {
+  /** Best-effort, log-only snapshot sink. Never let it affect a prompt. */
+  #pluginRecordSink(agent, eventType, label) {
     let warned = false
     return snapshot => {
       if (typeof appendPluginRecord !== 'function') return
       if (!agent?.session || typeof agent.session.append !== 'function') return
       try {
-        appendPluginRecord(agent.session, TOOL_ACTIVITY_EVENT, snapshot)
+        appendPluginRecord(agent.session, eventType, snapshot)
       } catch (error) {
         if (warned) return
         warned = true
-        this.ctx.logger?.warn?.(`antigravity-acp: failed to record tool activity: ${String(error)}`)
+        this.ctx.logger?.warn?.(`antigravity-acp: failed to record ${label}: ${String(error)}`)
       }
     }
+  }
+
+  /** Best-effort, log-only view of ACP tool activity. Never let it affect a prompt. */
+  #toolActivitySink(agent) {
+    return this.#pluginRecordSink(agent, TOOL_ACTIVITY_EVENT, 'tool activity')
+  }
+
+  async #readSessionEvents(session, toSeqExclusive) {
+    try {
+      if (typeof session?.readEvents === 'function') {
+        const events = toSeqExclusive === undefined
+          ? await session.readEvents()
+          : await session.readEvents(0, toSeqExclusive)
+        if (Array.isArray(events)) return events
+      }
+    } catch {
+      // A fork whose history cannot be read is left to the normal new-session gate.
+    }
+    return []
+  }
+
+  /**
+   * Resolve the agy parent binding for a DSH fork child. Ordinary DSH forks
+   * do not carry parentSession, so the inherited prefix is matched against the
+   * bound ACP sessions by the last inherited event(s). Side conversations do
+   * carry parentSession and use it directly.
+   */
+  async #resolveForkSource(agent, sessionId, cwd, isPromptMessage) {
+    const session = agent?.session
+    const inheritedCount = inheritedForkCount(session)
+    if (inheritedCount === undefined) return undefined
+    const events = await this.#readSessionEvents(session, inheritedCount)
+    if (events.length < inheritedCount) return undefined
+    const inherited = events.slice(0, inheritedCount)
+    const cursor = forkPromptCursor(inherited, isPromptMessage)
+    const parentSessionId = typeof session.header?.parentSession === 'string' ? session.header.parentSession : undefined
+    const candidates = []
+    if (parentSessionId) {
+      const binding = await this.store.get(parentSessionId)
+      if (binding?.agySessionId) candidates.push([parentSessionId, binding])
+    } else {
+      const entries = typeof this.store.listBindings === 'function' ? this.store.listBindings() : []
+      for (const [candidateId, binding] of entries) {
+        if (candidateId === sessionId || !binding?.agySessionId) continue
+        if (binding.cwd && binding.cwd !== cwd) continue
+        candidates.push([candidateId, binding])
+      }
+    }
+    if (!candidates.length) return undefined
+    const query = this.ctx.get?.('sessionQuery')
+    for (const [candidateId, binding] of candidates) {
+      if (parentSessionId) {
+        return { parentSessionId: candidateId, binding, ...cursor }
+      }
+      let matched = false
+      try {
+        if (query?.readEvent) {
+          const window = await query.readEvent({
+            sessionId: candidateId,
+            seq: inheritedCount - 1,
+            before: inheritedCount > 1 ? 1 : 0,
+            after: 0,
+          })
+          matched = forkPrefixMatches(inherited, window.events?.length ? window.events : [window.target], inheritedCount)
+        } else {
+          const liveSession = this.ctx.agents.get?.(candidateId)?.session
+          const candidateEvents = typeof liveSession?.readEvents === 'function'
+            ? await liveSession.readEvents(0, inheritedCount)
+            : []
+          matched = forkPrefixMatches(inherited, candidateEvents, inheritedCount)
+        }
+      } catch {
+        matched = false
+      }
+      if (matched) return { parentSessionId: candidateId, binding, ...cursor }
+    }
+    return undefined
   }
 
   providerInfo(provider) {
@@ -600,7 +679,25 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     let binding = await this.store.get(sessionId)
     this.assertGeneration(generation)
     let session = this.sessions.get(sessionId)
+    let forkSource
+    if (!binding && inheritedForkCount(agent.session) !== undefined) {
+      forkSource = await this.#resolveForkSource(agent, sessionId, cwd, isPromptMessage)
+      if (forkSource) {
+        binding = {
+          agySessionId: forkSource.binding.agySessionId,
+          cwd,
+          forwardedUserCount: forkSource.promptCount,
+          ...(forkSource.lastPromptId ? { lastForwardedMessageId: forkSource.lastPromptId } : {}),
+          ...(forkSource.binding.lastAgyModel ? { lastAgyModel: forkSource.binding.lastAgyModel } : {}),
+          ...(forkSource.binding.lastReasoningEffort ? { lastReasoningEffort: forkSource.binding.lastReasoningEffort } : {}),
+          updatedAt: this.now(),
+        }
+      }
+    }
     if (!binding && !canStartAntigravitySession({ subagentSession, messages: options.messages, userMessages })) {
+      if (inheritedForkCount(agent.session) !== undefined) {
+        throw failure('This forked DSH Session has inherited history but its Antigravity parent binding was not found. Fork from the Antigravity ACP Session again or start a new Session.', 'ACP_FORK_SOURCE_NOT_FOUND')
+      }
       throw failure('An existing DSH Session cannot switch to Antigravity ACP. Start a new Session or delegate via a subagent instead.', 'ACP_MODEL_FAMILY_LOCKED')
     }
     if (binding && binding.cwd !== cwd) {
@@ -648,7 +745,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.clearIdleTimer(sessionId)
     let commitPromise
     try {
-      session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
+      session = await this.acquireSession({
+        sessionId, agent, cwd, binding, config, generation, signal: options.signal,
+        ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
+      })
       this.assertGeneration(generation)
       if (wasReused && options.model) {
         const modelOption = session.configOptions?.find(option => option.id === 'model')
@@ -669,7 +769,22 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           this.assertGeneration(generation)
         }
       }
-      if (!binding) {
+      if (forkSource) {
+        const forkedAt = this.now()
+        binding = {
+          ...binding,
+          agySessionId: session.sessionId,
+          forkedFrom: {
+            ...(forkSource.parentSessionId ? { sessionId: forkSource.parentSessionId } : {}),
+            agySessionId: forkSource.binding.agySessionId,
+            at: forkedAt,
+          },
+          updatedAt: forkedAt,
+        }
+        forkSource = undefined
+        await this.store.put(sessionId, binding)
+        this.assertGeneration(generation)
+      } else if (!binding) {
         binding = {
           agySessionId: session.sessionId,
           cwd,
@@ -818,7 +933,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return bridges
   }
 
-  async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal }) {
+  async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal, forkFromSessionId }) {
     let session = this.sessions.get(sessionId)
     if (!session?.process || session.disconnected || session.staleAfterSleep) {
       if (session) {
@@ -838,7 +953,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           agent,
           approval: this.ctx.get?.('approval'),
           cwd,
-          sessionId: binding?.agySessionId,
+          sessionId: forkFromSessionId ? undefined : binding?.agySessionId,
+          ...(forkFromSessionId ? { forkFromSessionId } : {}),
           bridges,
           firstActivityTimeoutMs: this.firstActivityTimeoutMs,
           stallTimeoutMs: this.stallTimeoutMs,
@@ -848,6 +964,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           onContextWindow: (model, size, activeAgent) => this.recordContextWindow(model, size, activeAgent),
           onStatusUpdate: patch => this.statusService?.update?.(sessionId, patch),
           onToolActivity: this.#toolActivitySink(agent),
+          onCommandsSnapshot: this.#pluginRecordSink(agent, COMMANDS_EVENT, 'commands snapshot'),
+          onPlanSnapshot: this.#pluginRecordSink(agent, PLAN_EVENT, 'plan snapshot'),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
           onDisconnect: exitedSession => {

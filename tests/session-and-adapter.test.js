@@ -61,6 +61,7 @@ test('AntigravityAcpAdapter.syncConfig retires sessions and invalidates catalog/
   const backing = {
     sandbox: false,
     stripHostProxyEnv: false,
+    dangerouslySkipPermissions: false,
   }
   const refs = Object.fromEntries(Object.keys(backing).map(k => [k, { get: () => backing[k] }]))
   const config = resolveConfig(refs)

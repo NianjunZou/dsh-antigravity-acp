@@ -15,6 +15,10 @@ window.__ModuleLoader__.load({
     const CLIENT_QUOTA_STALE_MS = 30 * 1000
     const TOOL_ACTIVITY_EVENT = 'plugin:antigravity-acp/tool-activity'
     const TOOL_ACTIVITY_KIND = 'antigravity-tool-activity'
+    const PLAN_EVENT = 'plugin:antigravity-acp/plan'
+    const PLAN_KIND = 'antigravity-plan'
+    const COMMANDS_EVENT = 'plugin:antigravity-acp/commands'
+    const COMMANDS_KIND = 'antigravity-commands'
 
     /**
      * The provider the composer is currently pointed at. Same rule as the
@@ -63,6 +67,8 @@ window.__ModuleLoader__.load({
         sandboxHint: 'Pass --sandbox to agy acp for extra command isolation.',
         stripHostProxyEnv: 'Strip inherited proxy env vars',
         stripHostProxyEnvHint: 'Clear HTTP_PROXY / HTTPS_PROXY when launching agy. Enable this when using Clash TUN to avoid region errors.',
+        dangerouslySkipPermissions: 'Skip agy permission prompts (dangerous)',
+        dangerouslySkipPermissionsHint: 'Pass --dangerously-skip-permissions to agy acp: agy auto-approves its own tool permission requests. This bypasses DSH /permission decisions for agy-native tools.',
         usageCacheHit: 'Cache hit',
         usageInput: 'Uncached input',
         usageCacheRead: 'Cached input',
@@ -99,6 +105,11 @@ window.__ModuleLoader__.load({
         toolActivityError: 'Error',
         toolActivityShowDetails: 'Show details',
         toolActivityHideDetails: 'Hide details',
+        planTitle: 'Antigravity plan',
+        planCompletedOf: '{completed}/{total} completed',
+        commandsTitle: 'Antigravity commands',
+        commandsCount: '{count} commands',
+        commandsHint: 'Read-only catalog advertised by agy. DSH handles same-name commands first; type /name in the composer to let agy run it.',
         legacyTitle: 'Old Antigravity ACP sessions',
         legacyHint: 'Old sessions from other Antigravity ACP plugins can be taken over to continue with the same agy session. You are asked once; after confirming, no more prompts.',
         legacyScanning: 'Checking old ACP sessions…',
@@ -150,6 +161,8 @@ window.__ModuleLoader__.load({
         sandboxHint: '向 agy acp 传递 --sandbox，提供额外的命令隔离。',
         stripHostProxyEnv: '清理代理环境变量',
         stripHostProxyEnvHint: '启动 agy 时清除 HTTP_PROXY / HTTPS_PROXY，Clash TUN 环境推荐开启以避免区域 400。',
+        dangerouslySkipPermissions: '跳过 agy 权限确认（危险）',
+        dangerouslySkipPermissionsHint: '向 agy acp 传递 --dangerously-skip-permissions：agy 自动批准它自己的工具权限请求，会绕过 DSH /permission 对 agy 原生工具的裁决。',
         usageCacheHit: '缓存命中率',
         usageInput: '未缓存输入',
         usageCacheRead: '缓存读取',
@@ -186,6 +199,11 @@ window.__ModuleLoader__.load({
         toolActivityError: '错误',
         toolActivityShowDetails: '展开详情',
         toolActivityHideDetails: '收起详情',
+        planTitle: 'Antigravity 计划',
+        planCompletedOf: '已完成 {completed}/{total}',
+        commandsTitle: 'Antigravity 命令',
+        commandsCount: '{count} 条命令',
+        commandsHint: 'agy 公布的只读命令目录。同名命令由 DSH 优先处理；在输入框键入 /名称 即由 agy 执行。',
         legacyTitle: '旧 Antigravity ACP 会话',
         legacyHint: '其他 Antigravity ACP 插件绑定的旧会话可以接管后继续使用同一个 agy 会话。首次会请你确认；确认后自动切换，不再提示。',
         legacyScanning: '正在检查旧 ACP 会话…',
@@ -227,6 +245,7 @@ window.__ModuleLoader__.load({
       return {
         sandbox: value.sandbox === true,
         stripHostProxyEnv: value.stripHostProxyEnv === true,
+        dangerouslySkipPermissions: value.dangerouslySkipPermissions === true,
       }
     }
 
@@ -711,6 +730,14 @@ window.__ModuleLoader__.load({
           checked: draft.stripHostProxyEnv,
           disabled,
           onChange: value => edit('stripHostProxyEnv', value),
+        }),
+        h(SwitchField, {
+          id: 'dsh-agy-acp-dangerouslySkipPermissions',
+          label: t('dangerouslySkipPermissions'),
+          hint: t('dangerouslySkipPermissionsHint'),
+          checked: draft.dangerouslySkipPermissions,
+          disabled,
+          onChange: value => edit('dangerouslySkipPermissions', value),
         }),
       ),
 
@@ -1574,6 +1601,114 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function planEntryMark(status) {
+      if (status === 'completed') return '✓'
+      if (status === 'in_progress') return '◐'
+      return '○'
+    }
+
+    /** Read-only chat card for an ACP plan snapshot. Never executes or approves anything. */
+    function PlanSnapshotRow({ node, t }) {
+      const data = node?.data
+      const [open, setOpen] = React.useState(true)
+      if (!data || typeof data !== 'object') return null
+      const entries = Array.isArray(data.entries) ? data.entries : []
+      const completed = entries.filter(entry => entry?.status === 'completed').length
+      return h('div', { style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } },
+        h('button', {
+          type: 'button',
+          'aria-expanded': open,
+          onClick: () => setOpen(!open),
+          style: {
+            display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '3px 0',
+            border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left',
+          },
+        },
+          h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '▣'),
+          h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('planTitle')),
+          entries.length ? h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('planCompletedOf', { completed, total: entries.length })) : null,
+          h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
+        ),
+        open
+          ? h('div', { style: { margin: '2px 0 4px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '3px' } },
+            entries.length
+              ? entries.map((entry, index) => h('div', { key: index, style: { display: 'flex', gap: '6px', alignItems: 'start' } },
+                  h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', color: entry?.status === 'completed' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-tertiary)' } }, planEntryMark(entry?.status)),
+                  h('span', { style: { minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, entry?.content ?? '')))
+              : h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, data.text ?? ''))
+          : null,
+      )
+    }
+
+    /** Read-only command catalog card. Commands are still executed by agy through the prompt. */
+    function CommandCatalogRow({ node, t }) {
+      const data = node?.data
+      const [open, setOpen] = React.useState(false)
+      if (!data || typeof data !== 'object') return null
+      const commands = Array.isArray(data.commands) ? data.commands : []
+      return h('div', { style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } },
+        h('button', {
+          type: 'button',
+          'aria-expanded': open,
+          onClick: () => setOpen(!open),
+          style: {
+            display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '3px 0',
+            border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left',
+          },
+        },
+          h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '⌘'),
+          h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('commandsTitle')),
+          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsCount', { count: commands.length })),
+          h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
+        ),
+        open
+          ? h('div', { style: { margin: '2px 0 4px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '3px' } },
+            h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsHint')),
+            commands.map((command, index) => h('div', { key: index, style: { display: 'flex', gap: '8px', alignItems: 'baseline' } },
+              h('code', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-primary)' } }, `/${command.name}`),
+              h('span', { style: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, command.description ?? ''),
+              command.acceptsInput ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, '…') : null)))
+          : null,
+      )
+    }
+
+    function snapshotViewNode(kind, context) {
+      if (!context.state) return null
+      const first = context.matches?.[0]
+      return {
+        key: context.key,
+        kind,
+        id: context.id,
+        target: 'chat',
+        anchorSeq: context.start?.event?.seq ?? first?.event?.seq ?? 0,
+        location: context.start?.location ?? first?.location ?? { kind: 'unresolved' },
+        visibility: 'visible',
+        data: context.state,
+      }
+    }
+
+    const planSnapshotDefinition = {
+      kind: PLAN_KIND,
+      target: 'chat',
+      match: event => event?.type === PLAN_EVENT && event.data && typeof event.data === 'object'
+        ? { id: 'antigravity-plan', role: 'start' }
+        : null,
+      start: (_context, match) => match.event.data,
+      update: (_context, match) => match.event.data,
+      buildViewNode: context => snapshotViewNode(PLAN_KIND, context),
+    }
+
+    const commandsSnapshotDefinition = {
+      kind: COMMANDS_KIND,
+      target: 'chat',
+      match: event => event?.type === COMMANDS_EVENT && event.data && typeof event.data === 'object'
+        ? { id: 'antigravity-commands', role: 'start' }
+        : null,
+      start: (_context, match) => match.event.data,
+      update: (_context, match) => match.event.data,
+      buildViewNode: context => snapshotViewNode(COMMANDS_KIND, context),
+    }
+
     const toolActivityDefinition = {
       kind: TOOL_ACTIVITY_KIND,
       target: 'chat',
@@ -1645,6 +1780,22 @@ window.__ModuleLoader__.load({
           locale: namespace,
           inject: () => ({ t }),
         }, ToolActivityRow)), 'antigravity-acp: tool activity chat node')
+
+        // Read-only, own-key cards for agy's advertised plan and command catalog.
+        ctx.effect(() => ctx.uiConversation.events.register(planSnapshotDefinition), 'antigravity-acp: plan snapshot definition')
+        ctx.effect(() => ctx.uiConversation.events.register(commandsSnapshotDefinition), 'antigravity-acp: commands snapshot definition')
+        ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+          name: 'conversation.chat.node',
+          key: PLAN_KIND,
+          locale: namespace,
+          inject: () => ({ t }),
+        }, PlanSnapshotRow)), 'antigravity-acp: plan chat node')
+        ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+          name: 'conversation.chat.node',
+          key: COMMANDS_KIND,
+          locale: namespace,
+          inject: () => ({ t }),
+        }, CommandCatalogRow)), 'antigravity-acp: commands chat node')
 
         ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
