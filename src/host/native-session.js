@@ -323,14 +323,22 @@ export class NativeAcpSession {
     const policy = this.approval?.overrideOf?.(this.agent?.session) ?? this.approval?.config?.policy ?? 'ask'
     const offeredKinds = [...new Set((Array.isArray(request.options) ? request.options : []).map(option => option?.kind).filter(Boolean))]
     const respond = (kind, reason) => {
-      const option = kind && request.options?.find(candidate => candidate.kind === kind)
+      let option = kind && request.options?.find(candidate => candidate.kind === kind)
+      let selectedKind = option?.kind
+      // Under the explicit danger-full-access preset the user already granted
+      // full access; if agy only offers a persistent allow, that is the only
+      // allow option available. Never map to allow_always for ordinary /permission asks.
+      if (!option && kind === 'allow_once' && preset === 'danger-full-access') {
+        option = request.options?.find(candidate => candidate.kind === 'allow_always')
+        selectedKind = option?.kind
+      }
       try {
         this.onPermissionDecision?.({
           v: 1,
           toolName: String(request.toolCall?.title ?? request.toolCall?.kind ?? 'antigravity').slice(0, 120),
           toolKind: String(request.toolCall?.kind ?? '').slice(0, 40) || null,
           offeredKinds,
-          selected: option?.kind ?? 'cancelled',
+          selected: selectedKind ?? 'cancelled',
           reason,
           preset: preset ?? null,
           policy,

@@ -34,6 +34,7 @@ export class RuntimeStatusService {
       rewindNotice: state?.rewindNotice === true,
       catalogStale: this.catalogStale,
       lastErrorCode: state?.lastErrorCode ?? null,
+      delivery: state?.delivery ?? null,
       updatedAt: state?.updatedAt ?? this.now(),
     }
   }

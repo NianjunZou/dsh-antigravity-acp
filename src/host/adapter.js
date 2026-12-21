@@ -874,6 +874,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.assertGeneration(generation)
       if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
 
+      this.statusService?.update?.(sessionId, { delivery: 'sending' })
+      let delivered = false
       let latestSummary
       const commitCursor = summary => {
         if (summary) {
@@ -898,6 +900,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         commitPromise = this.#track(
           prevCommit
             .then(() => this.store.put(sessionId, nextBinding))
+            .then(() => {
+              delivered = true
+              this.statusService?.update?.(sessionId, { delivery: 'delivered' })
+            })
             .catch(error => {
               this.ctx.logger?.warn?.(`antigravity-acp: failed to commit prompt cursor: ${String(error)}`)
             }),
@@ -935,6 +941,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
             activeTool: null,
             startedAt: null,
             lastErrorCode: classified.code,
+            ...(delivered ? {} : { delivery: error?.zeroActivity === false ? 'uncertain' : 'not-delivered' }),
           })
           throw classified
         }
@@ -963,6 +970,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
             activeTool: null,
             startedAt: null,
             lastErrorCode: classified.code,
+            ...(delivered ? {} : { delivery: retryError?.zeroActivity === false ? 'uncertain' : 'not-delivered' }),
           })
           throw classified
         }

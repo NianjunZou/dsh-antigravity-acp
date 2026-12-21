@@ -489,3 +489,21 @@ test('permission decisions are reported for audit (offered kinds, selected kind,
   assert.equal(seen[0].policy, 'never')
   assert.equal(seen[0].toolName, 'Run tests')
 })
+
+test('danger-full-access falls back to allow_always only when no allow_once is offered; ordinary asks never do', async () => {
+  const allowAlwaysOnly = [{
+    sessionId: 'agy-perm-1',
+    toolCall: { toolCallId: 'tc-always', kind: 'execute', title: 'Run command' },
+    options: [
+      { optionId: 'always-1', kind: 'allow_always', name: 'Always allow' },
+      { optionId: 'reject-1', kind: 'reject_once', name: 'Reject' },
+    ],
+  }]
+  const danger = createPermSession({ preset: 'danger-full-access', policy: 'never' })
+  const dangerDecision = await danger.session.onPermission(allowAlwaysOnly[0])
+  assert.deepEqual(dangerDecision, { outcome: { outcome: 'selected', optionId: 'always-1' } })
+
+  const ask = createPermSession({ preset: 'default', policy: 'ask', approvalRequest: async () => 'allowed-once' })
+  const askDecision = await ask.session.onPermission(allowAlwaysOnly[0])
+  assert.deepEqual(askDecision, { outcome: { outcome: 'cancelled' } })
+})

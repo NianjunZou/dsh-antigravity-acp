@@ -137,10 +137,14 @@ window.__ModuleLoader__.load({
         diagnosticsRecoverHome: 'Use recorded data directory',
         diagnosticsRecoverDone: 'Will retry with the recorded data directory on the next message.',
         diagnosticsError: 'Diagnostics failed: {message}',
+        diagnosticsCopy: 'Copy summary',
+        diagnosticsCopied: 'Copied',
         diagnosticsModel: 'Model',
         diagnosticsHomeChanged: 'data directory changed',
         diagnosticsErrorCode: 'Last error',
         diagnosticsLive: 'live',
+        statusDeliveryUncertain: 'previous message result uncertain',
+        statusDeliveryNotDelivered: 'previous message not delivered',
         quotaTitle: 'Antigravity quota',
         quotaCardTitle: 'Account quota',
         quotaCardHint: 'Official agy usage --json with SWR disk cache (zero empty CLI sessions).',
@@ -248,10 +252,14 @@ window.__ModuleLoader__.load({
         diagnosticsRecoverHome: '用记录的旧数据目录重试',
         diagnosticsRecoverDone: '下一条消息会使用 binding 记录的旧 HOME 重试。',
         diagnosticsError: '诊断失败：{message}',
+        diagnosticsCopy: '复制诊断摘要',
+        diagnosticsCopied: '已复制',
         diagnosticsModel: '模型',
         diagnosticsHomeChanged: '数据目录已变化',
         diagnosticsErrorCode: '最近错误',
         diagnosticsLive: '在线',
+        statusDeliveryUncertain: '上一条消息结果不明',
+        statusDeliveryNotDelivered: '上一条消息未送达',
         quotaTitle: 'Antigravity 配额',
         quotaCardTitle: '账户配额',
         quotaCardHint: '官方 agy usage --json + 磁盘 SWR 缓存，秒开且不产生空 CLI 会话。',
@@ -883,10 +891,22 @@ window.__ModuleLoader__.load({
           setState(prev => ({ ...prev, busy: '', error: t('diagnosticsError', { message: String(error?.message ?? error) }) }))
         }
       }
+      const copySummary = () => {
+        try {
+          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+          if (!clipboard || typeof clipboard.writeText !== 'function') return
+          void clipboard.writeText(JSON.stringify({ sessions: state.sessions }, null, 2)).then(() => {
+            setState(prev => ({ ...prev, notice: t('diagnosticsCopied') }))
+          }, () => {})
+        } catch {
+          // Clipboard is best-effort.
+        }
+      }
       return h('section', { style: { marginTop: '18px', paddingTop: '14px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
           h('h3', { style: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } }, t('diagnosticsTitle')),
           h('button', { type: 'button', onClick: () => { void load() }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsRefresh')),
+          h('button', { type: 'button', onClick: copySummary, disabled: state.status !== 'ready', style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsCopy')),
         ),
         h('p', { style: { margin: '4px 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsHint')),
         state.error ? h('p', { role: 'alert', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error) : null,
@@ -1366,6 +1386,12 @@ window.__ModuleLoader__.load({
 
       if (status.lastErrorCode) {
         parts.push(`${t('statusError')}: ${status.lastErrorCode}`)
+      }
+
+      if (status.delivery === 'uncertain') {
+        parts.push(t('statusDeliveryUncertain'))
+      } else if (status.delivery === 'not-delivered') {
+        parts.push(t('statusDeliveryNotDelivered'))
       }
 
       if (parts.length === 0) return null
