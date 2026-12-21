@@ -63,7 +63,7 @@ updated: 2026-12-18
 - 保留的 `sessionProjections`（如 `antigravityAcpTurnUsage`）必须具备 `stateSchema`、`stateVersion`、纯同步不抛错的 `apply(state, event)`，并在无变化时复用原状态引用。
 - ACP 工具活动只经 `plugin:antigravity-acp/tool-activity` 仅日志记录与自有 key `antigravity-tool-activity` 的只读节点呈现；不得进入 surface，不得发 `tool-call` StreamChunk。
 - agy 原生命令与计划只经 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志记录与自有 key `antigravity-commands` / `antigravity-plan` 的只读节点呈现；prompt 原样交 agy，不拦截同名 DSH 命令、不进模型上下文。
-- DSH fork 子会话（`isSeeded` + `inheritedEventCount`）首次 `stream()` 必须走 ACP `session/fork` 并写 `forkedFrom`；普通 fork 不写 `parentSession`，需用继承 prefix 摘要匹配父 binding；无父 binding 抛 `ACP_FORK_SOURCE_NOT_FOUND`，不得走新会话路径。
+- DSH fork 子会话（`isSeeded` + `inheritedEventCount`）首次 `stream()` 必须走 ACP `session/fork` 并写 `forkedFrom`；普通 fork 不写 `parentSession`，需用继承 prefix 摘要匹配父 binding；无父 binding 抛 `ACP_FORK_SOURCE_NOT_FOUND`，不得走新会话路径。agy 1.6.1 无历史 fork 游标：继承 prefix 之后父会话若还有 user/assistant message 抛 `ACP_FORK_POINT_UNSUPPORTED`，只允许最新状态 fork。
 - **不保存、不比较 launch/env 指纹**：启动环境/配置变化只重启进程、保留 binding 并 resume 同一个 `agySessionId`；旧插件 `launchFingerprint` 不参与接管比较。
 - DSH rewind 只有 DSH surface 效果：遇 `dsh-rewind` 标记时重锚游标、继续同一个 agy 会话，并在状态胶囊提示「Antigravity ACP 模式不支持回退」；不得拒发锁死会话，也不得静默 fork。
 - 旧 Antigravity ACP 会话首次接管必须先弹确认（`shell.overlay`），确认后才 `autoAdopt()` 写 `legacyTakeover` 可选 binding 字段；不加设置开关、不提供逐条选择。
