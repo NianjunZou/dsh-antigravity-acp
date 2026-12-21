@@ -218,6 +218,7 @@ const bindingSchema = z.object({
    - 始终挂载 `dsh_subagents`（支持按次指定任意 `antigravity-acp/<model>` + `reasoningEffort` 或其他 DSH 模型）；
    - 从 `dsh-tool-bridge.js` 白名单移除重叠的 `list_subagent_routes` 与 `delegate_with_choice`，消除双套 MCP 委派指令打架；
    - `SubagentBridge.settle()` 自动读取 `store.snapshotBinding(record.childId)?.lastSummary` 作为 `executionSummary` 字段随结果返回。
+   - **不接 DSH Agent Teams 任务板**：`dsh-tools` 的 `TOOL_GROUP_MATCHERS` 不含 `team_task_*`，`subagent` / `subagent_fork` 仍在 `PERMANENT_BLOCKLIST`；ACP 会话的「开启智能体团队协作」只写 `team/mode`，agy 主代理拿不到团队任务工具。会话内编排走 agy 自带的 Orchestrator 模型（planner + executor）与 agy 原生子代理；跨家族委派走 `dsh_subagents`。
 4. **拒绝后台 `utility()`**：凡 `options.purpose !== undefined || options.sessionId === undefined` 一律以 `ACP_UTILITY_DISABLED` 快速拒绝，零一次性空会话与裸模型代理行为。
 
 ---
