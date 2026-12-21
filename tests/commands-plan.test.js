@@ -53,6 +53,7 @@ test('planSnapshot handles ACP plan entries and plan_update items/markdown', () 
   assert.deepEqual(markdown, { v: NATIVE_SNAPSHOT_VERSION, kind: 'markdown', text: '# Plan\n1. Do it' })
 
   assert.equal(planSnapshot({ sessionUpdate: 'plan_update', plan: { type: 'markdown', markdown: '   ' } }), undefined)
+  assert.deepEqual(planSnapshot({ sessionUpdate: 'plan_removed' }), { v: NATIVE_SNAPSHOT_VERSION, kind: 'removed' })
   assert.equal(planSnapshot({ sessionUpdate: 'tool_call' }), undefined)
 })
 

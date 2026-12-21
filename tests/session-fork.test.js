@@ -71,6 +71,10 @@ function createForkHarness() {
       if (sessionId !== parentId) throw new Error('unknown session')
       return { target: inheritedEvents[seq], events: inheritedEvents.slice(Math.max(0, seq - 1), seq + 1) }
     },
+    async readSession(sessionId) {
+      if (sessionId !== parentId) throw new Error('unknown session')
+      return { events: inheritedEvents }
+    },
   }
   const childSession = {
     id: childId,
@@ -270,4 +274,37 @@ test('NativeAcpSession.start calls ACP session/fork for forkFromSessionId and re
     }),
     error => error?.code === 'ACP_FORK_UNSUPPORTED',
   )
+})
+
+test('an earlier DSH fork cut is rejected because agy session/fork only forks the whole parent session', async () => {
+  const h = createForkHarness()
+  const later = [...h.inheritedEvents,
+    { seq: 4, time: 5, type: 'user/message', data: humanMsg('u4', 'later prompt') },
+    { seq: 5, time: 6, type: 'assistant/message', data: assistantMsg('a4', 'later answer') },
+  ]
+  h.ctx.get = name => (name === 'sessionQuery'
+    ? {
+        async readEvent({ seq }) { return { target: h.inheritedEvents[seq], events: h.inheritedEvents.slice(Math.max(0, seq - 1), seq + 1) } },
+        async readSession() { return { events: later } },
+      }
+    : undefined)
+  const originalStart = NativeAcpSession.start
+  let startCalled = 0
+  NativeAcpSession.start = async () => { startCalled += 1; throw new Error('must not start') }
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), h.ctx, h.store, { sessionIdleTtlMs: 0 })
+  try {
+    await assert.rejects(
+      async () => {
+        for await (const _chunk of adapter.stream({
+          provider: PROVIDER, model: 'gemini-4-neon', reasoningEffort: 'medium',
+          sessionId: h.childId, messages: h.messages,
+        })) { /* drain */ }
+      },
+      error => error?.code === 'ACP_FORK_POINT_UNSUPPORTED',
+    )
+    assert.equal(startCalled, 0)
+  } finally {
+    NativeAcpSession.start = originalStart
+    await adapter.dispose()
+  }
 })

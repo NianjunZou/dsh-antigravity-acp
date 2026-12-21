@@ -78,6 +78,7 @@ export function planSnapshot(update) {
     const entries = planEntries(update.entries)
     return entries.length ? { v: NATIVE_SNAPSHOT_VERSION, kind: 'entries', entries } : undefined
   }
+  if (update.sessionUpdate === 'plan_removed') return { v: NATIVE_SNAPSHOT_VERSION, kind: 'removed' }
   if (update.sessionUpdate === 'plan_update') {
     const plan = update.plan
     if (!plan || typeof plan !== 'object') return undefined

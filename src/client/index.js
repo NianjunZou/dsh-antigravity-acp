@@ -110,6 +110,9 @@ window.__ModuleLoader__.load({
         commandsTitle: 'Antigravity commands',
         commandsCount: '{count} commands',
         commandsHint: 'Read-only catalog advertised by agy. DSH handles same-name commands first; type /name in the composer to let agy run it.',
+        commandsSearchPlaceholder: 'Filter commands',
+        commandsCopy: 'Copy',
+        commandsCopied: 'Copied',
         legacyTitle: 'Old Antigravity ACP sessions',
         legacyHint: 'Old sessions from other Antigravity ACP plugins can be taken over to continue with the same agy session. You are asked once; after confirming, no more prompts.',
         legacyScanning: 'Checking old ACP sessions…',
@@ -204,6 +207,9 @@ window.__ModuleLoader__.load({
         commandsTitle: 'Antigravity 命令',
         commandsCount: '{count} 条命令',
         commandsHint: 'agy 公布的只读命令目录。同名命令由 DSH 优先处理；在输入框键入 /名称 即由 agy 执行。',
+        commandsSearchPlaceholder: '筛选命令',
+        commandsCopy: '复制',
+        commandsCopied: '已复制',
         legacyTitle: '旧 Antigravity ACP 会话',
         legacyHint: '其他 Antigravity ACP 插件绑定的旧会话可以接管后继续使用同一个 agy 会话。首次会请你确认；确认后自动切换，不再提示。',
         legacyScanning: '正在检查旧 ACP 会话…',
@@ -1611,7 +1617,7 @@ window.__ModuleLoader__.load({
     function PlanSnapshotRow({ node, t }) {
       const data = node?.data
       const [open, setOpen] = React.useState(true)
-      if (!data || typeof data !== 'object') return null
+      if (!data || typeof data !== 'object' || data.kind === 'removed') return null
       const entries = Array.isArray(data.entries) ? data.entries : []
       const completed = entries.filter(entry => entry?.status === 'completed').length
       return h('div', { style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } },
@@ -1644,8 +1650,26 @@ window.__ModuleLoader__.load({
     function CommandCatalogRow({ node, t }) {
       const data = node?.data
       const [open, setOpen] = React.useState(false)
+      const [query, setQuery] = React.useState('')
+      const [copied, setCopied] = React.useState('')
       if (!data || typeof data !== 'object') return null
-      const commands = Array.isArray(data.commands) ? data.commands : []
+      const allCommands = Array.isArray(data.commands) ? data.commands : []
+      const needle = query.trim().toLowerCase()
+      const commands = needle
+        ? allCommands.filter(command => `${command.name} ${command.description ?? ''}`.toLowerCase().includes(needle))
+        : allCommands
+      const copyCommand = name => {
+        try {
+          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+          if (!clipboard || typeof clipboard.writeText !== 'function') return
+          void clipboard.writeText(`/${name} `).then(() => {
+            setCopied(name)
+            setTimeout(() => setCopied(current => current === name ? '' : current), 1500)
+          }, () => {})
+        } catch {
+          // Clipboard is best-effort; the command name remains visible for manual typing.
+        }
+      }
       return h('div', { style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } },
         h('button', {
           type: 'button',
@@ -1658,16 +1682,40 @@ window.__ModuleLoader__.load({
         },
           h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '⌘'),
           h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('commandsTitle')),
-          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsCount', { count: commands.length })),
+          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsCount', { count: allCommands.length })),
           h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
         ),
         open
           ? h('div', { style: { margin: '2px 0 4px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '3px' } },
             h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsHint')),
-            commands.map((command, index) => h('div', { key: index, style: { display: 'flex', gap: '8px', alignItems: 'baseline' } },
-              h('code', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-primary)' } }, `/${command.name}`),
-              h('span', { style: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, command.description ?? ''),
-              command.acceptsInput ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, '…') : null)))
+            h('input', {
+              type: 'search',
+              value: query,
+              placeholder: t('commandsSearchPlaceholder'),
+              'aria-label': t('commandsSearchPlaceholder'),
+              onChange: event => setQuery(event.currentTarget.value),
+              style: {
+                width: '100%', boxSizing: 'border-box', padding: '3px 6px', font: 'inherit',
+                color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-layer-3)',
+                border: '0.5px solid var(--dsw-alias-border-l4)', borderRadius: 'var(--dsw-radius-sm, 6px)',
+              },
+            }),
+            commands.length
+              ? commands.map((command, index) => h('div', { key: index, style: { display: 'flex', gap: '8px', alignItems: 'baseline' } },
+                  h('code', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-primary)' } }, `/${command.name}`),
+                  h('span', { style: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, command.description ?? ''),
+                  command.acceptsInput ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, '…') : null,
+                  h('button', {
+                    type: 'button',
+                    onClick: () => copyCommand(command.name),
+                    title: t('commandsCopy'),
+                    style: {
+                      flex: '0 0 auto', marginLeft: 'auto', padding: '0 6px', border: 'none', background: 'transparent',
+                      color: 'var(--dsw-alias-label-tertiary)', font: 'inherit', cursor: 'pointer',
+                    },
+                  }, copied === command.name ? t('commandsCopied') : t('commandsCopy'))))
+              : h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, '—')
+          )
           : null,
       )
     }
