@@ -15,6 +15,7 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 - **reasoning 档位失配的自动防护（取代手动「重新检查」）**：DSH `LlmRuntime.prepareCall` 会在调用 `stream()` 前用 `adapter.resolveModel().reasoning.efforts` 严格校验当前 Session 的 `reasoningEffort`，不匹配即抛 `UNSUPPORTED_REASONING_EFFORT`；该错误发生在 agent-loop `step/start` 之后，inbox claim 已结算，用户消息会被丢掉（问题会话 `session-ebe7153c…` 的 turn 74–76 三条消息即此）。现在 `adapter.prepareCall` 通过 `withDispatchCompatibleReasoning` 返回宽容档位集合（真实逐模型 efforts ∪ low/medium/high/xhigh/max/minimal/off，无档位模型也一样），让 DSH 预检放行；真正下发前由 `NativeAcpSession.applySelection` 按活会话的 `thought_level` 选项用 `resolveTargetEffort` 降级（新增 max/minimal/off 词表映射）。`resolveModel()` / 模型选择器仍保持逐模型精确。接管旧会话时依旧按目标模型目录校验/降级。移除上一轮加入的设置页「重新检查 ACP」按钮与 `/api/antigravity-acp/recheck` 路由（重新检查不是解决办法）。
 
 ### Changed
+- **文档：明确不接 DSH Agent Teams 任务板**：`team_task_*` 不在 `dsh_tools` 桥接白名单，`subagent` / `subagent_fork` 在永久屏蔽列表中；ACP 会话的团队开关只记录 `team/mode`，agy 主代理拿不到团队任务工具。会话内编排走 agy 自带的 Orchestrator（planner + executor）与原生子代理，跨模型家族用 `dsh_subagents`（可指定 `provider` / `model` / `reasoningEffort`）。
 - **插件详情页支持中文**：新增 `docs/DETAIL.zh.md`（`docs/DETAIL.md` 的中文版），`locale/zh.json` 的 `meta.detail` 指向它；DSH 设置页的插件详情在中文界面显示中文说明，不再回退英文 README。
 - `@deepseek-ai/dsh-session-store` 作为 peerDependency（运行期与宿主共享同一模块实例）+ devDependency（独立测试）；其余 DSH peer 包在锁文件中对齐到 `0.3.0-rc.4` 测试基线。
 - v0.2 的 `AGENTS.md` / `scripts/check.mjs` 边界收窄：允许自有只读 `conversation.chat.node` 新 key 与 `plugin:` 仅日志记录；仍禁止覆盖原生 key、写 surface 或发 `tool-call` StreamChunk。

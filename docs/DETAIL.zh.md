@@ -21,5 +21,6 @@
 - 只在 localhost 的 DSH 部署中运行，从不管理 OAuth token，也不直接代理 Google API。
 - DSH 回退（rewind）**不支持** Antigravity 绑定的会话：它只会遮蔽 DSH 的对话记录，无法回退 agy 上下文。插件会重新锚定 binding 游标，让同一个 agy 会话可继续使用，并在输入框状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 的上下文本身没有回退。
 - 其他插件（如 `@zaimokuza/dsh-acp-adapter`）留下的旧 Antigravity ACP 会话会被只读识别（读取旧 sidecar bindings）。首次接管会弹出一次确认（shell overlay）；确认后，该会话切换到 Antigravity ACP，并可继续使用原 agy 会话，不再重复提示。没有设置项。
+- **不桥接 DSH Agent Teams**：DSH 的「开启智能体团队协作」开关只会记录 `team/mode`；插件不会把 `team_task_*`（以及 DSH 原生 `subagent` / `subagent_fork`）暴露给 agy。会话内编排请用 agy 自带的 Orchestrator 模型（planner + executor 配对）与其原生子代理；跨模型家族委派用 `dsh_subagents`（`start_subagent` 支持 `provider` / `model` / `reasoningEffort`）。
 
 - **Reasoning 档位容错**：DSH 在 `stream()` 运行前，会用 `adapter.prepareCall()` 返回的元数据校验 Session 中保存的 `reasoningEffort`。一旦不匹配，DSH 会在 inbox claim 结算之后抛出 `UNSUPPORTED_REASONING_EFFORT`，导致用户消息被吞。`resolveModel()`（模型选择器）保持逐模型精确；`prepareCall()` 通过 `withDispatchCompatibleReasoning` 放宽调度元数据（真实档位 ∪ low/medium/high/xhigh/max/minimal/off），再由 `applySelection` 降级到当前 agy 会话实际提供的 thought level（max/minimal/off 均有映射）。旧会话接管也会按当前目录校验/降级复制的档位。没有手动「重新检查 ACP」按钮。

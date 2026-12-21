@@ -76,6 +76,7 @@ updated: 2026-12-18
 - **不做多账号管理与号池轮换**：不提供账号切换器、自动换号或凭证托管功能。
 - **不替换 DSH 全局 `AgentFactory` 或 `ctx.compaction`**：保持与其他官方及第三方插件完全和平共存。
 - **不支持非本机部署（Remote / Non-Localhost Host）**：`agy acp` 与回环 MCP 桥严格限定在 localhost 环境运行。
+- **不桥接 DSH Agent Teams 任务板**：不把 `team_task_*`、DSH 原生 `subagent` / `subagent_fork` 工具桥接给 agy，也不做团队成员模型选择。ACP 会话的「开启智能体团队协作」只保存 DSH 的 `team/mode`，agy 主代理拿不到团队任务工具；多模型编排由 agy 自带的 Orchestrator（planner + executor 配对）与 agy 原生子代理承担，需要跨模型家族委派时用 `dsh_subagents` 的 `start_subagent`（可显式指定 `provider` / `model` / `reasoningEffort`）。
 
 ## 5. v0.3 范围调整（2026-12-18）
 
