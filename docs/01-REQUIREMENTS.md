@@ -86,3 +86,8 @@ updated: 2026-12-18
 - **首次确认后接管旧 Antigravity ACP 会话**：读旧插件 `sidecar.sqlite` 的 bindings；首次经 `shell.overlay` 弹窗确认，确认后才自动写 binding、切换模型；首次 `stream()` 由 `legacyTakeover.promptOrdinal` 转游标，继续原 agy 会话。无设置开关、无逐条选择；确认后不再提示。
 
 - **reasoning 档位失配的自动防护**：DSH 会在 `prepareCall` 预检时用 `resolveModel()` 的 reasoning 目录严格校验；不匹配抛 `UNSUPPORTED_REASONING_EFFORT`，且此刻已 claim 的用户消息会被 DSH 吞掉。`resolveModel()` 保持逐模型精确；`prepareCall` 用 `withDispatchCompatibleReasoning` 返回宽容档位（真实集合 ∪ low/medium/high/xhigh/max/minimal/off）让预检放行；`applySelection` 再按 agy 活会话的 `thought_level` 降级。接管复制 effort 按当前目录校验/降级。不提供手动「重新检查 ACP」。
+
+- **DSH fork 接入 agy session/fork**：fork 子会话（`isSeeded` + `inheritedEventCount`）在首次 `stream()` 时找到父 ACP binding，调用 ACP `session/fork` 建立子 binding（`forkedFrom`），游标设为继承的 prompt 数，只转发新 prompt；找不到父会话返回 `ACP_FORK_SOURCE_NOT_FOUND`，不跨家族。
+- **原生命令与计划只读快照**：agy 的 `available_commands_update` 与 `plan` / `plan_update` 记录为 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志事件，并用自有只读节点 `antigravity-commands` / `antigravity-plan` 展示；prompt 原样交给 agy，不拦截同名 DSH 命令、不进模型上下文、不触发审批。
+- **显式 dangerous 免审批配置**：`Config.dangerouslySkipPermissions`（默认关闭）为 true 时 `acpArguments` 才追加 `--dangerously-skip-permissions`；关闭时仍由 DSH `/permission` 的 `onPermission` 裁决。`agy` 的 `mode` 选项有意不暴露。
+- **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联；`sandbox` / `stripHostProxyEnv` / `dangerouslySkipPermissions` / `AGY_PATH` 等启动环境变化只重启进程、resume 同一个 agy 会话；旧适配器 `launchFingerprint` 不参与接管比较。

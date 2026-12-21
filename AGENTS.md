@@ -62,6 +62,9 @@ updated: 2026-12-18
 - 所有 `SubprocessHandle.waitForExit()` 调用必须附带有限 `AbortSignal` 超时上限，绝不允许无界等待阻塞 `dispose()` 或 `BindingStore.close()`。
 - 保留的 `sessionProjections`（如 `antigravityAcpTurnUsage`）必须具备 `stateSchema`、`stateVersion`、纯同步不抛错的 `apply(state, event)`，并在无变化时复用原状态引用。
 - ACP 工具活动只经 `plugin:antigravity-acp/tool-activity` 仅日志记录与自有 key `antigravity-tool-activity` 的只读节点呈现；不得进入 surface，不得发 `tool-call` StreamChunk。
+- agy 原生命令与计划只经 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志记录与自有 key `antigravity-commands` / `antigravity-plan` 的只读节点呈现；prompt 原样交 agy，不拦截同名 DSH 命令、不进模型上下文。
+- DSH fork 子会话（`isSeeded` + `inheritedEventCount`）首次 `stream()` 必须走 ACP `session/fork` 并写 `forkedFrom`；普通 fork 不写 `parentSession`，需用继承 prefix 摘要匹配父 binding；无父 binding 抛 `ACP_FORK_SOURCE_NOT_FOUND`，不得走新会话路径。
+- **不保存、不比较 launch/env 指纹**：启动环境/配置变化只重启进程、保留 binding 并 resume 同一个 `agySessionId`；旧插件 `launchFingerprint` 不参与接管比较。
 - DSH rewind 只有 DSH surface 效果：遇 `dsh-rewind` 标记时重锚游标、继续同一个 agy 会话，并在状态胶囊提示「Antigravity ACP 模式不支持回退」；不得拒发锁死会话，也不得静默 fork。
 - 旧 Antigravity ACP 会话首次接管必须先弹确认（`shell.overlay`），确认后才 `autoAdopt()` 写 `legacyTakeover` 可选 binding 字段；不加设置开关、不提供逐条选择。
 
@@ -74,7 +77,7 @@ updated: 2026-12-18
 - **禁止**在 `src/client/index.js` 中 `require('@deepseek-ai/dsh-client-*')`，或将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
 - **禁止**在 Client 侧 shadow 原生 `conversation.chat.node` key（如 `tool-call`）、`conversation.input.model.label`、原生 `usage` 槽位以及任何决策/审批/问答卡片；允许以**自有新 key**只读呈现自有数据（如 `antigravity-tool-activity`）。
 - **禁止**将 `approvalPolicy === 'never'` 或 `preset === 'auto'` 直接等同于无审批自动放行；**禁止**调用宿主私有方法 `ctx.approval.effectivePolicy()`；**禁止**将 `permissionPresets` 放入 Host 根 `inject`（须通过 `ctx.get?.('permissionPresets')` 可选读取）。
-- **禁止**新增 `agent/request` 监听器，或调用已弃用的 `eventAt()` / `snapshotEvents()` / `ownEvents()`。**唯一例外**：`src/host/adapter.js` 可通过 `@deepseek-ai/dsh-session-store` 的公开导出 `appendPluginRecord` 写 `plugin:antigravity-acp/tool-activity` 的 `ignorable` 仅日志记录；不得写 surface 或原生 `tool/call`。
+- **禁止**新增 `agent/request` 监听器，或调用已弃用的 `eventAt()` / `snapshotEvents()` / `ownEvents()`。**唯一例外**：`src/host/adapter.js` 可通过 `@deepseek-ai/dsh-session-store` 的公开导出 `appendPluginRecord` 写 `plugin:antigravity-acp/*`（`tool-activity` / `commands` / `plan`）的 `ignorable` 仅日志记录；不得写 surface 或原生 `tool/call`。
 - **禁止**对 `agy acp` 承接非对话 `purpose` 的 `utility()` 后台请求，或实施任何形式的 OAuth 令牌提取、多账号号池、MCP 停泊架空原生工具等类反代逻辑。
 - **禁止**提交本机绝对路径（含用户家目录或应用安装路径）、凭据、令牌或临时调试文件。
 
