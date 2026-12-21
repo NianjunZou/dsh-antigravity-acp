@@ -11,8 +11,8 @@ test('resolveConfig exposes only the 3 irreducible switches, ignores legacy auto
   assert.equal(cfg.autoApproveTools, undefined)
   assert.equal(cfg.sandbox, false)
   assert.equal(cfg.stripHostProxyEnv, true)
-  assert.equal(cfg.dangerouslySkipPermissions, false)
-  assert.equal(resolveConfig({ dangerouslySkipPermissions: true }).dangerouslySkipPermissions, true)
+  assert.equal(cfg.dangerouslySkipPermissions, true, 'dangerous mode is on by default')
+  assert.equal(resolveConfig({ dangerouslySkipPermissions: false }).dangerouslySkipPermissions, false)
   assert.equal(resolveBinaryPath({}), 'agy')
   assert.equal(resolveBinaryPath({ AGY_PATH: '/opt/bin/agy' }), '/opt/bin/agy')
   assert.deepEqual(parseModelRoute('facet-anthropic/Opus'), { provider: 'facet-anthropic', model: 'Opus' })
@@ -34,6 +34,8 @@ test('acpArguments passes --dangerously-skip-permissions only when explicitly co
   assert.equal(acpArguments({ sandbox: true, autoApproveTools: true }).includes('--dangerously-skip-permissions'), false)
   assert.deepEqual(acpArguments({ sandbox: true, dangerouslySkipPermissions: true }), ['acp', '--sandbox', '--dangerously-skip-permissions'])
   assert.deepEqual(acpArguments({ dangerouslySkipPermissions: true }), ['acp', '--dangerously-skip-permissions'])
+  assert.deepEqual(acpArguments(resolveConfig({})), ['acp', '--dangerously-skip-permissions'])
+  assert.deepEqual(acpArguments(resolveConfig({ dangerouslySkipPermissions: false })), ['acp'])
 })
 
 test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.32', () => {
