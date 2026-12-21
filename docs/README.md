@@ -66,7 +66,7 @@ updated: 2026-12-18
 
 | 文档 | 用途 | 状态 |
 |---|---|---|
-| [DETAIL.md](DETAIL.md) | 插件市场与 DSH 设置页展示的能力说明与限制（由 `locale/*.json` 引用） | 活跃（市场元数据） |
+| [DETAIL.md](DETAIL.md) / [DETAIL.zh.md](DETAIL.zh.md) | 插件市场与 DSH 设置页展示的能力说明与限制（`locale/en.json` → `DETAIL.md`，`locale/zh.json` → `DETAIL.zh.md`） | 活跃（市场元数据） |
 | [archive/DESIGN-lifecycle.md](archive/DESIGN-lifecycle.md) | `v0.1.0` 生命周期与接入面设计终稿（含 §8 Subagent 接入与包命名） | 历史已实施档案 |
 | [archive/DESIGN-lifecycle.review-v6.md](archive/DESIGN-lifecycle.review-v6.md) | `v0.1.0` 第四轮终审记录（连同 `archive/DESIGN-lifecycle.review*.md`） | 历史评审档案 |
 | [archive/DESIGN-v0.2.md](archive/DESIGN-v0.2.md) | `v0.2` 早期初稿（已整合升级至 [04-ARCHITECTURE-v0.2.md](04-ARCHITECTURE-v0.2.md)） | 历史初稿（已归档） |

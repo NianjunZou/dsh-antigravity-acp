@@ -2,6 +2,6 @@
   "meta": {
     "title": "Antigravity ACP",
     "description": "使用本机已登录的官方 agy CLI 接入 DSH：保留原生工具与插件，支持 SWR 非阻塞模型目录、合盖断网自愈、DSH 原生 /permission 预设、单一全模型子智能体桥、实时状态胶囊与真实缓存命中率展示。",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL.zh.md"
   }
 }
