@@ -1,0 +1,25 @@
+# Antigravity ACP
+
+直接在 DeepSeek Harness（DSH）里复用本机已登录的 Google Antigravity CLI（`agy`），无需反向代理，也不复制凭据。
+
+## 核心能力
+
+- **原生 Antigravity Agent**：保留 `agy` 原生工具、插件（如 `agy-fast`）与规则，不注入 DSH 的完整技能目录，也不重放历史。
+- **非阻塞 SWR 模型目录**：磁盘缓存的 `lastGoodCatalog` 0ms 返回（过期时显示「缓存」角标），后台通过 `llm/models-updated` 刷新，冷启动等待上限 2.5s，并按模型家族排序（Gemini → Claude → Orchestrator）。
+- **会话内切换 ACP 模型与思考强度**：列出 `agy acp` 发布的全部模型，按模型给出准确的 reasoning 档位，并自动降级（`xhigh -> high`；Orchestrator 省略档位）。
+- **合盖休眠自愈与双段看门狗**：检测时钟漂移（`>25s`），用 20s 首活动 / 120s 停滞看门狗保护活跃轮次（人工审批与进行中的 MCP 桥接调用期间暂停），零活动失败自动自愈一次，并用 `forceTerminate()` 为清理设上限，避免热重载死锁。
+- **DSH 原生 `/permission` 预设**：在 `onPermission` 中动态执行 `danger-full-access`、`read-only`、`workspace-write` 和 `auto`，无需重启进程；严格遵守 `approvalPolicy === 'never'` 的 fail-closed 语义与 `$/cancel_request` 传播。
+- **精选 DSH 工具桥与统一 `dsh_subagents`**：通过 DSH 自己的审批/沙箱管线暴露互不重叠的 DSH 工具（UI 卡片、Timeline、Session Search、OpenIDEA）；同时为所有已注册的 DSH 模型挂载 `dsh_subagents`，支持结构化的 `executionSummary` 交接。
+- **零侵入可观测性与带作用域的 `/compact [focus]`**：过滤 `interaction_<hex8>` 占位符，保持思考内容干净；只发出单条计费 usage chunk，让 DSH 原生的 `usage` 胶囊反映真实缓存命中率；并把实时工具进度与上下文 `used/size`（`/compact [focus]` 后立即更新）流式显示在输入框停靠栏的状态胶囊里。
+- **对话记录里的只读 ACP 工具活动**：把 `tool_call` / `tool_call_update` 合并成有界快照（状态、输入/输出摘要、diff 路径、终端/会话引用、耗时），并以 `plugin:antigravity-acp/tool-activity` 仅日志（`ignorable`）会话事件记录。插件自己的 `antigravity-tool-activity` conversation node 渲染可折叠的只读行；轮次结束时仍未完成的调用显示为已中断。它从不发出 `tool-call` stream chunk，不进入模型上下文，也不覆盖 DSH 原生的 `tool-call` 节点。
+
+## 限制
+
+- 需要 DSH `0.3.0-rc.4`、Node.js `>=22.19`，以及已预先登录的 `agy` CLI（`>=1.5.28`）。
+- **版本规则**（与 `@zaimokuza/dsh-acp-adapter` 一致）：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.3.0-rc.4` → 插件 `0.3.0-rc.4.1`。`engines.dsh` 与 DSH peerDependencies 固定到该精确宿主版本；同一宿主版本上的插件修复递增最后一段（`0.3.0-rc.4.2`）。`0.1.x` / `0.2.x` 是旧的独立编号。
+- 在已提交的会话内跨供应商切换模型会被 `agent/pre-step` 锁定（只恢复当前会话的模型选择，不修改全局默认值）；请使用 `dsh_subagents`，或新建 Session 再切换模型家族。
+- 只在 localhost 的 DSH 部署中运行，从不管理 OAuth token，也不直接代理 Google API。
+- DSH 回退（rewind）**不支持** Antigravity 绑定的会话：它只会遮蔽 DSH 的对话记录，无法回退 agy 上下文。插件会重新锚定 binding 游标，让同一个 agy 会话可继续使用，并在输入框状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 的上下文本身没有回退。
+- 其他插件（如 `@zaimokuza/dsh-acp-adapter`）留下的旧 Antigravity ACP 会话会被只读识别（读取旧 sidecar bindings）。首次接管会弹出一次确认（shell overlay）；确认后，该会话切换到 Antigravity ACP，并可继续使用原 agy 会话，不再重复提示。没有设置项。
+
+- **Reasoning 档位容错**：DSH 在 `stream()` 运行前，会用 `adapter.prepareCall()` 返回的元数据校验 Session 中保存的 `reasoningEffort`。一旦不匹配，DSH 会在 inbox claim 结算之后抛出 `UNSUPPORTED_REASONING_EFFORT`，导致用户消息被吞。`resolveModel()`（模型选择器）保持逐模型精确；`prepareCall()` 通过 `withDispatchCompatibleReasoning` 放宽调度元数据（真实档位 ∪ low/medium/high/xhigh/max/minimal/off），再由 `applySelection` 降级到当前 agy 会话实际提供的 thought level（max/minimal/off 均有映射）。旧会话接管也会按当前目录校验/降级复制的档位。没有手动「重新检查 ACP」按钮。
