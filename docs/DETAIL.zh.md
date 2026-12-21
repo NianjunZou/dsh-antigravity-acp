@@ -12,6 +12,10 @@
 - **精选 DSH 工具桥与统一 `dsh_subagents`**：通过 DSH 自己的审批/沙箱管线暴露互不重叠的 DSH 工具（UI 卡片、Timeline、Session Search、OpenIDEA）；同时为所有已注册的 DSH 模型挂载 `dsh_subagents`，支持结构化的 `executionSummary` 交接。
 - **零侵入可观测性与带作用域的 `/compact [focus]`**：过滤 `interaction_<hex8>` 占位符，保持思考内容干净；只发出单条计费 usage chunk，让 DSH 原生的 `usage` 胶囊反映真实缓存命中率；并把实时工具进度与上下文 `used/size`（`/compact [focus]` 后立即更新）流式显示在输入框停靠栏的状态胶囊里。
 - **对话记录里的只读 ACP 工具活动**：把 `tool_call` / `tool_call_update` 合并成有界快照（状态、输入/输出摘要、diff 路径、终端/会话引用、耗时），并以 `plugin:antigravity-acp/tool-activity` 仅日志（`ignorable`）会话事件记录。插件自己的 `antigravity-tool-activity` conversation node 渲染可折叠的只读行；轮次结束时仍未完成的调用显示为已中断。它从不发出 `tool-call` stream chunk，不进入模型上下文，也不覆盖 DSH 原生的 `tool-call` 节点。
+- **DSH 会话 fork**：agy 1.6.1 已公布 ACP `session/fork`。DSH 的 fork 子会话（普通 fork 或侧聊）会找到父 ACP binding，用父 agy 会话调用 `session/fork`，把子会话绑定到返回的新 agy session id，只转发新的 prompt。从非 ACP 或找不到父会话的 fork 会得到 `ACP_FORK_SOURCE_NOT_FOUND`，不会跨家族。
+- **原生命令目录与计划快照**：`available_commands_update` 与 `plan` / `plan_update` 会记录为有界的仅日志事件 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan`，并渲染成只读聊天卡（`antigravity-commands` / `antigravity-plan`）。目录仅供查阅：prompt 仍原样发给 agy，同名命令仍由 DSH 优先处理；卡片不进模型上下文，也不触发审批。
+- **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联。修改 `sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`、`AGY_PATH` 或其他启动环境只会重启进程，下一次仍 resume 同一个 agy 会话；旧会话接管不比较旧插件的 `launchFingerprint`。
+- **可选免审批**：`dangerouslySkipPermissions`（默认关闭）会向 `agy acp` 传 `--dangerously-skip-permissions`，让 agy 自动批准它自己的工具权限请求；不开启时仍由 DSH `/permission` 预设通过 `onPermission` 裁决。
 
 ## 限制
 
@@ -21,6 +25,8 @@
 - 只在 localhost 的 DSH 部署中运行，从不管理 OAuth token，也不直接代理 Google API。
 - DSH 回退（rewind）**不支持** Antigravity 绑定的会话：它只会遮蔽 DSH 的对话记录，无法回退 agy 上下文。插件会重新锚定 binding 游标，让同一个 agy 会话可继续使用，并在输入框状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 的上下文本身没有回退。
 - 其他插件（如 `@zaimokuza/dsh-acp-adapter`）留下的旧 Antigravity ACP 会话会被只读识别（读取旧 sidecar bindings）。首次接管会弹出一次确认（shell overlay）；确认后，该会话切换到 Antigravity ACP，并可继续使用原 agy 会话，不再重复提示。没有设置项。
+- agy 的 `mode`（`default` / `accept-edits` / `auto` / `plan`）有意不暴露；审批控制仍由 DSH `/permission` 预设或显式的 `dangerouslySkipPermissions` 启动参数决定。
+- 开启 `dangerouslySkipPermissions` 后，agy 原生工具的权限请求会绕过 DSH `/permission` 审查；DSH 工具仍经过 DSH 审批/沙箱。
 - **不桥接 DSH Agent Teams**：DSH 的「开启智能体团队协作」开关只会记录 `team/mode`；插件不会把 `team_task_*`（以及 DSH 原生 `subagent` / `subagent_fork`）暴露给 agy。会话内编排请用 agy 自带的 Orchestrator 模型（planner + executor 配对）与其原生子代理；跨模型家族委派用 `dsh_subagents`（`start_subagent` 支持 `provider` / `model` / `reasoningEffort`）。
 
 - **Reasoning 档位容错**：DSH 在 `stream()` 运行前，会用 `adapter.prepareCall()` 返回的元数据校验 Session 中保存的 `reasoningEffort`。一旦不匹配，DSH 会在 inbox claim 结算之后抛出 `UNSUPPORTED_REASONING_EFFORT`，导致用户消息被吞。`resolveModel()`（模型选择器）保持逐模型精确；`prepareCall()` 通过 `withDispatchCompatibleReasoning` 放宽调度元数据（真实档位 ∪ low/medium/high/xhigh/max/minimal/off），再由 `applySelection` 降级到当前 agy 会话实际提供的 thought level（max/minimal/off 均有映射）。旧会话接管也会按当前目录校验/降级复制的档位。没有手动「重新检查 ACP」按钮。

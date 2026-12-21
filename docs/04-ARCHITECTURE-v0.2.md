@@ -353,3 +353,34 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - 新增 `tests/reasoning-effort-compat.test.js`：用安装版 rc.4 的 `LlmRuntime` 复现「严格 metadata → `resolveCallWithInfo` 抛 `UNSUPPORTED_REASONING_EFFORT`」；断言 `adapter.prepareCall` 的宽容集合让 `medium/xhigh/max/off`（以及目录外模型）通过 `runtime.prepareCall`；`resolveModel` 仍只有 low/high；`withDispatchCompatibleReasoning` 去重并保留 defaultEffort；`resolveTargetEffort` 的 max/minimal/off 映射。
 - `tests/legacy-takeover.test.js` 保留降级测试（xhigh→high、medium 保留、无档位省略）。
 - Node 22/24/26 `npm run check`、`git diff --check`（结果见交付说明）；真机 DSH agent-loop 未跑，避免动用户会话。
+
+---
+
+## 13. v0.3.0-rc.4.1 增补：session/fork、原生命令/计划快照、免审批与无指纹恢复
+
+### 13.1 session/fork
+
+- `AcpProcess.supportsSessionFork` 读 `initialize.agentCapabilities.sessionCapabilities.fork`（agy 1.6.1 已公布）；`AcpProcess.forkSession()` 发 `session/fork`，返回新的 `sessionId` + configOptions。
+- `fork-source.js`：`inheritedForkCount(session)`（`header.isSeeded && inheritedEventCount > 0`）、`forkPromptCursor(events)`（继承 prefix 内的 prompt 计数 + lastPromptId）、`forkEventDigest` / `forkPrefixMatches`（比对最后 1–2 个继承事件）。
+- `adapter.#resolveForkSource()`：有 `header.parentSession`（侧聊）直接查 binding；普通 fork 用 `sessionQuery.readEvent` 对 `store.listBindings()` 的候选逐个比对继承 prefix 摘要。命中后构造临时 cursor binding，`acquireSession({ forkFromSessionId })` → `NativeAcpSession.start` 调 `session/fork` → 写真实 `agySessionId`、`forkedFrom`，随后只转发新 prompt。无匹配抛 `ACP_FORK_SOURCE_NOT_FOUND`。
+- 新 binding 字段 `forkedFrom` 为可选 schema 字段（version 仍 1）。
+
+### 13.2 原生命令与计划只读快照
+
+- `acp-snapshots.js`：`commandsSnapshot()` 规范化 `availableCommands`（name/description/input hint，去重、最多 200 条）；`planSnapshot()` 处理 `plan.entries` 与 `plan_update` 的 items/markdown。
+- `NativeAcpSession.handleUpdate` 在收到 `available_commands_update` 时 `#observeCommands`（含 `session` 尚未构造时 `NativeAcpSession.start` 的 early buffer），收到 plan 更新时 `#observePlan`（`replaying` 时跳过）；都按快照去重后回调。
+- Adapter 用 `#pluginRecordSink` 写 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan`（仅日志，不进 surface）；Client 注册 `antigravity-commands` / `antigravity-plan` 两个自有只读 conversation node，与 `antigravity-tool-activity` 一样不 shadow 原生 key。
+- 现有 `ProcessTracker.planSummary` 仍写入 `lastSummary`；原生命令目录只读，不拦截 DSH 同名命令。
+
+### 13.3 免审批与无启动指纹
+
+- `Config.dangerouslySkipPermissions`（默认 false）→ `acpArguments` 追加 `--dangerously-skip-permissions`；`RESTART_CONFIG_KEYS` 包含它，改值只重启进程，binding 保留。
+- 没有任何 launch/env 指纹比较；`syncConfig` 不删 binding；`resumeSession` 失败按既有 `loadSession` 回退与 `lastSummary` 提示。
+- 旧插件 `launchFingerprint` 只在其 sidecar；`legacy-takeover` 不比较它。
+
+### 13.4 验证
+
+- 新增 `tests/session-fork.test.js`（helper、普通 fork 前缀匹配、侧聊 parentSession、无匹配错误、`session/fork` capability/请求）；
+- 新增 `tests/commands-plan.test.js`（快照规范化、去重、early commands、rc.4 `appendPluginRecord` 接受只读记录）；
+- 新增 `tests/fingerprint-resume.test.js`（改 `sandbox`/`stripHostProxyEnv`/`dangerouslySkipPermissions` 后同一 `agySessionId` resume）；
+- `tests/config-and-catalog.test.js` 更新 `dangerouslySkipPermissions` 开关/参数；`tests/legacy-takeover.test.js` payload 带不匹配 `launchFingerprint` 仍能接管；client 测试覆盖 3 个自有 chat node key。
