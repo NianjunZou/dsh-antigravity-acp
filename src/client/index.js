@@ -1537,7 +1537,11 @@ window.__ModuleLoader__.load({
       if (!Array.isArray(content)) return ''
       return content.map(item => {
         if (item?.type === 'text') return item.text
-        if (item?.type === 'diff') return `diff: ${item.path}`
+        if (item?.type === 'diff') {
+          const parts = [`diff: ${item.path}`]
+          if (item.newText) parts.push(item.newText)
+          return parts.join('\n')
+        }
         if (item?.type === 'terminal') return `terminal: ${item.terminalId}`
         if (item?.type === 'session') return `session: ${item.sessionId}`
         if (item?.type === 'content') return `[${item.contentType || 'content'}]`

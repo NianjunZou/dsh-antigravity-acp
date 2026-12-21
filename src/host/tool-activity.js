@@ -21,6 +21,7 @@ const MAX_CONTENT_ITEMS = 8
 const MAX_LOCATIONS = 5
 const MAX_PATH_CHARS = 300
 const MAX_EVENT_BYTES = 4096
+const MAX_DIFF_TEXT_BYTES = 512
 
 const INPUT_KEYS = ['command', 'cmd', 'path', 'file_path', 'filePath', 'file', 'pattern', 'query', 'url']
 const OUTPUT_KEYS = ['error', 'message', 'stderr', 'output', 'stdout', 'text', 'result']
@@ -110,7 +111,10 @@ function normalizeContent(content) {
         items.push({ type: 'content', contentType: 'unknown' })
       }
     } else if (item.type === 'diff' && typeof item.path === 'string') {
-      items.push({ type: 'diff', path: clipChars(item.path, MAX_PATH_CHARS) })
+      const diff = { type: 'diff', path: clipChars(item.path, MAX_PATH_CHARS) }
+      if (typeof item.oldText === 'string' && item.oldText) diff.oldText = clipUtf8(item.oldText, MAX_DIFF_TEXT_BYTES)
+      if (typeof item.newText === 'string' && item.newText) diff.newText = clipUtf8(item.newText, MAX_DIFF_TEXT_BYTES)
+      items.push(diff)
     } else if (item.type === 'terminal' && typeof item.terminalId === 'string') {
       items.push({ type: 'terminal', terminalId: clipChars(item.terminalId, 120) })
     } else if (item.type === 'session' && typeof item.sessionId === 'string') {

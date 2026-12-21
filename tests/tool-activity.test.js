@@ -78,6 +78,23 @@ test('tool activity snapshot: content and locations are replaced, null clears', 
   assert.equal(cleared.title, 'Run tests')
 })
 
+test('tool activity snapshot: diff content keeps bounded old/new text preview', () => {
+  const tracker = new ToolActivityTracker({ now: () => 10 })
+  const snapshot = tracker.observe(toolCall({
+    content: [{
+      type: 'diff', path: '/repo/src/a.ts',
+      oldText: 'old line\n' + 'x'.repeat(1000),
+      newText: 'new line\n' + 'y'.repeat(1000),
+    }],
+  }))
+  const diff = snapshot.content.find(item => item.type === 'diff')
+  assert.equal(diff.path, '/repo/src/a.ts')
+  assert.ok(diff.oldText.startsWith('old line'))
+  assert.ok(diff.newText.startsWith('new line'))
+  assert.ok(Buffer.byteLength(diff.oldText, 'utf8') <= 512)
+  assert.ok(Buffer.byteLength(diff.newText, 'utf8') <= 512)
+})
+
 test('tool activity snapshot: placeholders and irrelevant updates are ignored', () => {
   const tracker = new ToolActivityTracker({ now: () => 10 })
   assert.equal(tracker.observe({ sessionUpdate: 'tool_call', toolCallId: 'interaction_deadbeef', name: 'x' }), undefined)
