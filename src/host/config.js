@@ -16,11 +16,13 @@ export const DEFAULT_MAX_PROMPT_BYTES = 180_000
 export const Config = z.object({
   sandbox: z.boolean().default(false).volatile(),
   stripHostProxyEnv: z.boolean().default(false).volatile(),
+  dangerouslySkipPermissions: z.boolean().default(false).volatile(),
 })
 
 export const CONFIG_KEYS = [
   'sandbox',
   'stripHostProxyEnv',
+  'dangerouslySkipPermissions',
 ]
 
 function read(value) {

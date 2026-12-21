@@ -4,20 +4,22 @@ import { acpArguments, buildSubprocessEnv } from '../src/host/acp-process.js'
 import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
 import { CONFIG_KEYS, parseModelRoute, resolveBinaryPath, resolveConfig } from '../src/host/config.js'
 
-test('resolveConfig exposes only the 2 irreducible switches, ignores legacy autoApproveTools, and resolves AGY_PATH', () => {
-  assert.deepEqual(CONFIG_KEYS, ['sandbox', 'stripHostProxyEnv'])
+test('resolveConfig exposes only the 3 irreducible switches, ignores legacy autoApproveTools, and resolves AGY_PATH', () => {
+  assert.deepEqual(CONFIG_KEYS, ['sandbox', 'stripHostProxyEnv', 'dangerouslySkipPermissions'])
   const cfg = resolveConfig({ autoApproveTools: true, stripHostProxyEnv: true })
   assert.equal('autoApproveTools' in cfg, false)
   assert.equal(cfg.autoApproveTools, undefined)
   assert.equal(cfg.sandbox, false)
   assert.equal(cfg.stripHostProxyEnv, true)
+  assert.equal(cfg.dangerouslySkipPermissions, false)
+  assert.equal(resolveConfig({ dangerouslySkipPermissions: true }).dangerouslySkipPermissions, true)
   assert.equal(resolveBinaryPath({}), 'agy')
   assert.equal(resolveBinaryPath({ AGY_PATH: '/opt/bin/agy' }), '/opt/bin/agy')
   assert.deepEqual(parseModelRoute('facet-anthropic/Opus'), { provider: 'facet-anthropic', model: 'Opus' })
   assert.throws(() => resolveConfig({ sandbox: 'yes' }))
 })
 
-test('acpArguments never emits --dangerously-skip-permissions and buildSubprocessEnv strips proxy vars when configured', () => {
+test('acpArguments passes --dangerously-skip-permissions only when explicitly configured and buildSubprocessEnv strips proxy vars when configured', () => {
   const baseEnv = { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890', https_proxy: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7890', HOME: '/tmp' }
   assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, baseEnv), undefined)
   const stripped = buildSubprocessEnv({ stripHostProxyEnv: true }, baseEnv)
@@ -30,6 +32,8 @@ test('acpArguments never emits --dangerously-skip-permissions and buildSubproces
   assert.deepEqual(acpArguments({ sandbox: true, autoApproveTools: true }), ['acp', '--sandbox'])
   assert.deepEqual(acpArguments({ sandbox: false, autoApproveTools: true }), ['acp'])
   assert.equal(acpArguments({ sandbox: true, autoApproveTools: true }).includes('--dangerously-skip-permissions'), false)
+  assert.deepEqual(acpArguments({ sandbox: true, dangerouslySkipPermissions: true }), ['acp', '--sandbox', '--dangerously-skip-permissions'])
+  assert.deepEqual(acpArguments({ dangerouslySkipPermissions: true }), ['acp', '--dangerously-skip-permissions'])
 })
 
 test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.32', () => {

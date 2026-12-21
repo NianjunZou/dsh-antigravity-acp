@@ -8,6 +8,7 @@ import {
 import { AntigravityError, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
 import { ToolActivityTracker } from './tool-activity.js'
+import { commandsSnapshot, planSnapshot } from './acp-snapshots.js'
 import {
   normalizeAcpUsage,
   optionValues,
@@ -44,7 +45,7 @@ export class NativeAcpSession {
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd,
-    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, estimateMessage, logger,
+    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
@@ -65,6 +66,10 @@ export class NativeAcpSession {
     this.onContextWindow = onContextWindow
     this.onStatusUpdate = onStatusUpdate
     this.onToolActivity = onToolActivity
+    this.onCommandsSnapshot = onCommandsSnapshot
+    this.onPlanSnapshot = onPlanSnapshot
+    this.lastCommandsKey = ''
+    this.lastPlanKey = ''
     this.estimateMessage = estimateMessage
     this.logger = logger
     this.firstActivityTimeoutMs = firstActivityTimeoutMs
@@ -94,6 +99,42 @@ export class NativeAcpSession {
     } catch (error) {
       this.logger?.warn?.(`antigravity-acp: tool activity observer failed: ${String(error)}`)
     }
+  }
+
+  #reportCommands(snapshot) {
+    if (typeof this.onCommandsSnapshot !== 'function') return
+    try {
+      this.onCommandsSnapshot(snapshot)
+    } catch (error) {
+      this.logger?.warn?.(`antigravity-acp: commands snapshot observer failed: ${String(error)}`)
+    }
+  }
+
+  #reportPlan(snapshot) {
+    if (typeof this.onPlanSnapshot !== 'function') return
+    try {
+      this.onPlanSnapshot(snapshot)
+    } catch (error) {
+      this.logger?.warn?.(`antigravity-acp: plan snapshot observer failed: ${String(error)}`)
+    }
+  }
+
+  #observeCommands(update) {
+    const snapshot = commandsSnapshot(update?.availableCommands)
+    if (!snapshot) return
+    const key = JSON.stringify(snapshot)
+    if (key === this.lastCommandsKey) return
+    this.lastCommandsKey = key
+    this.#reportCommands(snapshot)
+  }
+
+  #observePlan(update) {
+    const snapshot = planSnapshot(update)
+    if (!snapshot) return
+    const key = JSON.stringify(snapshot)
+    if (key === this.lastPlanKey) return
+    this.lastPlanKey = key
+    this.#reportPlan(snapshot)
   }
 
   #observeUsageUpdate(update, { emitStatus = true } = {}) {
@@ -128,8 +169,8 @@ export class NativeAcpSession {
   }
 
   static async start({
-    runtime, config, ctx, agent, approval, cwd, sessionId,
-    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, estimateMessage, logger,
+    runtime, config, ctx, agent, approval, cwd, sessionId, forkFromSessionId,
+    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
@@ -137,6 +178,7 @@ export class NativeAcpSession {
     let proc
     let replaying = false
     let replayedConfigOptions
+    let earlyCommandsUpdate
     try {
       proc = await AcpProcess.start({
         runtime,
@@ -152,6 +194,7 @@ export class NativeAcpSession {
             }
             return
           }
+          if (!session && params?.update?.sessionUpdate === 'available_commands_update') earlyCommandsUpdate = params
           session?.handleUpdate(params)
         },
         onPermission: (params, rpcSignal) =>
@@ -169,7 +212,16 @@ export class NativeAcpSession {
       })
       const mcpServers = activeBridges.map(bridge => bridge.mcpServer)
       let response
-      if (sessionId) {
+      if (forkFromSessionId) {
+        if (!proc.supportsSessionFork) {
+          throw new AntigravityError('ACP_FORK_UNSUPPORTED', 'This Antigravity CLI version does not advertise ACP session/fork.')
+        }
+        const forked = await proc.forkSession(forkFromSessionId, cwd, mcpServers, signal)
+        if (!forked || typeof forked !== 'object' || typeof forked.sessionId !== 'string' || !forked.sessionId) {
+          throw new AntigravityError('ACP_FORK_FAILED', 'Antigravity session/fork did not return a new session id.')
+        }
+        response = forked
+      } else if (sessionId) {
         try {
           const resumed = await proc.resumeSession(sessionId, cwd, mcpServers, signal)
           response = {
@@ -212,6 +264,8 @@ export class NativeAcpSession {
         onContextWindow,
         onStatusUpdate,
         onToolActivity,
+        onCommandsSnapshot,
+        onPlanSnapshot,
         estimateMessage,
         logger,
         firstActivityTimeoutMs,
@@ -219,6 +273,7 @@ export class NativeAcpSession {
         cancelWaitMs,
         now,
       })
+      if (earlyCommandsUpdate) session.handleUpdate(earlyCommandsUpdate)
       return session
     } catch (error) {
       await Promise.allSettled([
@@ -239,7 +294,9 @@ export class NativeAcpSession {
     if (params.update?.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
       this.configOptions = params.update.configOptions
     }
+    if (params.update?.sessionUpdate === 'available_commands_update') this.#observeCommands(params.update)
     if (this.replaying) return
+    if (params.update?.sessionUpdate === 'plan' || params.update?.sessionUpdate === 'plan_update') this.#observePlan(params.update)
     this.activeUpdate?.(params)
   }
 

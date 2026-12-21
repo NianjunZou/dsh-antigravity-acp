@@ -15,6 +15,11 @@ const bindingSchema = z.object({
     fromProvider: z.string().optional().catch(undefined),
     at: z.number().int().nonnegative().optional().catch(undefined),
   }).optional().catch(undefined),
+  forkedFrom: z.object({
+    sessionId: z.string().min(1).optional().catch(undefined),
+    agySessionId: z.string().min(1).optional().catch(undefined),
+    at: z.number().int().nonnegative().optional().catch(undefined),
+  }).optional().catch(undefined),
   updatedAt: z.number().int().nonnegative().optional().catch(undefined),
 })
 
@@ -218,6 +223,11 @@ export class BindingStore {
 
   has(sessionId) {
     return this.hasSnapshot(sessionId)
+  }
+
+  /** Snapshot entries for fork-parent matching (never includes half-written values). */
+  listBindings() {
+    return [...this.bindingMap.entries()]
   }
 
   async put(sessionId, record) {

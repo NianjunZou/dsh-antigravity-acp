@@ -79,7 +79,11 @@ test('client module registers expected slots/locale and cleans up completely on 
   plugin.apply(ctx)
   assert.equal(activeLocales.has('antigravityAcp'), true)
   assert.equal(activeDefinitions.has('antigravity-tool-activity'), true)
+  assert.equal(activeDefinitions.has('antigravity-plan'), true)
+  assert.equal(activeDefinitions.has('antigravity-commands'), true)
   assert.equal(activeSlots.has('conversation.chat.node:antigravity-tool-activity'), true)
+  assert.equal(activeSlots.has('conversation.chat.node:antigravity-plan'), true)
+  assert.equal(activeSlots.has('conversation.chat.node:antigravity-commands'), true)
   assert.equal(activeSlots.has('shell.overlay:antigravity-acp-legacy-takeover-confirm'), true)
   assert.equal(activeSlots.has('conversation.chat.node:tool-call'), false)
   assert.equal(activeSlots.has('conversation.composer.dock:usage'), false)
@@ -115,6 +119,28 @@ test('client module registers expected slots/locale and cleans up completely on 
   assert.equal(viewNode.kind, 'antigravity-tool-activity')
   assert.equal(viewNode.anchorSeq, 4)
   assert.equal(viewNode.visibility, 'visible')
+
+  const planDefinition = activeDefinitions.get('antigravity-plan')
+  const planEvent = {
+    type: 'plugin:antigravity-acp/plan', seq: 7, time: 8,
+    data: { v: 1, kind: 'entries', entries: [{ content: 'Step', status: 'in_progress' }] },
+  }
+  assert.equal(planDefinition.match(planEvent).id, 'antigravity-plan')
+  assert.equal(planDefinition.match({ type: 'plugin:antigravity-acp/tool-activity' }), null)
+  const planView = planDefinition.buildViewNode({
+    key: 'antigravity-plan:antigravity-plan', id: 'antigravity-plan', state: planEvent.data,
+    start: { event: planEvent, location: { kind: 'unresolved' } }, matches: [{ event: planEvent }],
+  })
+  assert.equal(planView.kind, 'antigravity-plan')
+  assert.equal(planView.anchorSeq, 7)
+
+  const commandsDefinition = activeDefinitions.get('antigravity-commands')
+  const commandsEvent = {
+    type: 'plugin:antigravity-acp/commands', seq: 9, time: 10,
+    data: { v: 1, count: 1, commands: [{ name: 'boost', description: 'Boost' }] },
+  }
+  assert.equal(commandsDefinition.match(commandsEvent).id, 'antigravity-commands')
+  assert.equal(commandsDefinition.start({}, { event: commandsEvent }).commands[0].name, 'boost')
 
   for (const dispose of effects) dispose?.()
   assert.equal(activeLocales.size, 0)

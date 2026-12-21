@@ -68,6 +68,7 @@ function attachStderrTail(error, tail) {
 export function acpArguments(config) {
   const args = ['acp']
   if (config.sandbox) args.push('--sandbox')
+  if (config.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions')
   return args
 }
 
@@ -131,6 +132,11 @@ export class AcpProcess {
 
   get supportsLoadSession() {
     return this.initializeResult?.agentCapabilities?.loadSession === true
+  }
+
+  get supportsSessionFork() {
+    const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities
+    return Boolean(capabilities && typeof capabilities === 'object' && Object.hasOwn(capabilities, 'fork'))
   }
 
   static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal }) {
@@ -284,6 +290,15 @@ export class AcpProcess {
   loadSession(sessionId, cwd, mcpServers = [], signal) {
     return this.#request(
       methods.agent.session.load,
+      { sessionId, cwd, mcpServers },
+      DEFAULT_REQUEST_TIMEOUT_MS,
+      signal,
+    )
+  }
+
+  forkSession(sessionId, cwd, mcpServers = [], signal) {
+    return this.#request(
+      'session/fork',
       { sessionId, cwd, mcpServers },
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
