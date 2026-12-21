@@ -9,6 +9,9 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 **DSH 兼容**：仅 `0.3.0-rc.4`（`engines.dsh = 0.3.0-rc.4`）。
 
 ### Added
+- **送达状态**：运行时状态新增 `delivery`（`sending` / `delivered` / `uncertain` / `not-delivered`），状态胶囊在结果不明或未送达时提示，诊断列表也展示；取消/失败时若已有活动但未确认游标则标记 uncertain，避免用户重复发送。
+- **设置页诊断摘要复制**：诊断区可一键复制（不含密钥的）会话摘要 JSON。
+- **danger-full-access 下的 allow_always 兜底**：agy 若只提供 allow_always 而没有 allow_once，仅在显式 danger-full-access 预设下选择 allow_always；普通 `/permission` 询问仍只映射 allow_once/reject_once。
 - **恢复/诊断 UX**：新增 `DiagnosticsService` 与本地路由 `GET/POST /api/antigravity-acp/diagnostics`（列 binding 摘要：agySessionId/cwd/模型/档位/agyHome/在线状态/最近错误；POST `reconnect` 重置实时进程但保留 binding；POST `recoverState` 用 binding 记录的旧 `agyHome` 重试）。设置页新增「Antigravity 会话诊断」区，可查看并操作。
 - **跨数据目录找回**：binding 新增可选 `agyHome`（创建时记录）；数据目录/HOME 变化后可用「用记录的旧数据目录重试」，下一次 `stream()` 会以旧 HOME 环境启动 agy 并 resume 原会话。
 - **权限决策审计**：`onPermission` 每次决策写入 `plugin:antigravity-acp/permission` 仅日志事件（toolName/toolKind/offeredKinds/selected/reason/preset/policy）；不改变现有 `allow_once` / `reject_once` 语义。

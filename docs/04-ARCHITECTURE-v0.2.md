@@ -391,4 +391,5 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - `agy-state.js`：`agyStateSnapshot()` → `{home, stateDir}`；创建 binding 时写 `agyHome`（可选 schema 字段）。
 - `DiagnosticsService`（`src/host/diagnostics.js`）：`DIAGNOSTICS_ROUTE` 本地 GET 列表 / POST `reconnect` / `recoverState`；`adapter.reconnectSession()` 关闭实时 session 保留 binding；`adapter.armRecordedStateRecovery()` 把旧 `agyHome` 放进 `pendingEnvOverrides`，下一次 `acquireSession` 传给 `NativeAcpSession.start` → `AcpProcess.start({envOverrides})` 合并到 spawn env。
 - `onPermissionDecision` 回调 → Adapter `#pluginRecordSink(agent, PERMISSION_EVENT, ...)` 写 `plugin:antigravity-acp/permission` 仅日志事件；`AcpProcess` 新增 `listSessions` / `closeSession` / `supportsSessionList` / `supportsSessionClose`。
-- 客户端设置页 `DiagnosticsSection` 调诊断路由展示会话并触发 reconnect/recoverState；`antigravity-commands` 支持筛选与复制；`antigravity-plan` 处理 `plan_removed`；工具活动 diff 保留有界 old/new 文本预览。
+- 运行时状态 `delivery`：prompt 开始 `sending`，binding 游标写入成功 `delivered`，失败且未确认按 `zeroActivity` 分 `uncertain` / `not-delivered`，状态胶囊与诊断列表展示。
+- 客户端设置页 `DiagnosticsSection` 调诊断路由展示会话并触发 reconnect/recoverState，支持复制摘要；`antigravity-commands` 支持筛选与复制；`antigravity-plan` 处理 `plan_removed`；工具活动 diff 保留有界 old/new 文本预览。
