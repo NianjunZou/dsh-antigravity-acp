@@ -385,3 +385,10 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - 新增 `tests/commands-plan.test.js`（快照规范化、去重、early commands、rc.4 `appendPluginRecord` 接受只读记录）；
 - 新增 `tests/fingerprint-resume.test.js`（改 `sandbox`/`stripHostProxyEnv`/`dangerouslySkipPermissions` 后同一 `agySessionId` resume）；
 - `tests/config-and-catalog.test.js` 更新 `dangerouslySkipPermissions` 开关/参数；`tests/legacy-takeover.test.js` payload 带不匹配 `launchFingerprint` 仍能接管；client 测试覆盖 3 个自有 chat node key。
+
+### 13.5 诊断/恢复与权限审计（后续增补）
+
+- `agy-state.js`：`agyStateSnapshot()` → `{home, stateDir}`；创建 binding 时写 `agyHome`（可选 schema 字段）。
+- `DiagnosticsService`（`src/host/diagnostics.js`）：`DIAGNOSTICS_ROUTE` 本地 GET 列表 / POST `reconnect` / `recoverState`；`adapter.reconnectSession()` 关闭实时 session 保留 binding；`adapter.armRecordedStateRecovery()` 把旧 `agyHome` 放进 `pendingEnvOverrides`，下一次 `acquireSession` 传给 `NativeAcpSession.start` → `AcpProcess.start({envOverrides})` 合并到 spawn env。
+- `onPermissionDecision` 回调 → Adapter `#pluginRecordSink(agent, PERMISSION_EVENT, ...)` 写 `plugin:antigravity-acp/permission` 仅日志事件；`AcpProcess` 新增 `listSessions` / `closeSession` / `supportsSessionList` / `supportsSessionClose`。
+- 客户端设置页 `DiagnosticsSection` 调诊断路由展示会话并触发 reconnect/recoverState；`antigravity-commands` 支持筛选与复制；`antigravity-plan` 处理 `plan_removed`；工具活动 diff 保留有界 old/new 文本预览。

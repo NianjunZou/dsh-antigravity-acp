@@ -9,6 +9,10 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 **DSH 兼容**：仅 `0.3.0-rc.4`（`engines.dsh = 0.3.0-rc.4`）。
 
 ### Added
+- **恢复/诊断 UX**：新增 `DiagnosticsService` 与本地路由 `GET/POST /api/antigravity-acp/diagnostics`（列 binding 摘要：agySessionId/cwd/模型/档位/agyHome/在线状态/最近错误；POST `reconnect` 重置实时进程但保留 binding；POST `recoverState` 用 binding 记录的旧 `agyHome` 重试）。设置页新增「Antigravity 会话诊断」区，可查看并操作。
+- **跨数据目录找回**：binding 新增可选 `agyHome`（创建时记录）；数据目录/HOME 变化后可用「用记录的旧数据目录重试」，下一次 `stream()` 会以旧 HOME 环境启动 agy 并 resume 原会话。
+- **权限决策审计**：`onPermission` 每次决策写入 `plugin:antigravity-acp/permission` 仅日志事件（toolName/toolKind/offeredKinds/selected/reason/preset/policy）；不改变现有 `allow_once` / `reject_once` 语义。
+- **agy session/list 与 session/close 协议方法**：`AcpProcess.listSessions` / `closeSession` 及 `supportsSessionList` / `supportsSessionClose` 能力查询。
 - **fork 精确切点保护**：agy 1.6.1 无 `cursor_update` / 历史 fork 游标，`session/fork` 只能整段复制父会话；新增 `#forkCutsAtLatestBoundary`，若 DSH fork 子会话继承 prefix 之后父会话还有 user/assistant message，则抛 `ACP_FORK_POINT_UNSUPPORTED`，只允许从最新状态 fork。
 - **DSH fork → agy `session/fork`**：新增 `fork-source.js` 与 `AcpProcess.forkSession` / `NativeAcpSession.start({forkFromSessionId})`；普通 fork 用继承 prefix 摘要匹配父 binding，侧聊用 `parentSession`，子 binding 记 `forkedFrom`，只转发新 prompt；无匹配返回 `ACP_FORK_SOURCE_NOT_FOUND`。
 - **工具活动 diff 预览**：`tool_call` 的 `diff` 内容在既有 path 之外保留有界的 `oldText` / `newText`（各 512B），展开详情即可看到；不改执行/审批路径。
@@ -21,6 +25,7 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 - **reasoning 档位失配的自动防护（取代手动「重新检查」）**：DSH `LlmRuntime.prepareCall` 会在调用 `stream()` 前用 `adapter.resolveModel().reasoning.efforts` 严格校验当前 Session 的 `reasoningEffort`，不匹配即抛 `UNSUPPORTED_REASONING_EFFORT`；该错误发生在 agent-loop `step/start` 之后，inbox claim 已结算，用户消息会被丢掉（问题会话 `session-ebe7153c…` 的 turn 74–76 三条消息即此）。现在 `adapter.prepareCall` 通过 `withDispatchCompatibleReasoning` 返回宽容档位集合（真实逐模型 efforts ∪ low/medium/high/xhigh/max/minimal/off，无档位模型也一样），让 DSH 预检放行；真正下发前由 `NativeAcpSession.applySelection` 按活会话的 `thought_level` 选项用 `resolveTargetEffort` 降级（新增 max/minimal/off 词表映射）。`resolveModel()` / 模型选择器仍保持逐模型精确。接管旧会话时依旧按目标模型目录校验/降级。移除上一轮加入的设置页「重新检查 ACP」按钮与 `/api/antigravity-acp/recheck` 路由（重新检查不是解决办法）。
 
 ### Changed
+- **worktree fork 支持**：父 binding 匹配不再要求 cwd 相同（工作树 fork 子会话的 cwd 会变化，靠继承 prefix 摘要匹配父会话），新 binding 记录新 cwd。
 - **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId`/cwd 关联；`sandbox` / `stripHostProxyEnv` / `dangerouslySkipPermissions` / `AGY_PATH` 等启动环境变化只重启进程并 resume 同一个 agy 会话；旧适配器 `launchFingerprint` 不参与接管比较（新增 `tests/fingerprint-resume.test.js` 与 takeover 测试覆盖）。
 - **文档：明确不接 DSH Agent Teams 任务板**：`team_task_*` 不在 `dsh_tools` 桥接白名单，`subagent` / `subagent_fork` 在永久屏蔽列表中；ACP 会话的团队开关只记录 `team/mode`，agy 主代理拿不到团队任务工具。会话内编排走 agy 自带的 Orchestrator（planner + executor）与原生子代理，跨模型家族用 `dsh_subagents`（可指定 `provider` / `model` / `reasoningEffort`）。
 - **插件详情页支持中文**：新增 `docs/DETAIL.zh.md`（`docs/DETAIL.md` 的中文版），`locale/zh.json` 的 `meta.detail` 指向它；DSH 设置页的插件详情在中文界面显示中文说明，不再回退英文 README。

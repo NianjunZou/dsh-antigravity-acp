@@ -14,6 +14,7 @@
 - **对话记录里的只读 ACP 工具活动**：把 `tool_call` / `tool_call_update` 合并成有界快照（状态、输入/输出摘要、diff 路径及有界的 old/new 文本预览、终端/会话引用、耗时），并以 `plugin:antigravity-acp/tool-activity` 仅日志（`ignorable`）会话事件记录。插件自己的 `antigravity-tool-activity` conversation node 渲染可折叠的只读行；轮次结束时仍未完成的调用显示为已中断。它从不发出 `tool-call` stream chunk，不进入模型上下文，也不覆盖 DSH 原生的 `tool-call` 节点。
 - **DSH 会话 fork**：agy 1.6.1 已公布 ACP `session/fork`。DSH 的 fork 子会话（普通 fork 或侧聊）会找到父 ACP binding，用父 agy 会话调用 `session/fork`，把子会话绑定到返回的新 agy session id，只转发新的 prompt。从非 ACP 或找不到父会话的 fork 会得到 `ACP_FORK_SOURCE_NOT_FOUND`，不会跨家族。
 - **原生命令目录与计划快照**：`available_commands_update` 与 `plan` / `plan_update` 会记录为有界的仅日志事件 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan`，并渲染成只读聊天卡（`antigravity-commands` / `antigravity-plan`）。目录仅供查阅：prompt 仍原样发给 agy，同名命令仍由 DSH 优先处理；卡片不进模型上下文，也不触发审批。
+- **诊断与数据目录恢复**：设置页的「Antigravity 会话诊断」列出绑定会话（binding 摘要、在线状态、最近错误、记录的 `agyHome`），可重新连接卡住的实时进程，或在 HOME/数据目录变化后按 binding 记录的旧 HOME 重试。每次 `onPermission` 决策写入 `plugin:antigravity-acp/permission` 审计记录。`session/list` / `session/close` 协议方法已实现。
 - **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联。修改 `sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`、`AGY_PATH` 或其他启动环境只会重启进程，下一次仍 resume 同一个 agy 会话；旧会话接管不比较旧插件的 `launchFingerprint`。
 - **可选免审批**：`dangerouslySkipPermissions`（默认关闭）会向 `agy acp` 传 `--dangerously-skip-permissions`，让 agy 自动批准它自己的工具权限请求；不开启时仍由 DSH `/permission` 预设通过 `onPermission` 裁决。
 
