@@ -207,6 +207,35 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   /**
+   * agy 1.6.1 advertises session/fork but no history cursor (cursor_update is
+   * never sent, and session/fork has no cursorId support we can rely on).
+   * Forking therefore copies the whole parent agy session. Only accept a DSH
+   * fork that cuts at the latest conversation state of the parent; an earlier
+   * cut would silently give the child a different context than DSH shows.
+   */
+  async #forkCutsAtLatestBoundary(parentSessionId, inheritedCount) {
+    let events
+    try {
+      const query = this.ctx.get?.('sessionQuery')
+      if (query?.readSession) {
+        const snapshot = await query.readSession(parentSessionId)
+        events = snapshot?.events
+      } else {
+        const liveSession = this.ctx.agents.get?.(parentSessionId)?.session
+        if (typeof liveSession?.readEvents === 'function') events = await liveSession.readEvents()
+      }
+    } catch {
+      return true
+    }
+    if (!Array.isArray(events)) return true
+    for (let index = inheritedCount; index < events.length; index += 1) {
+      const type = events[index]?.type
+      if (type === 'user/message' || type === 'assistant/message') return false
+    }
+    return true
+  }
+
+  /**
    * Resolve the agy parent binding for a DSH fork child. Ordinary DSH forks
    * do not carry parentSession, so the inherited prefix is matched against the
    * bound ACP sessions by the last inherited event(s). Side conversations do
@@ -237,7 +266,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const query = this.ctx.get?.('sessionQuery')
     for (const [candidateId, binding] of candidates) {
       if (parentSessionId) {
-        return { parentSessionId: candidateId, binding, ...cursor }
+        const latest = await this.#forkCutsAtLatestBoundary(candidateId, inheritedCount)
+        return { parentSessionId: candidateId, binding, ...cursor, ...(latest ? {} : { forkPointUnsupported: true }) }
       }
       let matched = false
       try {
@@ -259,7 +289,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       } catch {
         matched = false
       }
-      if (matched) return { parentSessionId: candidateId, binding, ...cursor }
+      if (matched) {
+        const latest = await this.#forkCutsAtLatestBoundary(candidateId, inheritedCount)
+        return { parentSessionId: candidateId, binding, ...cursor, ...(latest ? {} : { forkPointUnsupported: true }) }
+      }
     }
     return undefined
   }
@@ -682,6 +715,9 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     let forkSource
     if (!binding && inheritedForkCount(agent.session) !== undefined) {
       forkSource = await this.#resolveForkSource(agent, sessionId, cwd, isPromptMessage)
+      if (forkSource?.forkPointUnsupported) {
+        throw failure('agy session/fork has no history cursor and forks the whole parent session; this DSH fork cuts at an earlier point. Fork from the latest turn or start a new Session.', 'ACP_FORK_POINT_UNSUPPORTED')
+      }
       if (forkSource) {
         binding = {
           agySessionId: forkSource.binding.agySessionId,

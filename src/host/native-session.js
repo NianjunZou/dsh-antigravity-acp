@@ -296,7 +296,7 @@ export class NativeAcpSession {
     }
     if (params.update?.sessionUpdate === 'available_commands_update') this.#observeCommands(params.update)
     if (this.replaying) return
-    if (params.update?.sessionUpdate === 'plan' || params.update?.sessionUpdate === 'plan_update') this.#observePlan(params.update)
+    if (params.update?.sessionUpdate === 'plan' || params.update?.sessionUpdate === 'plan_update' || params.update?.sessionUpdate === 'plan_removed') this.#observePlan(params.update)
     this.activeUpdate?.(params)
   }
 
