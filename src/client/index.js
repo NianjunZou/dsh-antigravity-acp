@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
     const QUOTA_ROUTE = '/api/antigravity-acp/quota'
     const STATUS_ROUTE = '/api/antigravity-acp/status'
     const LEGACY_TAKEOVER_ROUTE = '/api/antigravity-acp/legacy-takeover'
+    const DIAGNOSTICS_ROUTE = '/api/antigravity-acp/diagnostics'
     const CLIENT_QUOTA_STALE_MS = 30 * 1000
     const TOOL_ACTIVITY_EVENT = 'plugin:antigravity-acp/tool-activity'
     const TOOL_ACTIVITY_KIND = 'antigravity-tool-activity'
@@ -126,6 +127,20 @@ window.__ModuleLoader__.load({
         legacyConfirmBusy: 'Taking over…',
         legacyConfirmFailed: 'Takeover failed: {message}',
         legacyConfirmDone: 'Sessions taken over.',
+        diagnosticsTitle: 'Antigravity sessions',
+        diagnosticsHint: 'Inspect bindings for Antigravity-bound sessions, reconnect a stuck live process, or retry with the data directory recorded when the binding was created.',
+        diagnosticsRefresh: 'Refresh',
+        diagnosticsEmpty: 'No Antigravity-bound sessions yet.',
+        diagnosticsReconnect: 'Reconnect',
+        diagnosticsReconnectBusy: 'Reconnecting…',
+        diagnosticsReconnectDone: 'Live process reset; the next message resumes this session.',
+        diagnosticsRecoverHome: 'Use recorded data directory',
+        diagnosticsRecoverDone: 'Will retry with the recorded data directory on the next message.',
+        diagnosticsError: 'Diagnostics failed: {message}',
+        diagnosticsModel: 'Model',
+        diagnosticsHomeChanged: 'data directory changed',
+        diagnosticsErrorCode: 'Last error',
+        diagnosticsLive: 'live',
         quotaTitle: 'Antigravity quota',
         quotaCardTitle: 'Account quota',
         quotaCardHint: 'Official agy usage --json with SWR disk cache (zero empty CLI sessions).',
@@ -223,6 +238,20 @@ window.__ModuleLoader__.load({
         legacyConfirmBusy: '正在接管…',
         legacyConfirmFailed: '接管失败：{message}',
         legacyConfirmDone: '已接管并切换。',
+        diagnosticsTitle: 'Antigravity 会话诊断',
+        diagnosticsHint: '查看 Antigravity 绑定会话，重置卡住的实时进程，或在数据目录变化后按 binding 记录的旧 HOME 重试。',
+        diagnosticsRefresh: '刷新',
+        diagnosticsEmpty: '还没有 Antigravity 绑定会话。',
+        diagnosticsReconnect: '重新连接',
+        diagnosticsReconnectBusy: '正在重连…',
+        diagnosticsReconnectDone: '实时进程已重置，下一条消息会恢复该会话。',
+        diagnosticsRecoverHome: '用记录的旧数据目录重试',
+        diagnosticsRecoverDone: '下一条消息会使用 binding 记录的旧 HOME 重试。',
+        diagnosticsError: '诊断失败：{message}',
+        diagnosticsModel: '模型',
+        diagnosticsHomeChanged: '数据目录已变化',
+        diagnosticsErrorCode: '最近错误',
+        diagnosticsLive: '在线',
         quotaTitle: 'Antigravity 配额',
         quotaCardTitle: '账户配额',
         quotaCardHint: '官方 agy usage --json + 磁盘 SWR 缓存，秒开且不产生空 CLI 会话。',
@@ -293,6 +322,17 @@ window.__ModuleLoader__.load({
         }
       }
       return LEGACY_TAKEOVER_ROUTE
+    }
+
+    function diagnosticsUrl() {
+      if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI) {
+        try {
+          return new URL(DIAGNOSTICS_ROUTE, document.baseURI).toString()
+        } catch {
+          return DIAGNOSTICS_ROUTE
+        }
+      }
+      return DIAGNOSTICS_ROUTE
     }
 
     function createQuotaStore() {
@@ -810,6 +850,68 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DiagnosticsSection({ t }) {
+      const [state, setState] = React.useState({ status: 'loading', sessions: [], error: '', busy: '', notice: '' })
+      const load = React.useCallback(async () => {
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(diagnosticsUrl(), { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' } })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          setState(prev => ({ ...prev, status: 'ready', sessions: Array.isArray(payload.value?.sessions) ? payload.value.sessions : [], error: '' }))
+        } catch (error) {
+          setState(prev => ({ ...prev, status: 'error', error: String(error?.message ?? error) }))
+        }
+      }, [])
+      React.useEffect(() => { void load() }, [load])
+      const act = async (sessionId, action, doneKey) => {
+        setState(prev => ({ ...prev, busy: `${action}:${sessionId}`, notice: '' }))
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(diagnosticsUrl(), {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ sessionId, action }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          setState(prev => ({ ...prev, busy: '', notice: t(doneKey) }))
+          await load()
+        } catch (error) {
+          setState(prev => ({ ...prev, busy: '', error: t('diagnosticsError', { message: String(error?.message ?? error) }) }))
+        }
+      }
+      return h('section', { style: { marginTop: '18px', paddingTop: '14px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+          h('h3', { style: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } }, t('diagnosticsTitle')),
+          h('button', { type: 'button', onClick: () => { void load() }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsRefresh')),
+        ),
+        h('p', { style: { margin: '4px 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsHint')),
+        state.error ? h('p', { role: 'alert', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error) : null,
+        state.notice ? h('p', { role: 'status', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, state.notice) : null,
+        state.status === 'ready' && state.sessions.length === 0
+          ? h('p', { style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsEmpty'))
+          : null,
+        state.status === 'ready'
+          ? state.sessions.map(item => h('div', { key: item.sessionId, style: { margin: '6px 0', padding: '6px 8px', border: '0.5px solid var(--dsw-alias-border-l2)', borderRadius: 'var(--dsw-radius-md, 8px)', fontSize: '12px', lineHeight: '18px' } },
+              h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+                h('code', { style: { color: 'var(--dsw-alias-label-primary)' } }, item.sessionId),
+                item.hasLiveSession ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('diagnosticsLive')) : null,
+                item.lastErrorCode ? h('span', { role: 'status', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `${t('diagnosticsErrorCode')}: ${item.lastErrorCode}`) : null,
+                item.homeChanged ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('diagnosticsHomeChanged')) : null,
+              ),
+              h('div', { style: { color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, `${t('diagnosticsModel')}: ${item.lastAgyModel ?? '—'}${item.lastReasoningEffort ? ` / ${item.lastReasoningEffort}` : ''} · ${item.cwd ?? ''}`),
+              h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' } },
+                h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'reconnect', 'diagnosticsReconnectDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, state.busy === `reconnect:${item.sessionId}` ? t('diagnosticsReconnectBusy') : t('diagnosticsReconnect')),
+                item.homeChanged ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'recoverState', 'diagnosticsRecoverDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsRecoverHome')) : null,
+              ),
+            ))
+          : null,
+      )
+    }
+
     function LegacyTakeoverConfirm({ t }) {
       const [state, setState] = React.useState({ status: 'loading', items: [], error: '', busy: false, hidden: false })
 
@@ -941,6 +1043,7 @@ window.__ModuleLoader__.load({
         props.quota ? h(QuotaCard, { quota: props.quota, t }) : null,
         content,
         h(LegacyTakeoverSection, { t }),
+        h(DiagnosticsSection, { t }),
       )
     }
 

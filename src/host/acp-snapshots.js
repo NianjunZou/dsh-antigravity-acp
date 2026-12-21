@@ -2,6 +2,7 @@
 
 export const COMMANDS_EVENT = 'plugin:antigravity-acp/commands'
 export const PLAN_EVENT = 'plugin:antigravity-acp/plan'
+export const PERMISSION_EVENT = 'plugin:antigravity-acp/permission'
 export const NATIVE_SNAPSHOT_VERSION = 1
 
 const MAX_COMMANDS = 200

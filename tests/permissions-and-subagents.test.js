@@ -474,3 +474,18 @@ test('Case 7: utility() is rejected with ACP_UTILITY_DISABLED and /compact [focu
     await store.close()
   }
 })
+
+test('permission decisions are reported for audit (offered kinds, selected kind, preset/policy) without changing outcome', async () => {
+  const env = createPermSession({ preset: 'danger-full-access', policy: 'never' })
+  const seen = []
+  env.session.onPermissionDecision = decision => seen.push(decision)
+  const result = await env.session.onPermission(permReq('execute', 'Run tests'))
+  assert.deepEqual(result, { outcome: { outcome: 'selected', optionId: 'allow-1' } })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].selected, 'allow_once')
+  assert.deepEqual(seen[0].offeredKinds, ['allow_once', 'reject_once'])
+  assert.equal(seen[0].reason, 'preset-danger-full-access')
+  assert.equal(seen[0].preset, 'danger-full-access')
+  assert.equal(seen[0].policy, 'never')
+  assert.equal(seen[0].toolName, 'Run tests')
+})

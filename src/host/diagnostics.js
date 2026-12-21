@@ -1,0 +1,93 @@
+import { currentAgyHome } from './agy-state.js'
+import { isLocalDeployment } from './deployment.js'
+
+export const DIAGNOSTICS_ROUTE = '/api/antigravity-acp/diagnostics'
+
+/**
+ * Localhost-only read/diagnostic endpoints for Antigravity-bound sessions.
+ * Lists binding state without secrets and can drop the live ACP process
+ * (keeping the binding) or retry with the HOME recorded at binding creation.
+ */
+export class DiagnosticsService {
+  constructor(ctx, { store, adapter, statusService } = {}) {
+    this.ctx = ctx
+    this.store = store
+    this.adapter = adapter
+    this.statusService = statusService
+    this.disposed = false
+  }
+
+  async list() {
+    const entries = typeof this.store?.listBindings === 'function' ? this.store.listBindings() : []
+    const home = currentAgyHome()
+    return entries.map(([sessionId, binding]) => {
+      const status = this.statusService?.getSnapshot?.(sessionId)
+      return {
+        sessionId,
+        agySessionId: binding?.agySessionId ?? null,
+        cwd: binding?.cwd ?? null,
+        forwardedUserCount: binding?.forwardedUserCount ?? 0,
+        lastAgyModel: binding?.lastAgyModel ?? null,
+        lastReasoningEffort: binding?.lastReasoningEffort ?? null,
+        agyHome: binding?.agyHome ?? null,
+        currentAgyHome: home,
+        homeChanged: Boolean(binding?.agyHome && binding.agyHome !== home),
+        hasLiveSession: Boolean(this.adapter?.sessions?.has?.(sessionId)),
+        phase: status?.phase ?? 'idle',
+        lastErrorCode: status?.lastErrorCode ?? null,
+        legacyTakeover: Boolean(binding?.legacyTakeover),
+        forkedFrom: binding?.forkedFrom ? { sessionId: binding.forkedFrom.sessionId ?? null, agySessionId: binding.forkedFrom.agySessionId ?? null } : null,
+        updatedAt: binding?.updatedAt ?? null,
+      }
+    })
+  }
+
+  async handleRequest(request) {
+    if (this.disposed) {
+      return Response.json({ ok: false, code: 'ACP_DISPOSED', message: 'Diagnostics service has been disposed.' }, { status: 503 })
+    }
+    if (!isLocalDeployment(this.ctx)) {
+      return Response.json(
+        { ok: false, code: 'ACP_NON_LOCALHOST_DISABLED', message: 'Diagnostics is only available on localhost DSH deployments.' },
+        { status: 403, headers: { 'cache-control': 'no-store' } },
+      )
+    }
+    try {
+      if (request.method === 'GET') {
+        return Response.json({ ok: true, value: { sessions: await this.list(), currentAgyHome: currentAgyHome() } }, { headers: { 'cache-control': 'no-store' } })
+      }
+      if (request.method !== 'POST') {
+        return Response.json({ ok: false, code: 'DIAGNOSTICS_BAD_REQUEST', message: 'Use GET or POST.' }, { status: 405 })
+      }
+      let body
+      try { body = await request.json() } catch { body = undefined }
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+      if (!sessionId) {
+        return Response.json({ ok: false, code: 'DIAGNOSTICS_BAD_REQUEST', message: 'sessionId is required.' }, { status: 400 })
+      }
+      const binding = this.store?.get?.(sessionId)
+      if (!binding) {
+        return Response.json({ ok: false, code: 'DIAGNOSTICS_SESSION_NOT_FOUND', message: 'No Antigravity binding for this session.' }, { status: 404 })
+      }
+      if (body?.action === 'reconnect') {
+        const value = await this.adapter.reconnectSession(sessionId)
+        return Response.json({ ok: true, value }, { headers: { 'cache-control': 'no-store' } })
+      }
+      if (body?.action === 'recoverState') {
+        const armed = this.adapter.armRecordedStateRecovery(sessionId)
+        const value = await this.adapter.reconnectSession(sessionId)
+        return Response.json({ ok: true, value: { ...value, armed } }, { headers: { 'cache-control': 'no-store' } })
+      }
+      return Response.json({ ok: false, code: 'DIAGNOSTICS_BAD_REQUEST', message: 'Unknown action.' }, { status: 400 })
+    } catch (error) {
+      return Response.json(
+        { ok: false, code: error?.code ?? 'DIAGNOSTICS_FAILED', message: String(error?.message ?? error) },
+        { status: 500, headers: { 'cache-control': 'no-store' } },
+      )
+    }
+  }
+
+  dispose() {
+    this.disposed = true
+  }
+}

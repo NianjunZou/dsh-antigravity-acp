@@ -308,3 +308,31 @@ test('an earlier DSH fork cut is rejected because agy session/fork only forks th
     await adapter.dispose()
   }
 })
+
+test('a worktree fork with a new cwd still matches its parent binding by inherited prefix', async () => {
+  const h = createForkHarness()
+  h.ctx.workingDirectory = { get: () => '/repo/worktree-new' }
+  const starts = []
+  const originalStart = NativeAcpSession.start
+  NativeAcpSession.start = async params => {
+    starts.push(params)
+    return {
+      sessionId: 'agy-worktree-fork', configOptions: [], promptCapabilities: { image: true },
+      process: { stderrTail: '' }, disconnected: undefined, staleAfterSleep: false,
+      async applySelection() {}, async *prompt() {}, async close() {}, async forceClose() {},
+    }
+  }
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), h.ctx, h.store, { sessionIdleTtlMs: 0 })
+  try {
+    for await (const _chunk of adapter.stream({
+      provider: PROVIDER, model: 'gemini-4-neon', reasoningEffort: 'medium',
+      sessionId: h.childId, messages: h.messages,
+    })) { /* drain */ }
+    assert.equal(starts[0].forkFromSessionId, 'agy-parent')
+    assert.equal(starts[0].cwd, '/repo/worktree-new')
+    assert.equal(h.bindings.get(h.childId).cwd, '/repo/worktree-new')
+  } finally {
+    NativeAcpSession.start = originalStart
+    await adapter.dispose()
+  }
+})
