@@ -26,6 +26,7 @@
 - DSH 回退（rewind）**不支持** Antigravity 绑定的会话：它只会遮蔽 DSH 的对话记录，无法回退 agy 上下文。插件会重新锚定 binding 游标，让同一个 agy 会话可继续使用，并在输入框状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 的上下文本身没有回退。
 - 其他插件（如 `@zaimokuza/dsh-acp-adapter`）留下的旧 Antigravity ACP 会话会被只读识别（读取旧 sidecar bindings）。首次接管会弹出一次确认（shell overlay）；确认后，该会话切换到 Antigravity ACP，并可继续使用原 agy 会话，不再重复提示。没有设置项。
 - agy 的 `mode`（`default` / `accept-edits` / `auto` / `plan`）有意不暴露；审批控制仍由 DSH `/permission` 预设或显式的 `dangerouslySkipPermissions` 启动参数决定。
+- 从 DSH 较早轮次 fork 会被 `ACP_FORK_POINT_UNSUPPORTED` 拒绝：agy 1.6.1 的 `session/fork` 没有历史游标，会整段复制父会话，所以只支持从父会话最新状态 fork。
 - 开启 `dangerouslySkipPermissions` 后，agy 原生工具的权限请求会绕过 DSH `/permission` 审查；DSH 工具仍经过 DSH 审批/沙箱。
 - **不桥接 DSH Agent Teams**：DSH 的「开启智能体团队协作」开关只会记录 `team/mode`；插件不会把 `team_task_*`（以及 DSH 原生 `subagent` / `subagent_fork`）暴露给 agy。会话内编排请用 agy 自带的 Orchestrator 模型（planner + executor 配对）与其原生子代理；跨模型家族委派用 `dsh_subagents`（`start_subagent` 支持 `provider` / `model` / `reasoningEffort`）。
 

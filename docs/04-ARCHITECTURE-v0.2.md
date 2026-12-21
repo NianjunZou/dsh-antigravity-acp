@@ -364,6 +364,7 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - `fork-source.js`：`inheritedForkCount(session)`（`header.isSeeded && inheritedEventCount > 0`）、`forkPromptCursor(events)`（继承 prefix 内的 prompt 计数 + lastPromptId）、`forkEventDigest` / `forkPrefixMatches`（比对最后 1–2 个继承事件）。
 - `adapter.#resolveForkSource()`：有 `header.parentSession`（侧聊）直接查 binding；普通 fork 用 `sessionQuery.readEvent` 对 `store.listBindings()` 的候选逐个比对继承 prefix 摘要。命中后构造临时 cursor binding，`acquireSession({ forkFromSessionId })` → `NativeAcpSession.start` 调 `session/fork` → 写真实 `agySessionId`、`forkedFrom`，随后只转发新 prompt。无匹配抛 `ACP_FORK_SOURCE_NOT_FOUND`。
 - 新 binding 字段 `forkedFrom` 为可选 schema 字段（version 仍 1）。
+- agy 1.6.1 不发送 `cursor_update`，`session/fork` 没有历史 cursor：`#forkCutsAtLatestBoundary` 读父会话事件，若继承 prefix 之后还有 `user/message` / `assistant/message` 则抛 `ACP_FORK_POINT_UNSUPPORTED`，只允许从最新状态 fork。
 
 ### 13.2 原生命令与计划只读快照
 

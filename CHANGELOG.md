@@ -9,7 +9,9 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 **DSH 兼容**：仅 `0.3.0-rc.4`（`engines.dsh = 0.3.0-rc.4`）。
 
 ### Added
+- **fork 精确切点保护**：agy 1.6.1 无 `cursor_update` / 历史 fork 游标，`session/fork` 只能整段复制父会话；新增 `#forkCutsAtLatestBoundary`，若 DSH fork 子会话继承 prefix 之后父会话还有 user/assistant message，则抛 `ACP_FORK_POINT_UNSUPPORTED`，只允许从最新状态 fork。
 - **DSH fork → agy `session/fork`**：新增 `fork-source.js` 与 `AcpProcess.forkSession` / `NativeAcpSession.start({forkFromSessionId})`；普通 fork 用继承 prefix 摘要匹配父 binding，侧聊用 `parentSession`，子 binding 记 `forkedFrom`，只转发新 prompt；无匹配返回 `ACP_FORK_SOURCE_NOT_FOUND`。
+- **命令卡可搜索/复制 + plan_removed**：`antigravity-commands` 卡新增过滤框与点击复制 `/name`；`plan_removed` 会清空 `antigravity-plan` 卡。
 - **agy 原生命令与计划只读快照**：`available_commands_update` / `plan` / `plan_update` 写入 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志事件，新增 `antigravity-commands` / `antigravity-plan` 只读 conversation node（可折叠、刷新可回看，不进模型上下文）。
 - **`dangerouslySkipPermissions` 配置**：默认关闭；显式开启才向 `agy acp` 传 `--dangerously-skip-permissions`（自动批准 agy 自身工具请求，绕过 DSH `/permission` 对该类工具的裁决）。
 - **ACP 工具活动只读可见性**：新增 `ToolActivityTracker`，把 ACP `tool_call` / `tool_call_update` 合并为有界完整展示快照（title/name/kind/status、输入输出摘要、content、locations、exitCode、耗时），以 `appendPluginRecord` 写 `plugin:antigravity-acp/tool-activity` 仅日志记录（自动 `ignorable:true`，不进 surface/模型上下文）。Client 注册自有 `antigravity-tool-activity` ConversationNodeDefinition 与 `conversation.chat.node` 新 key，渲染可折叠的只读工具活动行；turn 结束仍未到终态的工具以 `ended:true` 显示「已中断」。**不发** `tool-call` StreamChunk、不 shadow 原生 `tool-call` 节点、不改审批/模型切换/看门狗。
