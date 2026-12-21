@@ -2,7 +2,7 @@
 
 Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harness `0.3.0-rc.4`.
 
-专为 **DeepSeek Harness (DSH)** 打造的 **`agy acp` 专精轻量插件（`v0.3.0-rc.4.1`）**：通过官方 `agy acp`（JSON-RPC stdio）复用本机登录态与原生工具/技能，提供非阻塞 SWR 模型目录、合盖休眠自愈与双段看门狗、DSH 原生 `/permission` 动态权限裁决、DSH fork 到 agy `session/fork` 的会话分叉、agy 原生命令目录与计划只读卡片、可选 `--dangerously-skip-permissions` 免审批、单一 `dsh_subagents` 全模型路由、SWR 配额胶囊、零侵入运行态/真实用量统计，以及会话内只读的 ACP 工具活动记录。
+专为 **DeepSeek Harness (DSH)** 打造的 **`agy acp` 专精轻量插件（`v0.3.0-rc.4.1`）**：通过官方 `agy acp`（JSON-RPC stdio）复用本机登录态与原生工具/技能，提供非阻塞 SWR 模型目录、合盖休眠自愈与双段看门狗、DSH 原生 `/permission` 动态权限裁决、DSH fork 到 agy `session/fork` 的会话分叉、agy 原生命令目录与计划只读卡片、默认开启（可关）的 `--dangerously-skip-permissions` agy 免审批、单一 `dsh_subagents` 全模型路由、SWR 配额胶囊、零侵入运行态/真实用量统计，以及会话内只读的 ACP 工具活动记录。
 
 ## 版本与 DSH 兼容
 

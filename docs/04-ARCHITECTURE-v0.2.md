@@ -375,7 +375,7 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 
 ### 13.3 免审批与无启动指纹
 
-- `Config.dangerouslySkipPermissions`（默认 false）→ `acpArguments` 追加 `--dangerously-skip-permissions`；`RESTART_CONFIG_KEYS` 包含它，改值只重启进程，binding 保留。
+- `Config.dangerouslySkipPermissions`（默认 true）→ `acpArguments` 追加 `--dangerously-skip-permissions`；`RESTART_CONFIG_KEYS` 包含它，改值只重启进程，binding 保留。显式 false 时不传参数。
 - 没有任何 launch/env 指纹比较；`syncConfig` 不删 binding；`resumeSession` 失败按既有 `loadSession` 回退与 `lastSummary` 提示。
 - 旧插件 `launchFingerprint` 只在其 sidecar；`legacy-takeover` 不比较它。
 
