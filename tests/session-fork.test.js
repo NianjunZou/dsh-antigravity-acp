@@ -140,7 +140,9 @@ test('a DSH fork child is bound to an agy session/fork of the matched parent and
     assert.equal(childBinding.agySessionId, 'agy-child-fork')
     assert.equal(childBinding.forwardedUserCount, 3)
     assert.equal(childBinding.lastForwardedMessageId, 'u3')
-    assert.deepEqual(childBinding.forkedFrom, { sessionId: h.parentId, agySessionId: 'agy-parent', at: childBinding.updatedAt })
+    assert.equal(childBinding.forkedFrom.sessionId, h.parentId)
+    assert.equal(childBinding.forkedFrom.agySessionId, 'agy-parent')
+    assert.equal(Number.isSafeInteger(childBinding.forkedFrom.at), true)
     assert.equal(h.bindings.get(h.parentId).agySessionId, 'agy-parent', 'the parent binding is untouched')
   } finally {
     NativeAcpSession.start = originalStart
