@@ -38,7 +38,8 @@ import {
   rebaseBindingAfterRewind,
   resolvePendingMessages,
 } from './model-utils.js'
-import { COMMANDS_EVENT, PLAN_EVENT } from './acp-snapshots.js'
+import { COMMANDS_EVENT, PERMISSION_EVENT, PLAN_EVENT } from './acp-snapshots.js'
+import { currentAgyHome } from './agy-state.js'
 import { forkPrefixMatches, forkPromptCursor, inheritedForkCount } from './fork-source.js'
 import { NativeAcpSession } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
@@ -133,6 +134,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.catalogStale = false
     this.incompleteReconnectAt = 0
     this.discovery = undefined
+    this.pendingEnvOverrides = new Map()
     this.configGeneration = 0
     this.lastConfig = snapshotConfig(config)
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
@@ -258,7 +260,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       const entries = typeof this.store.listBindings === 'function' ? this.store.listBindings() : []
       for (const [candidateId, binding] of entries) {
         if (candidateId === sessionId || !binding?.agySessionId) continue
-        if (binding.cwd && binding.cwd !== cwd) continue
+        // A worktree fork legitimately starts the child in a different cwd
+        // than the parent binding; the inherited prefix is the identity check.
         candidates.push([candidateId, binding])
       }
     }
@@ -295,6 +298,28 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       }
     }
     return undefined
+  }
+
+  /** Diagnostics: close the live ACP process for one session but keep its binding. */
+  async reconnectSession(sessionId) {
+    const session = this.sessions.get(sessionId)
+    this.sessions.delete(sessionId)
+    this.sessionMeta.delete(sessionId)
+    this.clearIdleTimer(sessionId)
+    if (session) await (session.forceClose?.() ?? session.close?.())
+    return { sessionId, hadLiveSession: Boolean(session), binding: Boolean(await this.store.get(sessionId)) }
+  }
+
+  /**
+   * Diagnostics: retry the next stream of this session with the HOME recorded
+   * when the binding was created. Returns false when no recorded home differs.
+   */
+  armRecordedStateRecovery(sessionId) {
+    const binding = this.store?.snapshotBinding?.(sessionId) ?? this.store?.get?.(sessionId)
+    if (!binding?.agyHome) return { armed: false, reason: 'no-recorded-home' }
+    if (binding.agyHome === currentAgyHome()) return { armed: false, reason: 'home-unchanged', home: binding.agyHome }
+    this.pendingEnvOverrides.set(sessionId, { HOME: binding.agyHome })
+    return { armed: true, home: binding.agyHome }
   }
 
   providerInfo(provider) {
@@ -825,6 +850,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           agySessionId: session.sessionId,
           cwd,
           forwardedUserCount: 0,
+          agyHome: currentAgyHome(),
           updatedAt: this.now(),
         }
         await this.store.put(sessionId, binding)
@@ -970,6 +996,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal, forkFromSessionId }) {
+    const envOverrides = this.pendingEnvOverrides.get(sessionId)
+    this.pendingEnvOverrides.delete(sessionId)
     let session = this.sessions.get(sessionId)
     if (!session?.process || session.disconnected || session.staleAfterSleep) {
       if (session) {
@@ -991,6 +1019,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           cwd,
           sessionId: forkFromSessionId ? undefined : binding?.agySessionId,
           ...(forkFromSessionId ? { forkFromSessionId } : {}),
+          ...(envOverrides ? { envOverrides } : {}),
           bridges,
           firstActivityTimeoutMs: this.firstActivityTimeoutMs,
           stallTimeoutMs: this.stallTimeoutMs,
@@ -1002,6 +1031,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           onToolActivity: this.#toolActivitySink(agent),
           onCommandsSnapshot: this.#pluginRecordSink(agent, COMMANDS_EVENT, 'commands snapshot'),
           onPlanSnapshot: this.#pluginRecordSink(agent, PLAN_EVENT, 'plan snapshot'),
+          onPermissionDecision: this.#pluginRecordSink(agent, PERMISSION_EVENT, 'permission decision'),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
           onDisconnect: exitedSession => {

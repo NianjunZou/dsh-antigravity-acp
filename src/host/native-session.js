@@ -45,7 +45,7 @@ export class NativeAcpSession {
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd,
-    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, estimateMessage, logger,
+    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
@@ -68,6 +68,7 @@ export class NativeAcpSession {
     this.onToolActivity = onToolActivity
     this.onCommandsSnapshot = onCommandsSnapshot
     this.onPlanSnapshot = onPlanSnapshot
+    this.onPermissionDecision = onPermissionDecision
     this.lastCommandsKey = ''
     this.lastPlanKey = ''
     this.estimateMessage = estimateMessage
@@ -169,8 +170,8 @@ export class NativeAcpSession {
   }
 
   static async start({
-    runtime, config, ctx, agent, approval, cwd, sessionId, forkFromSessionId,
-    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, estimateMessage, logger,
+    runtime, config, ctx, agent, approval, cwd, sessionId, forkFromSessionId, envOverrides,
+    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
@@ -185,6 +186,7 @@ export class NativeAcpSession {
         config,
         cwd,
         signal,
+        ...(envOverrides ? { envOverrides } : {}),
         onUpdate: params => {
           if (replaying) {
             if (params?.sessionId === sessionId
@@ -266,6 +268,7 @@ export class NativeAcpSession {
         onToolActivity,
         onCommandsSnapshot,
         onPlanSnapshot,
+        onPermissionDecision,
         estimateMessage,
         logger,
         firstActivityTimeoutMs,
@@ -318,27 +321,46 @@ export class NativeAcpSession {
 
     const preset = this.ctx?.get?.('permissionPresets')?.current?.(this.agent?.session)
     const policy = this.approval?.overrideOf?.(this.agent?.session) ?? this.approval?.config?.policy ?? 'ask'
+    const offeredKinds = [...new Set((Array.isArray(request.options) ? request.options : []).map(option => option?.kind).filter(Boolean))]
+    const respond = (kind, reason) => {
+      const option = kind && request.options?.find(candidate => candidate.kind === kind)
+      try {
+        this.onPermissionDecision?.({
+          v: 1,
+          toolName: String(request.toolCall?.title ?? request.toolCall?.kind ?? 'antigravity').slice(0, 120),
+          toolKind: String(request.toolCall?.kind ?? '').slice(0, 40) || null,
+          offeredKinds,
+          selected: option?.kind ?? 'cancelled',
+          reason,
+          preset: preset ?? null,
+          policy,
+        })
+      } catch {
+        // Audit logging is best-effort and must never change the permission decision.
+      }
+      return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelledPermission
+    }
 
     this.receivedAnyActivity = true
     this.hasSideEffects = true
     this.lastActivityAt = this.now()
 
     if (preset === 'danger-full-access') {
-      return selectOption('allow_once')
+      return respond('allow_once', 'preset-danger-full-access')
     }
 
     if (preset === 'read-only') {
       const kind = String(request.toolCall?.kind ?? '').trim().toLowerCase()
       if (kind === 'read' || kind === 'search') {
-        return selectOption('allow_once')
+        return respond('allow_once', 'preset-read-only-allowed')
       }
       this.permissionDenied = true
-      return selectOption('reject_once')
+      return respond('reject_once', 'preset-read-only-denied')
     }
 
     if (policy === 'never') {
       this.permissionDenied = true
-      return selectOption('reject_once')
+      return respond('reject_once', 'policy-never')
     }
 
     this.pendingPermissions += 1
@@ -350,12 +372,12 @@ export class NativeAcpSession {
         reason: buildPermissionReason(request.toolCall),
         signal: combinedSignal,
       })
-      if (this.activeUpdate !== update || combinedSignal.aborted) return cancelledPermission
-      if (outcome === 'allowed-once') return selectOption('allow_once')
+      if (this.activeUpdate !== update || combinedSignal.aborted) return respond(undefined, 'cancelled-stale')
+      if (outcome === 'allowed-once') return respond('allow_once', 'approved-once')
       this.permissionDenied = true
-      return selectOption('reject_once')
+      return respond('reject_once', 'denied')
     } catch {
-      return cancelledPermission
+      return respond(undefined, 'cancelled-error')
     } finally {
       this.pendingPermissions = Math.max(0, this.pendingPermissions - 1)
       this.lastActivityAt = this.now()

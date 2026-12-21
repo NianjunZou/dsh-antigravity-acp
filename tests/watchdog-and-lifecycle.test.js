@@ -949,6 +949,7 @@ test('Case 6: hot-reload converges discover(), quotaService, and hung sessions b
   const h1 = makeHotReloadCtx()
   await apply(h1.ctx, {})
   assert.equal(storageDomain.openDomains.has(bindingDomain.name), true)
+  assert.equal(typeof h1.ctx._routes?.['/api/antigravity-acp/diagnostics']?.fetch, 'function', 'diagnostics route must be registered')
   assert.equal(storageDomain.openDomains.has(modelContextDomain.name), true)
 
   // Verify utility() requests (purpose !== undefined or sessionId === undefined) are rejected immediately without spawning.

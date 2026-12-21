@@ -139,7 +139,15 @@ export class AcpProcess {
     return Boolean(capabilities && typeof capabilities === 'object' && Object.hasOwn(capabilities, 'fork'))
   }
 
-  static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal }) {
+  get supportsSessionList() {
+    return Boolean(this.initializeResult?.agentCapabilities?.sessionCapabilities?.list)
+  }
+
+  get supportsSessionClose() {
+    return Boolean(this.initializeResult?.agentCapabilities?.sessionCapabilities?.close)
+  }
+
+  static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal, envOverrides }) {
     if (signal?.aborted) {
       throw new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.')
     }
@@ -148,7 +156,10 @@ export class AcpProcess {
       throw new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.')
     }
     const args = acpArguments(config)
-    const env = buildSubprocessEnv(config)
+    let env = buildSubprocessEnv(config)
+    if (envOverrides && typeof envOverrides === 'object') {
+      env = { ...(env ?? process.env), ...envOverrides }
+    }
     const child = runtime.spawn({
       argv: [executable, ...args],
       cwd,
@@ -303,6 +314,14 @@ export class AcpProcess {
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
+  }
+
+  listSessions({ cwd, cursor } = {}, signal) {
+    return this.#request('session/list', { cwd: cwd ?? null, cursor: cursor ?? null }, DEFAULT_REQUEST_TIMEOUT_MS, signal)
+  }
+
+  closeSession(sessionId, signal) {
+    return this.#request('session/close', { sessionId }, DEFAULT_REQUEST_TIMEOUT_MS, signal)
   }
 
   setConfigOption(sessionId, configId, value, signal) {

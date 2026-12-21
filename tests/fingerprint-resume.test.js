@@ -67,6 +67,7 @@ test('changing launch env/config preserves the binding and resumes the same agyS
     assert.equal(starts[0].sessionId, undefined)
     assert.equal(starts[0].config.sandbox, false)
     assert.equal(bindings.get(sessionId).agySessionId, 'agy-fp-1')
+    assert.ok(bindings.get(sessionId).agyHome, 'binding records the agy data-directory home')
 
     // Simulate changing launch-environment parameters: sandbox, proxy stripping,
     // and the dangerous permission flag. The process must restart with the new
