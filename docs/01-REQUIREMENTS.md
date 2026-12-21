@@ -89,5 +89,5 @@ updated: 2026-12-18
 
 - **DSH fork 接入 agy session/fork**：fork 子会话（`isSeeded` + `inheritedEventCount`）在首次 `stream()` 时找到父 ACP binding，调用 ACP `session/fork` 建立子 binding（`forkedFrom`），游标设为继承的 prompt 数，只转发新 prompt；找不到父会话返回 `ACP_FORK_SOURCE_NOT_FOUND`，不跨家族。
 - **原生命令与计划只读快照**：agy 的 `available_commands_update` 与 `plan` / `plan_update` 记录为 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志事件，并用自有只读节点 `antigravity-commands` / `antigravity-plan` 展示；prompt 原样交给 agy，不拦截同名 DSH 命令、不进模型上下文、不触发审批。
-- **显式 dangerous 免审批配置**：`Config.dangerouslySkipPermissions`（默认关闭）为 true 时 `acpArguments` 才追加 `--dangerously-skip-permissions`；关闭时仍由 DSH `/permission` 的 `onPermission` 裁决。`agy` 的 `mode` 选项有意不暴露。
+- **默认 dangerous 免审批配置**：`Config.dangerouslySkipPermissions` 默认 true，`acpArguments` 追加 `--dangerously-skip-permissions`；显式设为 false 时不传，由 DSH `/permission` 的 `onPermission` 裁决。`agy` 的 `mode` 选项有意不暴露。
 - **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联；`sandbox` / `stripHostProxyEnv` / `dangerouslySkipPermissions` / `AGY_PATH` 等启动环境变化只重启进程、resume 同一个 agy 会话；旧适配器 `launchFingerprint` 不参与接管比较。
