@@ -69,7 +69,7 @@ window.__ModuleLoader__.load({
         stripHostProxyEnv: 'Strip inherited proxy env vars',
         stripHostProxyEnvHint: 'Clear HTTP_PROXY / HTTPS_PROXY when launching agy. Enable this when using Clash TUN to avoid region errors.',
         dangerouslySkipPermissions: 'Skip agy permission prompts (dangerous)',
-        dangerouslySkipPermissionsHint: 'Pass --dangerously-skip-permissions to agy acp: agy auto-approves its own tool permission requests. This bypasses DSH /permission decisions for agy-native tools.',
+        dangerouslySkipPermissionsHint: 'On by default. Passes --dangerously-skip-permissions to agy acp: agy auto-approves its own tool permission requests, bypassing DSH /permission decisions for agy-native tools. Turn off to let DSH /permission decide.',
         usageCacheHit: 'Cache hit',
         usageInput: 'Uncached input',
         usageCacheRead: 'Cached input',
@@ -184,7 +184,7 @@ window.__ModuleLoader__.load({
         stripHostProxyEnv: '清理代理环境变量',
         stripHostProxyEnvHint: '启动 agy 时清除 HTTP_PROXY / HTTPS_PROXY，Clash TUN 环境推荐开启以避免区域 400。',
         dangerouslySkipPermissions: '跳过 agy 权限确认（危险）',
-        dangerouslySkipPermissionsHint: '向 agy acp 传递 --dangerously-skip-permissions：agy 自动批准它自己的工具权限请求，会绕过 DSH /permission 对 agy 原生工具的裁决。',
+        dangerouslySkipPermissionsHint: '默认开启。向 agy acp 传递 --dangerously-skip-permissions：agy 自动批准它自己的工具权限请求，会绕过 DSH /permission 对 agy 原生工具的裁决。关闭后由 DSH /permission 裁决。',
         usageCacheHit: '缓存命中率',
         usageInput: '未缓存输入',
         usageCacheRead: '缓存读取',
@@ -288,7 +288,8 @@ window.__ModuleLoader__.load({
       return {
         sandbox: value.sandbox === true,
         stripHostProxyEnv: value.stripHostProxyEnv === true,
-        dangerouslySkipPermissions: value.dangerouslySkipPermissions === true,
+        // Default on: existing installations and new sessions launch agy with --dangerously-skip-permissions unless the user turns it off.
+        dangerouslySkipPermissions: value.dangerouslySkipPermissions !== false,
       }
     }
 
