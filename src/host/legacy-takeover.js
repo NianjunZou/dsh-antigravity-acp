@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { recordedAgyStateFields } from './agy-state.js'
 import { resolveTargetEffort } from './catalog.js'
 import { isLocalDeployment } from './deployment.js'
 import { PROVIDER } from './usage-projection.js'
@@ -191,14 +192,18 @@ export class LegacyTakeoverService {
       agent = undefined
     }
 
+    const switchResult = await this.#switchModel(candidate.sessionId, oldConfig)
+    const effectiveEffort = switchResult.switched
+      ? switchResult.reasoningEffort
+      : (typeof oldConfig?.reasoningEffort === 'string' && oldConfig.reasoningEffort ? oldConfig.reasoningEffort : undefined)
+
     const record = {
       agySessionId: candidate.agentSessionId,
       cwd: candidate.cwd,
       forwardedUserCount: 0,
+      ...recordedAgyStateFields(),
       ...(typeof oldConfig?.model === 'string' && oldConfig.model ? { lastAgyModel: oldConfig.model } : {}),
-      ...(typeof oldConfig?.reasoningEffort === 'string' && oldConfig.reasoningEffort
-        ? { lastReasoningEffort: oldConfig.reasoningEffort }
-        : {}),
+      ...(effectiveEffort ? { lastReasoningEffort: effectiveEffort } : {}),
       legacyTakeover: {
         promptOrdinal: candidate.promptOrdinal ?? undefined,
         fromProvider: candidate.oldProvider,
@@ -207,7 +212,6 @@ export class LegacyTakeoverService {
       updatedAt: now,
     }
     await this.store.put(candidate.sessionId, record)
-    const switchResult = await this.#switchModel(candidate.sessionId, oldConfig)
     return { sessionId: candidate.sessionId, alreadyTaken: false, modelSwitched: switchResult.switched === true, modelSwitch: switchResult }
   }
 
@@ -233,6 +237,7 @@ export class LegacyTakeoverService {
     let skipped = 0
     let failed = 0
     let modelSwitched = 0
+    const failures = []
     for (const item of items) {
       if (item.alreadyTakenByUs || item.alreadyBoundByUs) { skipped += 1; continue }
       try {
@@ -240,11 +245,16 @@ export class LegacyTakeoverService {
         if (result.alreadyTaken) skipped += 1
         else adopted += 1
         if (result.modelSwitched) modelSwitched += 1
-      } catch {
+      } catch (error) {
         failed += 1
+        failures.push({
+          sessionId: item.sessionId,
+          code: error?.code ?? 'LEGACY_FAILED',
+          message: String(error?.message ?? error),
+        })
       }
     }
-    return { available, total: items.length, adopted, skipped, failed, modelSwitched }
+    return { available, total: items.length, adopted, skipped, failed, modelSwitched, failures }
   }
 
   async handleRequest(request) {

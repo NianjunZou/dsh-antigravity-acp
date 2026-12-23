@@ -39,6 +39,11 @@ export const PERMANENT_BLOCKLIST = new Set([
   'subagent_fork',
   'list_subagent_routes',
   'delegate_with_choice',
+  'list_agents',
+  'send_message',
+  'wait_agent',
+  'enter_worktree',
+  'exit_worktree',
   'run_code',
 ])
 
@@ -47,8 +52,7 @@ export const TOOL_GROUP_MATCHERS = [
   name => name.startsWith('timeline_') || name === 'create_goal' || name === 'update_goal' || name === 'get_goal',
   name => name.startsWith('session_'),
   name => name === 'openidea' || name === 'cordis_inspect',
-  name => name === 'list_agents' || name === 'send_message' || name === 'wait_agent',
-  name => name === 'enter_worktree' || name === 'exit_worktree' || name === 'plugin_manager' || name.startsWith('schedule_'),
+  name => name === 'plugin_manager' || name.startsWith('schedule_'),
   name => name === 'mcp__playwright__load_tools',
 ]
 

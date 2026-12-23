@@ -16,7 +16,7 @@
 - **原生命令目录与计划快照**：`available_commands_update` 与 `plan` / `plan_update` 会记录为有界的仅日志事件 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan`，并渲染成只读聊天卡（`antigravity-commands` / `antigravity-plan`）。目录仅供查阅：prompt 仍原样发给 agy，同名命令仍由 DSH 优先处理；卡片不进模型上下文，也不触发审批。
 - **诊断与数据目录恢复**：设置页的「Antigravity 会话诊断」列出绑定会话（binding 摘要、在线状态、最近错误、记录的 `agyHome`），可重新连接卡住的实时进程，或在 HOME/数据目录变化后按 binding 记录的旧 HOME 重试。状态胶囊与诊断列表会显示上一条消息是已送达、结果不明还是未送达。每次 `onPermission` 决策写入 `plugin:antigravity-acp/permission` 审计记录；显式 danger-full-access 预设下，agy 只提供 allow_always 时会采用它，普通询问仍是 allow_once/reject_once。`session/list` / `session/close` 协议方法已实现。
 - **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联。修改 `sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`、`AGY_PATH` 或其他启动环境只会重启进程，下一次仍 resume 同一个 agy 会话；旧会话接管不比较旧插件的 `launchFingerprint`。
-- **默认免审批**：`dangerouslySkipPermissions`（默认开启）会向 `agy acp` 传 `--dangerously-skip-permissions`，让 agy 自动批准它自己的工具权限请求；在设置里关闭后由 DSH `/permission` 预设通过 `onPermission` 裁决。
+- **默认免审批（受限 `/permission` 自动保护）**：`dangerouslySkipPermissions`（默认开启）会向 `agy acp` 传 `--dangerously-skip-permissions`，并在状态胶囊与诊断面板标识「免审批」；若会话显式切换到受限的 DSH `/permission` 预设（`read-only`、`workspace-write`、`auto`、`custom`）或 `approvalPolicy === 'never'`，插件会自动撤销该会话的免审批参数并交由 DSH `onPermission` 与审计日志裁决。在设置里关闭后始终由 DSH `/permission` 裁决。
 
 ## 限制
 
