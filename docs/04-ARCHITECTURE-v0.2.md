@@ -89,7 +89,7 @@ flowchart LR
 | `src/host/event-mapper.js` | 改造 | 思考与正文清晰分段，不再向思考段落内插 `▸ [tool]` 碎屑 |
 | `src/host/runtime-status.js` | **新增** | 会话级瞬态运行态中心，通过 `ctx.connection.fetch` 提供 `/api/antigravity-acp/status`（JSON 快照 + NDJSON 实时流） |
 | `src/host/dsh-tool-bridge.js` | 改造 | 移除白名单中与 `dsh_subagents` 重叠的 `delegate_with_choice` / `list_subagent_routes`；暴露 `activeCallCount` |
-| `src/host/subagent-bridge.js` | 改造 | 始终挂载；暴露 `activeCallCount`；`settle()` 附带子代理结构化 `lastSummary` |
+| `src/host/subagent-bridge.js` | 改造 | 普通模型挂载；Orchestrator 模型不挂载（用 agy 原生 `invoke_subagent`）；暴露 `activeCallCount`；`settle()` 附带子代理结构化 `lastSummary` |
 | `src/host/compact-command.js` | 改造 | 会话级 `/compact` 透传（支持可选聚焦参数），纳入看门狗保护并即时刷新状态胶囊 |
 | `src/host/quota-service.js` | 改造 | 保留 SWR 配额服务；`dispose()` 改为可 `await` 等待子进程退出与写盘收敛 |
 | `src/host/errors.js` | 改造 | 规范化错误码表与归因辅助函数 |
@@ -215,7 +215,7 @@ const bindingSchema = z.object({
    - 锚定依据：`store.hasSnapshot(session.id)` 或 `session.requestHeader()?.config?.provider`；
    - 命中跨家族切换时：调用单会话 `agent.model.select(lastValid)` 拉回 UI 选择（不修改全局默认），抛出清晰 `LlmError('ACP_MODEL_FAMILY_LOCKED')`（按根会话与子代理区分提示文案）。
 3. **单一无冲突 Subagent 通道**：
-   - 始终挂载 `dsh_subagents`（支持按次指定任意 `antigravity-acp/<model>` + `reasoningEffort` 或其他 DSH 模型）；
+   - 普通模型挂载 `dsh_subagents`（支持按次指定任意 `antigravity-acp/<model>` + `reasoningEffort` 或其他 DSH 模型）；选中 Orchestrator 模型时不挂载该桥，委派走 agy 原生 `invoke_subagent`；`subagentBridgeRequested` 记录当前会话模式，模型在 Orchestrator ↔ 普通之间切换时会重开同一 agy 会话以更新 MCP 桥；
    - 从 `dsh-tool-bridge.js` 白名单移除重叠的 `list_subagent_routes` 与 `delegate_with_choice`，消除双套 MCP 委派指令打架；
    - `SubagentBridge.settle()` 自动读取 `store.snapshotBinding(record.childId)?.lastSummary` 作为 `executionSummary` 字段随结果返回。
    - **不接 DSH Agent Teams 任务板**：`dsh-tools` 的 `TOOL_GROUP_MATCHERS` 不含 `team_task_*`，`subagent` / `subagent_fork` 仍在 `PERMANENT_BLOCKLIST`；ACP 会话的「开启智能体团队协作」只写 `team/mode`，agy 主代理拿不到团队任务工具。会话内编排走 agy 自带的 Orchestrator 模型（planner + executor）与 agy 原生子代理；跨家族委派走 `dsh_subagents`。

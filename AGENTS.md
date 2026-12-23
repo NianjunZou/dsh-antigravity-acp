@@ -62,6 +62,7 @@ updated: 2026-12-18
 - 所有 `SubprocessHandle.waitForExit()` 调用必须附带有限 `AbortSignal` 超时上限，绝不允许无界等待阻塞 `dispose()` 或 `BindingStore.close()`。
 - 保留的 `sessionProjections`（如 `antigravityAcpTurnUsage`）必须具备 `stateSchema`、`stateVersion`、纯同步不抛错的 `apply(state, event)`，并在无变化时复用原状态引用。
 - ACP 工具活动只经 `plugin:antigravity-acp/tool-activity` 仅日志记录与自有 key `antigravity-tool-activity` 的只读节点呈现；不得进入 surface，不得发 `tool-call` StreamChunk。
+- 选中 Orchestrator 模型时不得挂载 `dsh_subagents` MCP 桥（委派走 agy 原生 `invoke_subagent`）；普通模型才挂载。模型在 Orchestrator ↔ 普通切换时须重开 ACP 进程保持同一 agy 会话并更新桥；`sessionMeta.subagentBridgeRequested` 记录当前模式。
 - agy 原生命令与计划只经 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志记录与自有 key `antigravity-commands` / `antigravity-plan` 的只读节点呈现；prompt 原样交 agy，不拦截同名 DSH 命令、不进模型上下文。
 - DSH fork 子会话（`isSeeded` + `inheritedEventCount`）首次 `stream()` 必须走 ACP `session/fork` 并写 `forkedFrom`；普通 fork 不写 `parentSession`，需用继承 prefix 摘要匹配父 binding；无父 binding 抛 `ACP_FORK_SOURCE_NOT_FOUND`，不得走新会话路径。agy 1.6.1 无历史 fork 游标：继承 prefix 之后父会话若还有 user/assistant message 抛 `ACP_FORK_POINT_UNSUPPORTED`，只允许最新状态 fork。
 - 诊断路由 `GET/POST /api/antigravity-acp/diagnostics` 只读列出 binding 摘要并可 `reconnect`/`recoverState`；`agyHome` 是可选 binding 字段，只在用户触发恢复时作为 env override，不得自动改 HOME。
