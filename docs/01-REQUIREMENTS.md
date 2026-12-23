@@ -5,7 +5,7 @@ status: final
 version: 0.2.0
 audience: [human, agent]
 depends_on: [README.md]
-updated: 2026-12-18
+updated: 2026-12-24
 ---
 
 # 01 — 产品需求梳理、演进脉络与核心约束
@@ -32,7 +32,7 @@ updated: 2026-12-18
 在 `v0.1.0`（含历史 `DESIGN-lifecycle` v6 终审落地）中，插件已验证并交付了核心基础框架：
 - 每会话持久化绑定 `agySessionId`（基于 `@deepseek-ai/dsh-storage-domain` 与进程级 `storageGate`）；
 - 会话内原地热切 `agy` 模型与 `thought_level`（按 base model 折叠推理档位并支持优雅降级）；
-- 回环 HTTP MCP 桥（`dsh_tools` 永久屏蔽重叠文件/终端/搜索工具 + `dsh_subagents` 全模型委派）；
+- 回环 HTTP MCP 桥（`dsh_tools` 永久屏蔽重叠文件/终端/搜索工具 + `dsh_subagents` 全模型委派；后者只对非 Orchestrator 模型挂载）；
 - Subagent 入口兼容（识别 `source.kind === 'agent-message'`，允许主会话向 `antigravity-acp/*` 委派子代理）；
 - 基于官方 `agy usage --json` 的 SWR 磁盘/内存配额胶囊（零空会话探测）；
 - 面向 `file://` Markdown 链接的流式重写与会话级 `/compact` 透传；
@@ -91,3 +91,8 @@ updated: 2026-12-18
 - **原生命令与计划只读快照**：agy 的 `available_commands_update` 与 `plan` / `plan_update` 记录为 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan` 仅日志事件，并用自有只读节点 `antigravity-commands` / `antigravity-plan` 展示；prompt 原样交给 agy，不拦截同名 DSH 命令、不进模型上下文、不触发审批。
 - **默认 dangerous 免审批配置**：`Config.dangerouslySkipPermissions` 默认 true，`acpArguments` 追加 `--dangerously-skip-permissions`；显式设为 false 时不传，由 DSH `/permission` 的 `onPermission` 裁决。`agy` 的 `mode` 选项有意不暴露。
 - **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联；`sandbox` / `stripHostProxyEnv` / `dangerouslySkipPermissions` / `AGY_PATH` 等启动环境变化只重启进程、resume 同一个 agy 会话；旧适配器 `launchFingerprint` 不参与接管比较。
+
+- **默认 dangerous 与受限 `/permission` 的一致性**：`dangerouslySkipPermissions` 默认 true，但会话显式进入受限预设（`read-only` / `workspace-write` / `auto` / `custom`）或 `approvalPolicy === 'never'` 时，插件对该会话自动关闭该参数并重建 ACP 进程，禁止静默绕过 DSH 权限边界；状态与诊断显示 `permissionBypassed`，每次 `onPermission` 决策保留审计记录。
+- **诊断与会话级数据目录恢复**：设置页提供「Antigravity 会话诊断」，可查看 binding 摘要/在线状态/最近错误/`agyHome`，在运行中安全保护下 `reconnect`（409 除非显式 force）、用 binding 记录的 `agyHome`（含 XDG 覆盖）持久化恢复（`useRecordedAgyHome`，直到 `clearRecoverState`）、以及用 `session/list` 探活远端会话。
+- **Orchestrator 原生编排优先**：选中 agy Orchestrator 模型时不挂 `dsh_subagents` MCP 桥，委派只走 agy 原生 `invoke_subagent`，避免被 DSH Agent Teams 接管；agy 原生子代理不继承 DSH 的 MCP 工具（无 Timeline 等）属预期取舍。普通模型保留 `dsh_subagents` 跨家族/多模型委派。模型切换（Orchestrator ↔ 普通）关闭并重开同一 agy 会话以更新桥，不新建会话。
+- **并发与状态边界**：同一 Session 同时只允许一个运行中 prompt；`reconnect` 默认保护活跃轮次；自动重连冷却按 session 记录；`RuntimeStatusService` 状态表有界（200 条，优先回收空闲无订阅条目）。

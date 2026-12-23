@@ -5,7 +5,7 @@ status: final
 version: 0.2.0
 audience: [human, agent]
 depends_on: [../AGENTS.md, 03-DSH-CONTRACTS.md, 04-ARCHITECTURE-v0.2.md, 05-AUDIT-v0.1-TO-v0.2.md]
-updated: 2026-12-18
+updated: 2026-12-24
 ---
 
 # 06 — `v0.2` 实施路线图、测试矩阵与实机验收剧本
@@ -62,3 +62,34 @@ updated: 2026-12-18
 - **变更前快照**：安装或重打包 DSH 插件配置前，先备份现有 profile 配置与 `BindingStore` 数据文件。
 - **向后兼容回滚**：因 `v0.2` 保持 `bindingDomain` 与 `modelContextDomain` 均为 `version: 1` 且新增字段均为可选字段，若发布后发现不可预期回归，可直接回退至 `v0.1.0` 包版本而无需迁移磁盘数据（仅 `v0.2` 新建会话在回退至 `v0.1.0` 时因缺少 `lastUserSignature` 需重开会话）。
 - **隐私脱敏检查**：每次提交与发布前执行 `scripts/check.mjs` 与正则扫描，确保仓库代码、文档与测试夹具中不存在本机绝对路径、个人账号信息、凭据或内部环境地址。
+
+---
+
+## 5. v0.3.0-rc.4.1 增补：验证入口与覆盖矩阵（2026-12-24）
+
+> 上文 M1–M5 与 8 项真机联调剧本是 `v0.2` 的历史实施与验收记录。`v0.3` 起以本节、[04 §13](04-ARCHITECTURE-v0.2.md) 与 [CHANGELOG](../CHANGELOG.md) 为准；旧剧本中「/permission 完全零重启」等描述已被默认 `dangerouslySkipPermissions` 后的受限预设重建规则取代。
+
+### 5.1 自动验证
+
+- 入口：`npm run check` = `node scripts/check.mjs && npm test`。2026-12-24 时点：117 个 `node:test` 用例全部通过（Node 26.5.0 本地）；GitHub Actions（`.github/workflows/ci.yml`）的 Node 22 / 24 两个 job 对 `ed0862e`、`ee630b0` 通过。
+- 静态守卫（`scripts/check.mjs`）：manifest / `cordis.patch.yml` 名称、Client 边界（仅自有 3 个只读 chat node key：`antigravity-tool-activity` / `antigravity-plan` / `antigravity-commands`）、禁止 `autoApproveTools`、`--dangerously-skip-permissions` 只允许在 `acp-process.js` 的 `if (config.dangerouslySkipPermissions)` 守卫行出现、Client 根 inject 与内部模块依赖边界。
+- 新增 / 扩展测试：
+
+| 套件 | 覆盖 |
+|---|---|
+| `tests/session-fork.test.js` | 普通 fork 继承前缀匹配、侧聊 `parentSession`、无匹配 `ACP_FORK_SOURCE_NOT_FOUND`、较早切点 `ACP_FORK_POINT_UNSUPPORTED`、worktree cwd 变化、`NativeAcpSession.start` 的 `session/fork` 与 capability 缺失 |
+| `tests/commands-plan.test.js` | 命令/计划快照规范化与去重、`available_commands_update` early buffer、`plan_removed`、rc.4 `appendPluginRecord` 为 ignorable 非 surface |
+| `tests/fingerprint-resume.test.js` | 改 `sandbox` / `stripHostProxyEnv` / `dangerouslySkipPermissions` 后绑定保留、同一 `agySessionId` resume；binding 记录 `agyHome` |
+| `tests/diagnostics.test.js` | 诊断列表字段（含 `delivery` / `permissionAudit` / `commandsCount`）、`reconnect` / `recoverState`、404/400/405 校验 |
+| `tests/delivery-and-recovery.test.js` | `sending`→`delivered`、失败后 `uncertain` / `not-delivered`、`armRecordedStateRecovery` 的旧 HOME 覆盖只消费一次、`AcpProcess.start({ envOverrides })` |
+| `tests/permissions-and-subagents.test.js` | 原有权限矩阵与审计；Case 6 断言普通模型挂 `dsh_subagents`、Orchestrator 只剩 `dsh_tools`、来回切换保留同一 `agySessionId`；danger-full-access 下 allow_always 兜底 |
+| `tests/optimizations-audit.test.js` | P0/P1/P2 收口：受限 `/permission` 覆盖 dangerous、worktree 工具屏蔽、`useRecordedAgyHome` 持久化、控制帧不推进游标、legacy provider 识别、fork 消歧、16 KiB 命令快照、活跃轮次 409 / 并发互斥 / `probeSessions`、旧接管失败明细、取消后保留健康进程、`lastReasoningEffort` 清理与状态有界回收等 |
+| 既有套件 | `watchdog-and-lifecycle`、`binding-and-recovery`、`catalog-swr`、`tool-activity`、`client-cleanup`、`subagent-bridge`、`reasoning-effort-compat`、`usage-projection` 等继续覆盖看门狗、游标、SWR、只读节点与客户端清理 |
+
+### 5.2 仍需发布前人工验收的项（当前未执行）
+
+1. 真实桌面 DSH 中选择 agy Orchestrator 做并行委派：确认出现 agy 原生子代理且没有 `dsh_subagents` 工具；切回普通模型后确认同一 agy 会话续用。
+2. 受限 `/permission` 预设下从默认 dangerous 切换：确认进程自动重建并恢复 DSH 审批，诊断页 `permissionBypassed` 归零。
+3. 设置页诊断：运行中 `reconnect` 返回 409、`force` 才关闭；`probeSessions` 在真实 agy 会话上可发现会话；`recoverState` / `clearRecoverState` 跨重启生效。
+4. DSH fork（最新切点、侧聊、worktree）与旧会话接管确认弹窗的真实交互。
+5. real E2E 脚本默认不跑：只有显式 `AGY_LIVE_E2E=1 node scripts/e2e-live.mjs` 才连接本机 agy（建会话、模型目录、fork、session/list）。

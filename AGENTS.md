@@ -5,7 +5,7 @@ status: final
 version: 0.2.0
 audience: [agent, human]
 source_of_truth: true
-updated: 2026-12-18
+updated: 2026-12-24
 ---
 
 # AGENTS.md — `@pianner/dsh-antigravity-acp`
@@ -35,7 +35,7 @@ updated: 2026-12-18
 
 ---
 
-## 3. 代码架构拓扑（`v0.2` 目标态）
+## 3. 代码架构拓扑（`v0.2` 基线 + `v0.3.0-rc.4.1` 增补）
 
 - `src/host/index.js` — Cordis 命名导出入口（`name`、`inject`、`apply`）、路由注册与串行有界 teardown。
 - `src/host/adapter.js` & `catalog.js` — `LlmAdapter` 主干、SWR 非阻塞模型目录、每会话进程池、两阶段游标与零副作用透明重连。
@@ -43,8 +43,11 @@ updated: 2026-12-18
 - `src/host/binding-store.js` — `dsh-storage-domain` 持久化（`bindings` / `context_windows` / `quota_cache` / `catalog_cache`）与进程级 `storageGate`（`globalThis[Symbol.for(...)]`）。
 - `src/host/model-family-guard.js` — 极薄 `agent/pre-step` 跨家族切换守卫（阻断时仅拉回当前会话模型，不写全局默认）。
 - `src/host/process-updates.js` & `event-mapper.js` — `interaction_<hex8>` 过滤、思考/正文分离与 `<= 2 KiB` 结构化 `lastSummary` 生成。
-- `src/host/runtime-status.js` & `quota-service.js` — 基于 `ctx.connection.fetch` 的 `/api/antigravity-acp/status`（JSON/NDJSON）与 `/api/antigravity-acp/quota`（SWR）。
-- `src/host/dsh-tool-bridge.js` & `subagent-bridge.js` — 回环 HTTP MCP 桥（`127.0.0.1` + Bearer Token），职责互斥无重叠。
+- `src/host/runtime-status.js`, `diagnostics.js` & `quota-service.js` — 基于 `ctx.connection.fetch` 的 `/api/antigravity-acp/status`（JSON/NDJSON）、`/api/antigravity-acp/diagnostics`（binding 摘要、reconnect、恢复、探活）与 `/api/antigravity-acp/quota`（SWR）。
+- `src/host/agy-state.js` — `HOME` / `XDG_DATA_HOME` / `XDG_CONFIG_HOME` 数据目录快照及恢复 env override。
+- `src/host/fork-source.js` — DSH fork 继承前缀解析、prompt 游标与事件摘要匹配。
+- `src/host/acp-snapshots.js` & `tool-activity.js` — agy 原生命令/plan 与 ACP 工具活动的有界只读快照。
+- `src/host/dsh-tool-bridge.js` & `subagent-bridge.js` — 回环 HTTP MCP 桥（`127.0.0.1` + Bearer Token），职责互斥无重叠；`dsh_tools` 始终仅暴露精选非重叠工具，`dsh_subagents` 只在非 Orchestrator 模型挂载。
 - `src/host/compact-command.js` — 会话级 `/compact` 透传与看门狗保护。
 - `src/client/index.js` — 零内部依赖的单文件 Web/Desktop UI 扩展（`window.__ModuleLoader__.load`）。
 - `scripts/check.mjs` & `tests/*.test.js` — 静态边界守卫与 `node:test` 测试套件。

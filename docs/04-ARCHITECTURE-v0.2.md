@@ -6,7 +6,7 @@ version: 0.2.0
 audience: [human, agent]
 source_of_truth: true
 depends_on: [01-REQUIREMENTS.md, 02-ECOSYSTEM-AND-ADR.md, 03-DSH-CONTRACTS.md]
-updated: 2026-12-18
+updated: 2026-12-24
 ---
 
 # 04 — `v0.2` 系统架构与详细模块设计
@@ -14,6 +14,8 @@ updated: 2026-12-18
 > 上一篇：[03 — DSH `0.3.0-rc.4` 与 ACP 宿主契约真源](03-DSH-CONTRACTS.md) ｜ 返回 [文档集总索引](README.md) ｜ 下一篇：[05 — `v0.1 → v0.2` 代码审计与闭环档案](05-AUDIT-v0.1-TO-v0.2.md)
 
 本章给出 `@pianner/dsh-antigravity-acp` `v0.2` 的完整系统架构、文件拓扑、六大核心子系统设计以及确定性边界行为矩阵。本设计完整吸收 [05 — 审计档案](05-AUDIT-v0.1-TO-v0.2.md) 中的全部 P0/P1/P2 修正，并严格遵循 [03 — 宿主契约真源](03-DSH-CONTRACTS.md)。
+
+> 更新说明（2026-12-24）：§1–§8 为 `v0.2` 基线设计；§9–§13 为 `v0.3.0-rc.4.1` 的增量设计，涵盖只读工具活动、DSH rewind、旧会话接管、session/fork、派生快照、诊断恢复、并发保护与 Orchestrator 门控。与基线正文冲突之处，以 §9–§13 为准。
 
 ---
 
@@ -36,13 +38,14 @@ flowchart LR
     ADAPTER["AntigravityAcpAdapter (SWR Catalog + Session Pool)"]
     GUARD["ModelFamilyGuard (thin pre-step only)"]
     STATUS["RuntimeStatusService (/api/.../status NDJSON)"]
+    DIAG["DiagnosticsService (/api/.../diagnostics)"]
     QUOTA["AntigravityQuotaService (/api/.../quota SWR)"]
     COMPACT["AntigravityCompactCommand (/compact)"]
     BSTORE["BindingStore (bindings + models + catalog)"]
     SESSION["NativeAcpSession (2-Stage Watchdog + Cursor)"]
     PROC["AcpProcess (Sleep Detector + Stderr Ring + Force Kill)"]
     MCP1["dsh_tools MCP Bridge (127.0.0.1)"]
-    MCP2["dsh_subagents MCP Bridge (127.0.0.1)"]
+    MCP2["dsh_subagents MCP Bridge (127.0.0.1; ordinary models only)"]
   end
 
   subgraph AGY["Official Local CLI"]
@@ -65,11 +68,13 @@ flowchart LR
   SESSION --> PERM
   SESSION --> STATUS
   SESSION --> MCP1
-  SESSION --> MCP2 --> SUB
+  SESSION -->|"ordinary models only"| MCP2 --> SUB
   COMPACT --> ADAPTER
   QUOTA --> AGYUSAGE
   QUOTA --> BSTORE
   FETCH <--> STATUS
+  FETCH <--> DIAG
+  DIAG --> ADAPTER
   FETCH <--> QUOTA
   CLIENT <--> FETCH
 ```
@@ -78,7 +83,7 @@ flowchart LR
 
 | 模块文件 | 变更类型 | 职责摘要 |
 |---|---|---|
-| `src/host/index.js` | 改造 | 命名导出入口、挂载 `/quota` 与 `/status` 路由、`ctx.emit('llm/models-updated')`、串行有界 teardown |
+| `src/host/index.js` | 改造 | 命名导出入口、挂载 `/quota`、`/status`、`/legacy-takeover` 与 `/diagnostics` 路由、`ctx.emit('llm/models-updated')`、串行有界 teardown |
 | `src/host/adapter.js` | 改造 | `LlmAdapter` 主干、SWR 目录调度、会话进程池、两阶段游标、零副作用透明重连、拒绝 `utility()` |
 | `src/host/catalog.js` | 改造 | `buildCatalogFromSession`、`resolveTargetEffort`、主力系列排序、简洁描述、SWR 缓存与 `badge` |
 | `src/host/native-session.js` | 改造 | 单会话执行状态机、双段看门狗、DSH 权限预设裁决、`loadSession` 回放门禁、单真实 `billedUsage` 发射 |
@@ -93,6 +98,11 @@ flowchart LR
 | `src/host/compact-command.js` | 改造 | 会话级 `/compact` 透传（支持可选聚焦参数），纳入看门狗保护并即时刷新状态胶囊 |
 | `src/host/quota-service.js` | 改造 | 保留 SWR 配额服务；`dispose()` 改为可 `await` 等待子进程退出与写盘收敛 |
 | `src/host/errors.js` | 改造 | 规范化错误码表与归因辅助函数 |
+| `src/host/fork-source.js` | **新增** | `inheritedForkCount` / `forkPromptCursor` / `forkPrefixMatches`：DSH fork 继承前缀解析、prompt 游标与摘要匹配 |
+| `src/host/acp-snapshots.js` | **新增** | `commandsSnapshot` / `planSnapshot`：agy `available_commands_update` 与 plan 的有界只读快照（命令 16 KiB 上限，事件 version 1） |
+| `src/host/tool-activity.js` | **新增** | `ToolActivityTracker`：ACP `tool_call` / `tool_call_update` 合并、有界快照与 turn 结束收口 |
+| `src/host/agy-state.js` | **新增** | `agyStateSnapshot` / `recordedAgyStateFields` / `buildRecordedStateEnvOverrides`：记录 HOME/XDG 数据目录并用于恢复 |
+| `src/host/diagnostics.js` | **新增** | `DiagnosticsService`：本地 `/api/antigravity-acp/diagnostics`（列表、reconnect、recoverState、clearRecoverState、probeSessions） |
 | `src/host/usage-projection.js` | 精简 | 保留 `antigravityAcpTurnUsage` 单轮明细投影；移除不再需要的 `antigravityAcpUsage` 重复投影 |
 | `src/host/notice.js` | **删除** | 彻底移除 `appendPluginRecord` 私有字段 Hack 与 `antigravityAcpNotice` 投影，解除对 `@deepseek-ai/dsh-session-store` 的直接依赖 |
 | `src/client/index.js` | 改造 | 删除 `registerFailedReasoning`（`conversation.chat.node`）、`usage` shadow 与 `notice` 桥；新增 dock 极简实时状态胶囊（唯一 ID） |
@@ -216,7 +226,7 @@ const bindingSchema = z.object({
    - 命中跨家族切换时：调用单会话 `agent.model.select(lastValid)` 拉回 UI 选择（不修改全局默认），抛出清晰 `LlmError('ACP_MODEL_FAMILY_LOCKED')`（按根会话与子代理区分提示文案）。
 3. **单一无冲突 Subagent 通道**：
    - 普通模型挂载 `dsh_subagents`（支持按次指定任意 `antigravity-acp/<model>` + `reasoningEffort` 或其他 DSH 模型）；选中 Orchestrator 模型时不挂载该桥，委派走 agy 原生 `invoke_subagent`；`subagentBridgeRequested` 记录当前会话模式，模型在 Orchestrator ↔ 普通之间切换时会重开同一 agy 会话以更新 MCP 桥；
-   - 从 `dsh-tool-bridge.js` 白名单移除重叠的 `list_subagent_routes` 与 `delegate_with_choice`，消除双套 MCP 委派指令打架；
+   - 从 `dsh-tool-bridge.js` 白名单移除重叠的 `list_subagent_routes` 与 `delegate_with_choice`，消除双套 MCP 委派指令打架；`list_agents` / `send_message` / `wait_agent`、`enter_worktree` / `exit_worktree` 也在 `PERMANENT_BLOCKLIST`（避免与 DSH 子代理通道重叠，或切换工作区造成 `ACP_WORKSPACE_CHANGED` 锁死）；
    - `SubagentBridge.settle()` 自动读取 `store.snapshotBinding(record.childId)?.lastSummary` 作为 `executionSummary` 字段随结果返回。
    - **不接 DSH Agent Teams 任务板**：`dsh-tools` 的 `TOOL_GROUP_MATCHERS` 不含 `team_task_*`，`subagent` / `subagent_fork` 仍在 `PERMANENT_BLOCKLIST`；ACP 会话的「开启智能体团队协作」只写 `team/mode`，agy 主代理拿不到团队任务工具。会话内编排走 agy 自带的 Orchestrator 模型（planner + executor）与 agy 原生子代理；跨家族委派走 `dsh_subagents`。
 4. **拒绝后台 `utility()`**：凡 `options.purpose !== undefined || options.sessionId === undefined` 一律以 `ACP_UTILITY_DISABLED` 快速拒绝，零一次性空会话与裸模型代理行为。
@@ -239,6 +249,7 @@ const bindingSchema = z.object({
 ### 6.2 会话内 `/permission` 生效与配置精简（v0.3.0-rc.4.1 更新）
 - **移除插件侧 `autoApproveTools` 开关**，保留 3 项配置开关：`sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`（默认开启；Schemastery 解析时自动忽略旧配置残留的 `autoApproveTools` 字段）。
 - 默认开启 `dangerouslySkipPermissions` 时向 `agy acp` 传递 `--dangerously-skip-permissions`，并在状态胶囊与诊断面板标记「免审批」；**当会话显式切换到受限的 DSH `/permission` 预设（如 `read-only`、`workspace-write`、`auto`、`custom`）或 `approvalPolicy === 'never'` 时，`#effectiveSessionConfig` 自动剥离 `--dangerously-skip-permissions` 并平滑重建会话，交由 `onPermission` 裁决与 `plugin:antigravity-acp/permission` 审计兜底**。关闭该设置后始终经 `onPermission` 裁决。
+- `onPermission` 的对外结果仍只映射 `allow_once` / `reject_once`；仅当显式 `danger-full-access` 且 agy 只提供 `allow_always`（无 `allow_once`）时采用后者，不用于普通 `/permission` 询问。每次决策经 `onPermissionDecision` 写 `plugin:antigravity-acp/permission` 并累计到诊断区。
 
 ---
 
@@ -266,7 +277,9 @@ const bindingSchema = z.object({
 | `conversation.composer.dock` | 无 | **新增极简状态胶囊**（运行态动作 + 耗时 + 实时 `used/size` + 缓存/异常状态） | `antigravity-acp-status` |
 | `conversation.input.right` | 配额圆环 | **保留**（SWR `agy usage --json`） | `antigravity-acp-quota` |
 | `conversation.chat.assistant-actions` | 单轮真实用量 Popover | **保留**（读取 `antigravityAcpTurnUsage`） | `antigravity-acp-turn-usage` |
-| `settings.section` | 插件设置页与配额卡片 | **保留并精简**（仅 2 项开关：`sandbox`、`stripHostProxyEnv`；彻底移除 `autoApproveTools` 及其风险确认弹窗） | `antigravity-acp` |
+| `settings.section` | 插件设置页与配额卡片 | **保留并精简**（3 项配置：`sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`（默认开）；另有旧会话接管区与「Antigravity 会话诊断」区） | `antigravity-acp` |
+| `conversation.chat.node` | — | **v0.3 新增自有只读节点**（不 shadow 原生 key） | `antigravity-tool-activity`、`antigravity-plan`、`antigravity-commands` |
+| `shell.overlay` | — | **v0.3 新增**旧会话接管一次性确认弹窗 | `antigravity-acp-legacy-takeover-confirm` |
 
 ---
 
@@ -284,9 +297,12 @@ const bindingSchema = z.object({
 | `resumeSession` 失败 | 非鉴权瞬态错且支持 `loadSession` 时降级加载（开启 `replaying` 门禁）；瞬态失败保留原 `agySessionId`；确认不存在时附 `lastSummary` 提示新建 |
 | 同家族切模或切 `thought_level` | 随时原地热切；重连后自动通过 `setConfigOption` 对齐 |
 | 已锚定会话尝试跨家族切换 | `agent/pre-step` 拦截，单会话拉回合法模型（不改全局默认）并抛清晰 `LlmError` |
-| 会话内 `/permission` 切换权限预设 | 0 重启生效：`danger-full-access` 自动放行、`read-only` 仅放行 `read/search`、`workspace-write`/`auto` 严格按策略裁决且支持 `$/cancel_request` 撤回 |
+| 会话内 `/permission` 切换权限预设 | 默认 dangerous 模式下切到受限预设时，自动撤销 `--dangerously-skip-permissions` 并重建同一 agy 会话（binding 不变）；其后预设间切换 0 重启：`danger-full-access` 自动放行、`read-only` 仅放行 `read/search`、`workspace-write`/`auto` 严格按策略裁决且支持 `$/cancel_request` 撤回 |
 | 执行 `/compact [focus]` | 透传 `agy` 原生压缩（受看门狗保护），完成后状态胶囊 0 延迟更新 `used/size` |
-| 主会话委派不同 `antigravity-acp/*` 子代理 | 单一 `dsh_subagents` 通道可用，独立绑定、3m 短 TTL，结算附带 `lastSummary` |
+| 主会话委派不同 `antigravity-acp/*` 子代理（普通模型） | 单一 `dsh_subagents` 通道可用，独立绑定、3m 短 TTL，结算附带 `lastSummary` |
+| 选择 Orchestrator 模型 | 不挂 `dsh_subagents` MCP 桥，委派走 agy 原生 `invoke_subagent`（原生子代理不继承 DSH MCP 工具，无 Timeline/RenderUI）；切回普通模型时关闭并用同一 `agySessionId` 重开 ACP 进程以重挂桥 |
+| 运行中调用诊断 `reconnect` | 默认返回 `409 ACP_TURN_IN_PROGRESS`；`force: true` 才强制关闭实时进程并保留 binding |
+| HOME / XDG 数据目录变化后恢复 | binding 记录 `agyHome` / `agyXdgDataHome` / `agyXdgConfigHome`；诊断 `recoverState` 置 `useRecordedAgyHome: true`（跨重连持久生效），`clearRecoverState` 撤销；只影响该会话的 spawn env |
 | 宿主触发后台 `purpose`（标题/压缩/自动审阅） | 快速返回 `ACP_UTILITY_DISABLED`，零一次性空 `agy` 进程 |
 
 ---
@@ -364,6 +380,7 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - `fork-source.js`：`inheritedForkCount(session)`（`header.isSeeded && inheritedEventCount > 0`）、`forkPromptCursor(events)`（继承 prefix 内的 prompt 计数 + lastPromptId）、`forkEventDigest` / `forkPrefixMatches`（比对最后 1–2 个继承事件）。
 - `adapter.#resolveForkSource()`：有 `header.parentSession`（侧聊）直接查 binding；普通 fork 用 `sessionQuery.readEvent` 对 `store.listBindings()` 的候选逐个比对继承 prefix 摘要。命中后构造临时 cursor binding，`acquireSession({ forkFromSessionId })` → `NativeAcpSession.start` 调 `session/fork` → 写真实 `agySessionId`、`forkedFrom`，随后只转发新 prompt。无匹配抛 `ACP_FORK_SOURCE_NOT_FOUND`。
 - 新 binding 字段 `forkedFrom` 为可选 schema 字段（version 仍 1）。
+- 多候选同时匹配时按 `latest → exact forwardedUserCount → 根 binding 优于 forkedFrom → updatedAt 较早` 排序；`#forkCutsAtLatestBoundary` 优先 live session 的 `readEvents(inheritedCount)` 尾部，其次 `sessionQuery.readEvent` 的 `after: 64` 增量窗口，最后 `readSession` 兜底；读取失败或无法证明没有后续轮次时 fail-closed（按不满足最新切点处理）。
 - agy 1.6.1 不发送 `cursor_update`，`session/fork` 没有历史 cursor：`#forkCutsAtLatestBoundary` 读父会话事件，若继承 prefix 之后还有 `user/message` / `assistant/message` 则抛 `ACP_FORK_POINT_UNSUPPORTED`，只允许从最新状态 fork。
 
 ### 13.2 原生命令与计划只读快照
@@ -372,6 +389,7 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - `NativeAcpSession.handleUpdate` 在收到 `available_commands_update` 时 `#observeCommands`（含 `session` 尚未构造时 `NativeAcpSession.start` 的 early buffer），收到 plan 更新时 `#observePlan`（`replaying` 时跳过）；都按快照去重后回调。
 - Adapter 用 `#pluginRecordSink` 写 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan`（仅日志，不进 surface）；Client 注册 `antigravity-commands` / `antigravity-plan` 两个自有只读 conversation node，与 `antigravity-tool-activity` 一样不 shadow 原生 key。
 - 现有 `ProcessTracker.planSummary` 仍写入 `lastSummary`；原生命令目录只读，不拦截 DSH 同名命令。
+- 边界：`commandsSnapshot` 除 `MAX_COMMANDS=200` 外还执行 16 KiB 总字节预算（超限置 `truncated: true`）；Adapter 对命令快照按 session 去重，跨进程重连不重复写。Plan 快照在每轮开始清空 `activePlanId`，本轮首次 plan 生成 `planId`，`plan_removed` 带同一 `planId` 并置 `kind: 'removed'`；Client 按 planId 渲染/折叠。
 
 ### 13.3 免审批与无启动指纹
 
@@ -384,6 +402,7 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 
 - 新增 `tests/session-fork.test.js`、`tests/commands-plan.test.js`、`tests/fingerprint-resume.test.js`、`tests/optimizations-audit.test.js`；
 - 新增 opt-in 真实 E2E 脚本 `scripts/e2e-live.mjs`（需显式设置 `AGY_LIVE_E2E=1` 执行，不进默认 CI）。
+- 当前 `npm run check`（含 `node scripts/check.mjs && npm test`）：117/117 通过；GitHub Actions Node 22 / 24 均通过（2026-12-24 的状态，对应提交 `ed0862e` / `ee630b0`）。
 
 ### 13.5 诊断/恢复、并发保护与可观测性增强
 
@@ -391,3 +410,33 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - `DiagnosticsService`（`src/host/diagnostics.js`）：`DIAGNOSTICS_ROUTE` 本地 GET 列表 / POST `reconnect`（运行中默认 409，支持 `force: true`）/ `recoverState`（持久化 `binding.useRecordedAgyHome: true`，跨休眠/淘汰/重启持续生效）/ `clearRecoverState` / `probeSessions`（调用 `AcpProcess.listSessions` 探活远端 `agySessionId`）。
 - 权限审计与控制帧隔离：`onPermissionDecision` 写 `plugin:antigravity-acp/permission` 并聚合计数给诊断面板；`NativeAcpSession.prompt` 仅在实质活动帧（thought/text/tool/plan）才推进游标，`delivery` 细分 `sending` / `in-flight` / `delivered` / `uncertain` / `not-delivered`；用户主动取消且服务端正常 settle 时保留健康进程。
 - 客户端增强：Plan 按轮次生成独立 `planId` 锚定当前轮；命令快照受 16 KiB 上限约束并在 Adapter 跨重连去重；`ToolActivityRow` 同时渲染 diff `oldText`（`-`）与 `newText`（`+`）；旧会话接管弹窗记忆推迟签名，并在设置页提供「立即接管」与逐条失败原因。
+
+
+### 13.6 Orchestrator 原生编排与 `dsh_subagents` 门控（2026-12-23 实现）
+
+**背景**：agy Orchestrator（`gemini-pro-orchestrator` / `gemini-pro-orchestrator-neon`）在 ACP 内自带原生 `invoke_subagent`，可派出多个 agy 原生子代理；它不需要客户端桥接委派工具。若把 DSH 的委派工具同时暴露给它（旧适配器桥接 `subagent` / `team_task_*` 的做法），模型会退化为 DSH Agent Teams 的 Lead，编排语义被 DSH 接管。
+
+**设计规则**：
+
+- `catalog.js#isOrchestratorModel(model)`：字符串模型 id 匹配 `/orchestrator/i`。
+- `adapter.streamWithConfig` 计算 `wantsSubagentBridge = !isOrchestratorModel(options.model)`；`acquireSession({ model })` 同理。`sessionMeta.subagentBridgeRequested` 记录该会话当前采用哪种桥模式。
+- `#openBridges({ agent, sessionId, model })`：`dsh_tools`（`render_ui` / `present` / timeline / session / openidea 等）始终可选挂载；Orchestrator 模型在挂 `dsh_subagents` 之前提前返回（不创建该 MCP server），其余模型保持原行为（`dsh_subagents` + 共享 `subagentRecordsBySession`）。
+- **模型切换**：`wasReused` 额外要求 `sessionMeta.subagentBridgeRequested === wantsSubagentBridge`；不等时 `acquireSession` 的 `bridgeMismatch` 分支关闭旧 `NativeAcpSession` / `AcpProcess`，删除 sessionMeta，然后以同一个 `agySessionId` 走 `resumeSession`（保留 binding、游标与上下文）重开 ACP 进程并按新模式重新挂桥。仅 `new` 模型首次创建会话时自然只有 `dsh_tools`。`compactSession` 在 acquire 前从 `agent.model.current()` 取得同一模型 id 传入，避免 `/compact` 触发反向重建。
+- **子代理工具能见度**：agy 原生 `invoke_subagent` 派出的子代理运行在 agy 内部，不继承主会话的 DSH MCP server，因此**看不到** DSH Timeline / `render_ui` / `session_*` 等 `dsh_tools`，也不在 DSH 子代理列表中；这是选择原生编排的已知取舍。会话内主代理本身仍可通过 `dsh_tools` 使用 timeline 等。
+- **不桥接 DSH Agent Teams**：`team_task_*`、DSH 原生 `subagent` / `subagent_fork` 等仍在 `PERMANENT_BLOCKLIST` 或不在 `TOOL_GROUP_MATCHERS`；DSH「开启智能体团队协作」的 `team/mode` 不改变上述规则。
+- **跨家族委派**：仅普通（非 Orchestrator）模型暴露 `dsh_subagents`（`list_dsh_models` / `start_subagent` / `send_subagent_message` / `subagent_status`）；使用 Orchestrator 时如果确实要跨模型家族委派，需要切回普通模型或新开 Session。MCP 说明也限定该桥用于指定 DSH 模型或需要出现在 DSH 子代理列表的子代理。
+
+**模型 ↔ 子代理路径矩阵**：
+
+| 模型 | `dsh_subagents` MCP | 委派路径 | 子代理可见 DSH 工具 |
+|---|---|---|---|
+| Orchestrator（`-neon` / `-carbon`） | 不挂载 | agy 原生 `invoke_subagent` | 否（无 Timeline / `render_ui`） |
+| 其他 agy 模型（Gemini / Claude 等） | 挂载 | `dsh_subagents.start_subagent`，可指定 DSH provider/model；也可使用 agy 原生工具 | DSH 子代理按 DSH 自身会话能力；与 agy 原生子代理区分 |
+
+**验证**：`tests/permissions-and-subagents.test.js` Case 6 断言：普通模型两种 MCP server 都存在 → 切到 Orchestrator 只剩 `dsh_tools` → 切回普通模型恢复两者；每次切换均保留同一个 `agySessionId`。协议探针实测（agy 1.6.1）在挂载真实 `dsh_subagents` 桥时，Orchestrator 仍调用两次原生 `invoke_subagent`，未调用 `start_subagent`。
+
+### 13.7 工作树验证结论（2026-12-24）
+
+- `npm run check` 通过：`scripts/check.mjs` 静态边界 + 117 个 `node:test` 用例全绿（Node 26.5.0，本地）；GitHub Actions 的 Node 22 / 24 矩阵对 `ed0862e` + `ee630b0` 通过。
+- 近期提交：`ed0862e`（生命周期/权限/fork/恢复等 P0–P2 收口）、`ee630b0`（Orchestrator 不挂 `dsh_subagents` 桥）。
+- 尚未在本次自动化中执行：`scripts/e2e-live.mjs`（opt-in，需 `AGY_LIVE_E2E=1` 与本机登录的 agy；默认跳过）；真实桌面 DSH 端到端验收仍属于发布前事项。
