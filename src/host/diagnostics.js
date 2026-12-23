@@ -1,4 +1,4 @@
-import { currentAgyHome } from './agy-state.js'
+import { currentAgyHome, hasRecordedStateChanged } from './agy-state.js'
 import { isLocalDeployment } from './deployment.js'
 
 export const DIAGNOSTICS_ROUTE = '/api/antigravity-acp/diagnostics'
@@ -22,6 +22,8 @@ export class DiagnosticsService {
     const home = currentAgyHome()
     return entries.map(([sessionId, binding]) => {
       const status = this.statusService?.getSnapshot?.(sessionId)
+      const permissionAudit = this.adapter?.getPermissionAudit?.(sessionId) ?? null
+      const commandsCount = this.adapter?.latestCommandsBySession?.get?.(sessionId)?.count ?? null
       return {
         sessionId,
         agySessionId: binding?.agySessionId ?? null,
@@ -31,11 +33,15 @@ export class DiagnosticsService {
         lastReasoningEffort: binding?.lastReasoningEffort ?? null,
         agyHome: binding?.agyHome ?? null,
         currentAgyHome: home,
-        homeChanged: Boolean(binding?.agyHome && binding.agyHome !== home),
+        homeChanged: hasRecordedStateChanged(binding),
+        useRecordedAgyHome: binding?.useRecordedAgyHome === true,
         hasLiveSession: Boolean(this.adapter?.sessions?.has?.(sessionId)),
         phase: status?.phase ?? 'idle',
         lastErrorCode: status?.lastErrorCode ?? null,
         delivery: status?.delivery ?? null,
+        permissionBypassed: status?.permissionBypassed === true,
+        permissionAudit,
+        commandsCount,
         legacyTakeover: Boolean(binding?.legacyTakeover),
         forkedFrom: binding?.forkedFrom ? { sessionId: binding.forkedFrom.sessionId ?? null, agySessionId: binding.forkedFrom.agySessionId ?? null } : null,
         updatedAt: binding?.updatedAt ?? null,
@@ -71,19 +77,28 @@ export class DiagnosticsService {
         return Response.json({ ok: false, code: 'DIAGNOSTICS_SESSION_NOT_FOUND', message: 'No Antigravity binding for this session.' }, { status: 404 })
       }
       if (body?.action === 'reconnect') {
-        const value = await this.adapter.reconnectSession(sessionId)
+        const value = await this.adapter.reconnectSession(sessionId, { force: body?.force === true })
         return Response.json({ ok: true, value }, { headers: { 'cache-control': 'no-store' } })
       }
       if (body?.action === 'recoverState') {
         const armed = this.adapter.armRecordedStateRecovery(sessionId)
-        const value = await this.adapter.reconnectSession(sessionId)
+        const value = await this.adapter.reconnectSession(sessionId, { force: body?.force === true })
         return Response.json({ ok: true, value: { ...value, armed } }, { headers: { 'cache-control': 'no-store' } })
+      }
+      if (body?.action === 'clearRecoverState') {
+        const cleared = await this.adapter.clearRecordedStateRecovery?.(sessionId)
+        return Response.json({ ok: true, value: cleared ?? { cleared: false } }, { headers: { 'cache-control': 'no-store' } })
+      }
+      if (body?.action === 'probeSessions') {
+        const probe = await this.adapter.probeRemoteSessions?.(sessionId)
+        return Response.json({ ok: true, value: probe ?? { supported: false, found: null } }, { headers: { 'cache-control': 'no-store' } })
       }
       return Response.json({ ok: false, code: 'DIAGNOSTICS_BAD_REQUEST', message: 'Unknown action.' }, { status: 400 })
     } catch (error) {
+      const status = typeof error?.status === 'number' ? error.status : 500
       return Response.json(
         { ok: false, code: error?.code ?? 'DIAGNOSTICS_FAILED', message: String(error?.message ?? error) },
-        { status: 500, headers: { 'cache-control': 'no-store' } },
+        { status, headers: { 'cache-control': 'no-store' } },
       )
     }
   }

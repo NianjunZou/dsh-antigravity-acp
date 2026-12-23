@@ -16,6 +16,19 @@ import {
 
 const cancelledPermission = { outcome: { outcome: 'cancelled' } }
 const INTERACTION_PLACEHOLDER_RE = /interaction_[0-9a-f]{8}/i
+const SUBSTANTIVE_TURN_UPDATES = new Set([
+  'agent_thought_chunk',
+  'agent_message_chunk',
+  'tool_call',
+  'tool_call_update',
+  'plan',
+  'plan_update',
+  'plan_removed',
+])
+
+export function isSubstantiveTurnUpdate(update) {
+  return Boolean(update && typeof update.sessionUpdate === 'string' && SUBSTANTIVE_TURN_UPDATES.has(update.sessionUpdate))
+}
 
 export function isInteractionPlaceholder(request) {
   const tc = request?.toolCall
@@ -71,6 +84,8 @@ export class NativeAcpSession {
     this.onPermissionDecision = onPermissionDecision
     this.lastCommandsKey = ''
     this.lastPlanKey = ''
+    this.planCounter = 0
+    this.activePlanId = undefined
     this.estimateMessage = estimateMessage
     this.logger = logger
     this.firstActivityTimeoutMs = firstActivityTimeoutMs
@@ -130,7 +145,15 @@ export class NativeAcpSession {
   }
 
   #observePlan(update) {
-    const snapshot = planSnapshot(update)
+    let planId
+    if (update?.sessionUpdate === 'plan_removed') {
+      planId = this.activePlanId
+      this.activePlanId = undefined
+    } else if (this.inTurn) {
+      this.activePlanId ??= `plan-${this.now()}-${++this.planCounter}`
+      planId = this.activePlanId
+    }
+    const snapshot = planSnapshot(update, { planId })
     if (!snapshot) return
     const key = JSON.stringify(snapshot)
     if (key === this.lastPlanKey) return
@@ -312,11 +335,6 @@ export class NativeAcpSession {
     }
     if (isInteractionPlaceholder(request)) {
       return cancelledPermission
-    }
-
-    const selectOption = kind => {
-      const option = kind && request.options?.find(candidate => candidate.kind === kind)
-      return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelledPermission
     }
 
     const preset = this.ctx?.get?.('permissionPresets')?.current?.(this.agent?.session)
@@ -523,8 +541,6 @@ export class NativeAcpSession {
     }
     if (!settled || watchdogError || this.disconnected) {
       await this.forceClose()
-    } else {
-      await this.close()
     }
   }
 
@@ -533,6 +549,9 @@ export class NativeAcpSession {
     if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
     const turnController = new AbortController()
     const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
+    if (effectiveSignal.aborted) {
+      throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
+    }
     const endBridgePrompts = this.bridges
       .map(bridge => bridge.beginPrompt?.(effectiveSignal))
       .filter(fn => typeof fn === 'function')
@@ -557,6 +576,7 @@ export class NativeAcpSession {
     effectiveSignal.addEventListener('abort', wakeUp, { once: true })
     this.promptSignal = effectiveSignal
     this.permissionDenied = false
+    this.activePlanId = undefined
     this.inTurn = true
     this.onStatusUpdate?.({
       phase: 'running',
@@ -567,26 +587,32 @@ export class NativeAcpSession {
     this.activeUpdate = params => {
       if (params.sessionId !== this.sessionId || done) return
       if (!params.update || typeof params.update.sessionUpdate !== 'string') return
-      this.receivedAnyActivity = true
       this.lastActivityAt = this.now()
-      if (!firstActivityFired) {
-        firstActivityFired = true
-        try {
-          onFirstActivity?.()
-        } catch {
-          // Keep streaming resilient even if caller hook fails synchronously.
+      this.#observeUsageUpdate(params.update)
+      const substantive = isSubstantiveTurnUpdate(params.update)
+      if (substantive) {
+        this.receivedAnyActivity = true
+        if (!firstActivityFired) {
+          firstActivityFired = true
+          try {
+            onFirstActivity?.()
+          } catch {
+            // Keep streaming resilient even if caller hook fails synchronously.
+          }
         }
       }
       if (params.update.sessionUpdate === 'tool_call' || params.update.sessionUpdate === 'tool_call_update') {
         this.hasSideEffects = true
       }
-      this.#observeUsageUpdate(params.update)
       const activitySnapshot = activity.observe(params.update)
       if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
       queue.push(...mapper.update(params.update))
       wake?.()
     }
-    const pending = this.process.prompt(this.sessionId, input, effectiveSignal).then(
+    // Do not race the RPC promise against effectiveSignal here: the generator
+    // loop reacts to effectiveSignal immediately, while `pending` must track
+    // whether the agy server itself genuinely settled after `session/cancel`.
+    const pending = this.process.prompt(this.sessionId, input).then(
       result => {
         stop = result.stopReason
         resultUsage = result.usage
@@ -681,6 +707,9 @@ export class NativeAcpSession {
     const compactPrompt = trimmedFocus ? `/compact ${trimmedFocus}` : '/compact'
     const turnController = new AbortController()
     const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
+    if (effectiveSignal.aborted) {
+      throw new AntigravityError('ABORTED', 'Antigravity compaction cancelled.')
+    }
     const activity = new ToolActivityTracker({ now: this.now })
     const before = this.lastUsage ? { ...this.lastUsage } : undefined
     let done = false
@@ -720,7 +749,7 @@ export class NativeAcpSession {
         text += params.update.content.text ?? ''
       }
     }
-    const pending = this.process.prompt(this.sessionId, compactPrompt, effectiveSignal).then(
+    const pending = this.process.prompt(this.sessionId, compactPrompt).then(
       result => {
         compactResult = result
         done = true

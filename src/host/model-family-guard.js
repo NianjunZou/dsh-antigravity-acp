@@ -4,9 +4,20 @@ import { PROVIDER } from './usage-projection.js'
 
 const FAMILY_ANTIGRAVITY = 'antigravity'
 const FAMILY_DSH = 'dsh'
+const LEGACY_ANTIGRAVITY_PROVIDERS = new Set([
+  'acp-antigravity-acp',
+  'antigravity-native',
+  'antigravity',
+])
+
+export function isLegacyAntigravityProvider(provider) {
+  return typeof provider === 'string' && LEGACY_ANTIGRAVITY_PROVIDERS.has(provider)
+}
 
 function familyOf(provider) {
-  return provider === PROVIDER ? FAMILY_ANTIGRAVITY : FAMILY_DSH
+  return provider === PROVIDER || isLegacyAntigravityProvider(provider)
+    ? FAMILY_ANTIGRAVITY
+    : FAMILY_DSH
 }
 
 function selectionOf(data) {
@@ -100,11 +111,28 @@ export class ModelFamilyGuard {
       events = []
     }
     if (Array.isArray(events)) {
+      let legacyFallback
       for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index]
         if (event?.type !== 'model/selection') continue
         const selection = selectionOf(event.data)
-        if (selection && familyOf(selection.provider) === anchor) return selection
+        if (!selection || familyOf(selection.provider) !== anchor) continue
+        if (anchor === FAMILY_ANTIGRAVITY && selection.provider !== PROVIDER) {
+          legacyFallback ??= selection
+          continue
+        }
+        return selection
+      }
+      if (legacyFallback) {
+        const binding = this.#snapshotBinding(session?.id)
+        if (binding?.lastAgyModel) {
+          return {
+            provider: PROVIDER,
+            model: binding.lastAgyModel,
+            ...(binding.lastReasoningEffort === undefined ? {} : { reasoningEffort: binding.lastReasoningEffort }),
+          }
+        }
+        return legacyFallback
       }
     }
     const headerSelection = selectionFromHeader(session?.requestHeader?.())

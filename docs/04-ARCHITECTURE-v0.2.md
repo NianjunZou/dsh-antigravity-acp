@@ -236,9 +236,9 @@ const bindingSchema = z.object({
 | **3** | `preset === 'read-only'` | `kind` 严格属于 `read` / `search` → `allow_once`；其余（含空/未知 `kind`）→ **`reject_once`** | 严守只读边界，防止写/命令操作越权 |
 | **4** | `preset === 'workspace-write'` / `'auto'` / `'custom'` / 无预设 | 若 `policy === 'never'` → **`reject_once`**；否则调 `ctx.approval.request(...)`（携带合并信号 `AbortSignal.any([promptSignal, rpcSignal])` 与含命令/路径摘要的 `reason`），仅 `outcome === 'allowed-once'` 返回 `allow_once` | 严格遵守 DSH `never -> rejected` fail-closed 语义；不绕过 `auto-review`；支持 `$/cancel_request` 即时撤回审批弹窗 |
 
-### 6.2 会话内 `/permission` 零重启生效与配置精简
-- **移除插件侧 `autoApproveTools` 开关**，插件配置收敛为仅保留 2 项与宿主无重叠的底层参数（`sandbox`、`stripHostProxyEnv`；Schemastery 解析时自动忽略旧配置中残留的 `autoApproveTools` 字段，保证升级平滑兼容）。
-- `acpArguments(config)` **不传递 `--dangerously-skip-permissions`**，全部权限决策统一经 `onPermission` 实时执行，确保用户在会话内随时执行 `/permission` 在 `read-only` ↔ `workspace-write` ↔ `danger-full-access` 间切换时**无需重启 `agy` 进程即刻生效**，全 DSH 保持单一权限真源。
+### 6.2 会话内 `/permission` 生效与配置精简（v0.3.0-rc.4.1 更新）
+- **移除插件侧 `autoApproveTools` 开关**，保留 3 项配置开关：`sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`（默认开启；Schemastery 解析时自动忽略旧配置残留的 `autoApproveTools` 字段）。
+- 默认开启 `dangerouslySkipPermissions` 时向 `agy acp` 传递 `--dangerously-skip-permissions`，并在状态胶囊与诊断面板标记「免审批」；**当会话显式切换到受限的 DSH `/permission` 预设（如 `read-only`、`workspace-write`、`auto`、`custom`）或 `approvalPolicy === 'never'` 时，`#effectiveSessionConfig` 自动剥离 `--dangerously-skip-permissions` 并平滑重建会话，交由 `onPermission` 裁决与 `plugin:antigravity-acp/permission` 审计兜底**。关闭该设置后始终经 `onPermission` 裁决。
 
 ---
 
@@ -376,20 +376,18 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 ### 13.3 免审批与无启动指纹
 
 - `Config.dangerouslySkipPermissions`（默认 true）→ `acpArguments` 追加 `--dangerously-skip-permissions`；`RESTART_CONFIG_KEYS` 包含它，改值只重启进程，binding 保留。显式 false 时不传参数。
+- 当会话显式选择受限的 DSH `/permission` 预设（非 `danger-full-access`）或 `approvalPolicy === 'never'` 时，`adapter.#effectiveSessionConfig` 自动关闭该会话的 `--dangerously-skip-permissions` 并平滑重建进程，避免静默绕过 DSH 只读/审批边界。
 - 没有任何 launch/env 指纹比较；`syncConfig` 不删 binding；`resumeSession` 失败按既有 `loadSession` 回退与 `lastSummary` 提示。
 - 旧插件 `launchFingerprint` 只在其 sidecar；`legacy-takeover` 不比较它。
 
 ### 13.4 验证
 
-- 新增 `tests/session-fork.test.js`（helper、普通 fork 前缀匹配、侧聊 parentSession、无匹配错误、`session/fork` capability/请求）；
-- 新增 `tests/commands-plan.test.js`（快照规范化、去重、early commands、rc.4 `appendPluginRecord` 接受只读记录）；
-- 新增 `tests/fingerprint-resume.test.js`（改 `sandbox`/`stripHostProxyEnv`/`dangerouslySkipPermissions` 后同一 `agySessionId` resume）；
-- `tests/config-and-catalog.test.js` 更新 `dangerouslySkipPermissions` 开关/参数；`tests/legacy-takeover.test.js` payload 带不匹配 `launchFingerprint` 仍能接管；client 测试覆盖 3 个自有 chat node key。
+- 新增 `tests/session-fork.test.js`、`tests/commands-plan.test.js`、`tests/fingerprint-resume.test.js`、`tests/optimizations-audit.test.js`；
+- 新增 opt-in 真实 E2E 脚本 `scripts/e2e-live.mjs`（需显式设置 `AGY_LIVE_E2E=1` 执行，不进默认 CI）。
 
-### 13.5 诊断/恢复与权限审计（后续增补）
+### 13.5 诊断/恢复、并发保护与可观测性增强
 
-- `agy-state.js`：`agyStateSnapshot()` → `{home, stateDir}`；创建 binding 时写 `agyHome`（可选 schema 字段）。
-- `DiagnosticsService`（`src/host/diagnostics.js`）：`DIAGNOSTICS_ROUTE` 本地 GET 列表 / POST `reconnect` / `recoverState`；`adapter.reconnectSession()` 关闭实时 session 保留 binding；`adapter.armRecordedStateRecovery()` 把旧 `agyHome` 放进 `pendingEnvOverrides`，下一次 `acquireSession` 传给 `NativeAcpSession.start` → `AcpProcess.start({envOverrides})` 合并到 spawn env。
-- `onPermissionDecision` 回调 → Adapter `#pluginRecordSink(agent, PERMISSION_EVENT, ...)` 写 `plugin:antigravity-acp/permission` 仅日志事件；`AcpProcess` 新增 `listSessions` / `closeSession` / `supportsSessionList` / `supportsSessionClose`。
-- 运行时状态 `delivery`：prompt 开始 `sending`，binding 游标写入成功 `delivered`，失败且未确认按 `zeroActivity` 分 `uncertain` / `not-delivered`，状态胶囊与诊断列表展示。
-- 客户端设置页 `DiagnosticsSection` 调诊断路由展示会话并触发 reconnect/recoverState，支持复制摘要；`antigravity-commands` 支持筛选与复制；`antigravity-plan` 处理 `plan_removed`；工具活动 diff 保留有界 old/new 文本预览。
+- `agy-state.js`：`agyStateSnapshot()` / `recordedAgyStateFields()` 记录 `HOME`、`XDG_DATA_HOME`、`XDG_CONFIG_HOME`；新会话、fork 子会话与旧会话接管均记录 `agyHome`（fork 继承父 binding 的 `agyHome`）。
+- `DiagnosticsService`（`src/host/diagnostics.js`）：`DIAGNOSTICS_ROUTE` 本地 GET 列表 / POST `reconnect`（运行中默认 409，支持 `force: true`）/ `recoverState`（持久化 `binding.useRecordedAgyHome: true`，跨休眠/淘汰/重启持续生效）/ `clearRecoverState` / `probeSessions`（调用 `AcpProcess.listSessions` 探活远端 `agySessionId`）。
+- 权限审计与控制帧隔离：`onPermissionDecision` 写 `plugin:antigravity-acp/permission` 并聚合计数给诊断面板；`NativeAcpSession.prompt` 仅在实质活动帧（thought/text/tool/plan）才推进游标，`delivery` 细分 `sending` / `in-flight` / `delivered` / `uncertain` / `not-delivered`；用户主动取消且服务端正常 settle 时保留健康进程。
+- 客户端增强：Plan 按轮次生成独立 `planId` 锚定当前轮；命令快照受 16 KiB 上限约束并在 Adapter 跨重连去重；`ToolActivityRow` 同时渲染 diff `oldText`（`-`）与 `newText`（`+`）；旧会话接管弹窗记忆推迟签名，并在设置页提供「立即接管」与逐条失败原因。

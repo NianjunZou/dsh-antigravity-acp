@@ -39,8 +39,14 @@ import {
   resolvePendingMessages,
 } from './model-utils.js'
 import { COMMANDS_EVENT, PERMISSION_EVENT, PLAN_EVENT } from './acp-snapshots.js'
-import { currentAgyHome } from './agy-state.js'
+import {
+  buildRecordedStateEnvOverrides,
+  currentAgyHome,
+  hasRecordedStateChanged,
+  recordedAgyStateFields,
+} from './agy-state.js'
 import { forkPrefixMatches, forkPromptCursor, inheritedForkCount } from './fork-source.js'
+import { isLegacyAntigravityProvider } from './model-family-guard.js'
 import { NativeAcpSession } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
 import { TOOL_ACTIVITY_EVENT } from './tool-activity.js'
@@ -104,8 +110,6 @@ export function canStartAntigravitySession({ subagentSession, messages, userMess
  * with per-model reasoning catalogs, curated DSH tool bridging, and all-model subagent routing.
  */
 export class AntigravityAcpAdapter extends LlmAdapter {
-  #hasIncompleteReconnected = false
-
   constructor(config, ctx, store, options = {}) {
     super()
     this.config = config
@@ -132,9 +136,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.catalogFetchedAt = undefined
     }
     this.catalogStale = false
-    this.incompleteReconnectAt = 0
+    this.incompleteReconnectBySession = new Map()
     this.discovery = undefined
     this.pendingEnvOverrides = new Map()
+    this.recordedHomeActive = new Set()
+    this.lastCommandsKeyBySession = new Map()
+    this.latestCommandsBySession = new Map()
+    this.permissionAuditBySession = new Map()
+    this.subagentRecordsBySession = new Map()
     this.configGeneration = 0
     this.lastConfig = snapshotConfig(config)
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
@@ -194,6 +203,73 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return this.#pluginRecordSink(agent, TOOL_ACTIVITY_EVENT, 'tool activity')
   }
 
+  /** Deduplicate command catalog writes across process reconnects for the same DSH session. */
+  #commandsSnapshotSink(sessionId, agent) {
+    const sink = this.#pluginRecordSink(agent, COMMANDS_EVENT, 'commands snapshot')
+    return snapshot => {
+      if (!snapshot) return
+      this.latestCommandsBySession.set(sessionId, snapshot)
+      const key = JSON.stringify(snapshot)
+      if (this.lastCommandsKeyBySession.get(sessionId) === key) return
+      this.lastCommandsKeyBySession.set(sessionId, key)
+      sink(snapshot)
+    }
+  }
+
+  /** Record permission audit both in-memory (for Diagnostics UI) and as log-only session record. */
+  #permissionDecisionSink(sessionId, agent) {
+    const sink = this.#pluginRecordSink(agent, PERMISSION_EVENT, 'permission decision')
+    return decision => {
+      if (!decision) return
+      const current = this.permissionAuditBySession.get(sessionId) ?? {
+        allowed: 0,
+        denied: 0,
+        cancelled: 0,
+        lastDecision: null,
+      }
+      if (decision.selected === 'allow_once' || decision.selected === 'allow_always') current.allowed += 1
+      else if (decision.selected === 'reject_once' || decision.selected === 'reject_always') current.denied += 1
+      else current.cancelled += 1
+      current.lastDecision = {
+        toolName: decision.toolName ?? null,
+        selected: decision.selected ?? 'cancelled',
+        reason: decision.reason ?? null,
+        preset: decision.preset ?? null,
+        at: this.now(),
+      }
+      this.permissionAuditBySession.set(sessionId, current)
+      sink(decision)
+    }
+  }
+
+  getPermissionAudit(sessionId) {
+    const entry = this.permissionAuditBySession.get(sessionId)
+    if (!entry) return null
+    return {
+      allowed: entry.allowed,
+      denied: entry.denied,
+      cancelled: entry.cancelled,
+      lastDecision: entry.lastDecision ? { ...entry.lastDecision } : null,
+    }
+  }
+
+  /**
+   * Respect explicit DSH `/permission` restrictions (such as `read-only`,
+   * `workspace-write`, `auto`, or `approvalPolicy === 'never'`) even when
+   * `config.dangerouslySkipPermissions` defaults to `true`.
+   */
+  #effectiveSessionConfig(config, agent) {
+    if (!config.dangerouslySkipPermissions) return config
+    const preset = this.ctx.get?.('permissionPresets')?.current?.(agent?.session)
+    const approval = this.ctx.get?.('approval')
+    const policy = approval?.overrideOf?.(agent?.session) ?? approval?.config?.policy
+    const restrictedPreset = typeof preset === 'string' && preset.length > 0 && preset !== 'danger-full-access'
+    if (restrictedPreset || policy === 'never') {
+      return Object.freeze({ ...config, dangerouslySkipPermissions: false })
+    }
+    return config
+  }
+
   async #readSessionEvents(session, toSeqExclusive) {
     try {
       if (typeof session?.readEvents === 'function') {
@@ -216,23 +292,54 @@ export class AntigravityAcpAdapter extends LlmAdapter {
    * cut would silently give the child a different context than DSH shows.
    */
   async #forkCutsAtLatestBoundary(parentSessionId, inheritedCount) {
-    let events
-    try {
-      const query = this.ctx.get?.('sessionQuery')
-      if (query?.readSession) {
-        const snapshot = await query.readSession(parentSessionId)
-        events = snapshot?.events
-      } else {
-        const liveSession = this.ctx.agents.get?.(parentSessionId)?.session
-        if (typeof liveSession?.readEvents === 'function') events = await liveSession.readEvents()
+    const hasLaterTurn = events => {
+      for (const event of events) {
+        const type = event?.type
+        if (type === 'user/message' || type === 'assistant/message') return true
       }
-    } catch {
-      return true
+      return false
     }
-    if (!Array.isArray(events)) return true
-    for (let index = inheritedCount; index < events.length; index += 1) {
-      const type = events[index]?.type
-      if (type === 'user/message' || type === 'assistant/message') return false
+    const liveSession = this.ctx.agents.get?.(parentSessionId)?.session
+    if (typeof liveSession?.readEvents === 'function') {
+      try {
+        const tail = await liveSession.readEvents(inheritedCount)
+        if (Array.isArray(tail)) return !hasLaterTurn(tail)
+      } catch {
+        return false
+      }
+    }
+    const query = this.ctx.get?.('sessionQuery')
+    if (!query) return true
+    if (typeof query.readEvent === 'function') {
+      try {
+        const window = await query.readEvent({
+          sessionId: parentSessionId,
+          seq: inheritedCount,
+          before: 0,
+          after: 64,
+        })
+        const windowEvents = Array.isArray(window?.events) && window.events.length > 0
+          ? window.events.filter(event => event && (event.seq === undefined || event.seq >= inheritedCount))
+          : (window?.target ? [window.target] : [])
+        if (windowEvents.length > 0) {
+          if (hasLaterTurn(windowEvents)) return false
+          if (windowEvents.length < 64) return true
+        }
+      } catch (error) {
+        const msg = String(error?.message ?? '')
+        if (/out of range|not found|beyond|no event/i.test(msg)) return true
+        // Fall through to readSession only when available; otherwise fail-closed.
+        if (typeof query.readSession !== 'function') return false
+      }
+    }
+    if (typeof query.readSession === 'function') {
+      try {
+        const snapshot = await query.readSession(parentSessionId)
+        if (!Array.isArray(snapshot?.events)) return false
+        return !hasLaterTurn(snapshot.events.slice(inheritedCount))
+      } catch {
+        return false
+      }
     }
     return true
   }
@@ -267,6 +374,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
     if (!candidates.length) return undefined
     const query = this.ctx.get?.('sessionQuery')
+    const matchedCandidates = []
     for (const [candidateId, binding] of candidates) {
       if (parentSessionId) {
         const latest = await this.#forkCutsAtLatestBoundary(candidateId, inheritedCount)
@@ -294,14 +402,42 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       }
       if (matched) {
         const latest = await this.#forkCutsAtLatestBoundary(candidateId, inheritedCount)
-        return { parentSessionId: candidateId, binding, ...cursor, ...(latest ? {} : { forkPointUnsupported: true }) }
+        matchedCandidates.push({
+          parentSessionId: candidateId,
+          binding,
+          latest,
+          exactCount: binding.forwardedUserCount === cursor.promptCount,
+        })
       }
     }
-    return undefined
+    if (!matchedCandidates.length) return undefined
+    matchedCandidates.sort((a, b) => {
+      if (a.latest !== b.latest) return a.latest ? -1 : 1
+      if (a.exactCount !== b.exactCount) return a.exactCount ? -1 : 1
+      const aRoot = !a.binding.forkedFrom
+      const bRoot = !b.binding.forkedFrom
+      if (aRoot !== bRoot) return aRoot ? -1 : 1
+      return (a.binding.updatedAt ?? Number.MAX_SAFE_INTEGER) - (b.binding.updatedAt ?? Number.MAX_SAFE_INTEGER)
+    })
+    const best = matchedCandidates[0]
+    return {
+      parentSessionId: best.parentSessionId,
+      binding: best.binding,
+      ...cursor,
+      ...(best.latest ? {} : { forkPointUnsupported: true }),
+    }
   }
 
   /** Diagnostics: close the live ACP process for one session but keep its binding. */
-  async reconnectSession(sessionId) {
+  async reconnectSession(sessionId, { force = false } = {}) {
+    if (!force && (this.activePrompts.get(sessionId) ?? 0) > 0) {
+      const error = new AntigravityError(
+        'ACP_TURN_IN_PROGRESS',
+        'Cannot reconnect while an Antigravity turn is actively running. Stop the turn first or pass force: true.',
+      )
+      error.status = 409
+      throw error
+    }
     const session = this.sessions.get(sessionId)
     this.sessions.delete(sessionId)
     this.sessionMeta.delete(sessionId)
@@ -311,15 +447,59 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   /**
-   * Diagnostics: retry the next stream of this session with the HOME recorded
-   * when the binding was created. Returns false when no recorded home differs.
+   * Diagnostics: retry this session with the HOME/XDG data directory recorded
+   * when the binding was created. Persists `useRecordedAgyHome: true` on the
+   * binding so subsequent idle evictions, sleep reconnects, or restarts keep
+   * pointing agy at the recorded data directory until cleared.
    */
   armRecordedStateRecovery(sessionId) {
     const binding = this.store?.snapshotBinding?.(sessionId) ?? this.store?.get?.(sessionId)
     if (!binding?.agyHome) return { armed: false, reason: 'no-recorded-home' }
-    if (binding.agyHome === currentAgyHome()) return { armed: false, reason: 'home-unchanged', home: binding.agyHome }
-    this.pendingEnvOverrides.set(sessionId, { HOME: binding.agyHome })
+    if (!hasRecordedStateChanged(binding)) return { armed: false, reason: 'home-unchanged', home: binding.agyHome }
+    const overrides = buildRecordedStateEnvOverrides(binding)
+    this.pendingEnvOverrides.set(sessionId, overrides)
+    this.recordedHomeActive.add(sessionId)
+    if (binding.useRecordedAgyHome !== true && typeof this.store?.put === 'function') {
+      const updated = { ...binding, useRecordedAgyHome: true, updatedAt: this.now() }
+      const persist = Promise.resolve(this.store.put(sessionId, updated))
+        .catch(error => {
+          this.ctx.logger?.warn?.(`antigravity-acp: failed to persist recorded home recovery flag: ${String(error)}`)
+        })
+      this.#track(persist)
+    }
     return { armed: true, home: binding.agyHome }
+  }
+
+  async clearRecordedStateRecovery(sessionId) {
+    this.pendingEnvOverrides.delete(sessionId)
+    this.recordedHomeActive.delete(sessionId)
+    const binding = await this.store?.get?.(sessionId)
+    if (!binding) return { cleared: false }
+    if (!binding.useRecordedAgyHome) return { cleared: false }
+    const next = { ...binding, updatedAt: this.now() }
+    delete next.useRecordedAgyHome
+    await this.store.put(sessionId, next)
+    return { cleared: true }
+  }
+
+  /** Diagnostics: probe agy `session/list` on a live session to verify remote session presence. */
+  async probeRemoteSessions(sessionId) {
+    const binding = await this.store?.get?.(sessionId)
+    const session = this.sessions.get(sessionId)
+    if (!session?.process) return { supported: false, live: false, found: null }
+    if (!session.process.supportsSessionList) return { supported: false, live: true, found: null }
+    const result = await session.process.listSessions({ cwd: binding?.cwd })
+    const sessions = Array.isArray(result?.sessions) ? result.sessions : []
+    const found = binding?.agySessionId
+      ? sessions.some(item => item?.sessionId === binding.agySessionId)
+      : false
+    return {
+      supported: true,
+      live: true,
+      found,
+      total: sessions.length,
+      agySessionId: binding?.agySessionId ?? null,
+    }
   }
 
   providerInfo(provider) {
@@ -491,7 +671,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     for (const session of this.sessions.values()) {
       if (!session?.process || session.disconnected || session.staleAfterSleep) continue
       if (session.config?.sandbox !== config.sandbox
-        || session.config?.stripHostProxyEnv !== config.stripHostProxyEnv) continue
+        || session.config?.stripHostProxyEnv !== config.stripHostProxyEnv
+        || Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)) continue
       if (Array.isArray(session.configOptions) && session.configOptions.some(option => option.id === 'model')) {
         return session
       }
@@ -759,6 +940,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       if (inheritedForkCount(agent.session) !== undefined) {
         throw failure('This forked DSH Session has inherited history but its Antigravity parent binding was not found. Fork from the Antigravity ACP Session again or start a new Session.', 'ACP_FORK_SOURCE_NOT_FOUND')
       }
+      const headerProvider = agent.session?.requestHeader?.()?.config?.provider
+      if (isLegacyAntigravityProvider(headerProvider)) {
+        throw failure('This Session belongs to a legacy Antigravity ACP plugin. Confirm legacy takeover in DSH (or Settings → Antigravity ACP) before sending.', 'ACP_LEGACY_TAKEOVER_REQUIRED')
+      }
       throw failure('An existing DSH Session cannot switch to Antigravity ACP. Start a new Session or delegate via a subagent instead.', 'ACP_MODEL_FAMILY_LOCKED')
     }
     if (binding && binding.cwd !== cwd) {
@@ -796,29 +981,37 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
+    if ((this.activePrompts.get(sessionId) ?? 0) > 0) {
+      throw failure('An Antigravity turn is already running in this Session.', 'ACP_TURN_IN_PROGRESS')
+    }
+    const effectiveConfig = this.#effectiveSessionConfig(config, agent)
+    this.statusService?.update?.(sessionId, {
+      permissionBypassed: effectiveConfig.dangerouslySkipPermissions === true,
+    })
     const cachedBeforeAcquire = this.sessions.get(sessionId)
     let wasReused = Boolean(
       cachedBeforeAcquire?.process
       && !cachedBeforeAcquire?.disconnected
-      && !cachedBeforeAcquire?.staleAfterSleep,
+      && !cachedBeforeAcquire?.staleAfterSleep
+      && Boolean(cachedBeforeAcquire.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions),
     )
     this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
     this.clearIdleTimer(sessionId)
     let commitPromise
     try {
       session = await this.acquireSession({
-        sessionId, agent, cwd, binding, config, generation, signal: options.signal,
+        sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal,
         ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
       })
       this.assertGeneration(generation)
       if (wasReused && options.model) {
         const modelOption = session.configOptions?.find(option => option.id === 'model')
         const hasRequestedModel = Boolean(modelOption && optionValues(modelOption).includes(options.model))
-        const cooldownElapsed = !this.#hasIncompleteReconnected
-          || (this.now() - this.incompleteReconnectAt) >= this.incompleteReconnectCooldownMs
+        const lastReconnectAt = this.incompleteReconnectBySession.get(sessionId)
+        const cooldownElapsed = lastReconnectAt === undefined
+          || (this.now() - lastReconnectAt) >= this.incompleteReconnectCooldownMs
         if (!hasRequestedModel && cooldownElapsed) {
-          this.incompleteReconnectAt = this.now()
-          this.#hasIncompleteReconnected = true
+          this.incompleteReconnectBySession.set(sessionId, this.now())
           await (session.forceClose?.() ?? session.close?.())
           if (this.sessions.get(sessionId) === session) {
             this.sessions.delete(sessionId)
@@ -826,14 +1019,23 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           }
           session = undefined
           wasReused = false
-          session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal })
           this.assertGeneration(generation)
         }
       }
       if (forkSource) {
         const forkedAt = this.now()
+        const parentState = forkSource.binding.agyHome
+          ? {
+              agyHome: forkSource.binding.agyHome,
+              ...(forkSource.binding.agyXdgDataHome ? { agyXdgDataHome: forkSource.binding.agyXdgDataHome } : {}),
+              ...(forkSource.binding.agyXdgConfigHome ? { agyXdgConfigHome: forkSource.binding.agyXdgConfigHome } : {}),
+              ...(forkSource.binding.useRecordedAgyHome ? { useRecordedAgyHome: true } : {}),
+            }
+          : recordedAgyStateFields()
         binding = {
           ...binding,
+          ...parentState,
           agySessionId: session.sessionId,
           forkedFrom: {
             ...(forkSource.parentSessionId ? { sessionId: forkSource.parentSessionId } : {}),
@@ -850,7 +1052,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           agySessionId: session.sessionId,
           cwd,
           forwardedUserCount: 0,
-          agyHome: currentAgyHome(),
+          ...recordedAgyStateFields(),
           updatedAt: this.now(),
         }
         await this.store.put(sessionId, binding)
@@ -875,13 +1077,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
 
       this.statusService?.update?.(sessionId, { delivery: 'sending' })
-      let delivered = false
+      let completed = false
+      let hadSubstantiveActivity = false
       let latestSummary
-      const commitCursor = summary => {
+      const commitCursor = (summary, { markDelivered = false } = {}) => {
         if (summary) {
           latestSummary = truncateSummary(summary)
         }
-        if (commitPromise && !summary) return commitPromise
+        if (commitPromise && !summary && !markDelivered) return commitPromise
         const lastForwardedMessageId = pendingHumanMessages.at(-1)?.id
         const effectiveSummary = latestSummary ?? binding?.lastSummary
         const nextBinding = {
@@ -893,16 +1096,20 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           ...(options.model ? { lastAgyModel: options.model } : {}),
           ...(options.reasoningEffort ? { lastReasoningEffort: options.reasoningEffort } : {}),
           ...(effectiveSummary ? { lastSummary: effectiveSummary } : {}),
+          ...(this.recordedHomeActive.has(sessionId) ? { useRecordedAgyHome: true } : {}),
           updatedAt: this.now(),
         }
+        if (!options.reasoningEffort) delete nextBinding.lastReasoningEffort
         binding = nextBinding
         const prevCommit = commitPromise ?? Promise.resolve()
         commitPromise = this.#track(
           prevCommit
             .then(() => this.store.put(sessionId, nextBinding))
             .then(() => {
-              delivered = true
-              this.statusService?.update?.(sessionId, { delivery: 'delivered' })
+              if (markDelivered) {
+                completed = true
+                this.statusService?.update?.(sessionId, { delivery: 'delivered' })
+              }
             })
             .catch(error => {
               this.ctx.logger?.warn?.(`antigravity-acp: failed to commit prompt cursor: ${String(error)}`)
@@ -915,16 +1122,21 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         await session.applySelection(options.model, options.reasoningEffort)
         this.assertGeneration(generation)
         yield* session.prompt(promptBlocks, options.signal, {
-          onFirstActivity: () => commitCursor(),
-          onTurnSummary: summary => { void commitCursor(summary) },
+          onFirstActivity: () => {
+            hadSubstantiveActivity = true
+            this.statusService?.update?.(sessionId, { delivery: 'in-flight' })
+            commitCursor(undefined, { markDelivered: false })
+          },
+          onTurnSummary: summary => { void commitCursor(summary, { markDelivered: false }) },
         })
-        await commitCursor()
+        await commitCursor(undefined, { markDelivered: true })
       }.bind(this)
 
       try {
         yield* runTurn()
       } catch (error) {
         const canAutoHeal = wasReused
+          && !hadSubstantiveActivity
           && error?.zeroActivity !== false
           && !(error instanceof LlmError)
           && !isAuthRequired(error)
@@ -941,7 +1153,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
             activeTool: null,
             startedAt: null,
             lastErrorCode: classified.code,
-            ...(delivered ? {} : { delivery: error?.zeroActivity === false ? 'uncertain' : 'not-delivered' }),
+            ...(completed ? {} : { delivery: (hadSubstantiveActivity || error?.zeroActivity === false) ? 'uncertain' : 'not-delivered' }),
           })
           throw classified
         }
@@ -957,7 +1169,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         }
         session = undefined
         try {
-          session = await this.acquireSession({ sessionId, agent, cwd, binding, config, generation, signal: options.signal })
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal })
           this.assertGeneration(generation)
           yield* runTurn()
         } catch (retryError) {
@@ -970,7 +1182,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
             activeTool: null,
             startedAt: null,
             lastErrorCode: classified.code,
-            ...(delivered ? {} : { delivery: retryError?.zeroActivity === false ? 'uncertain' : 'not-delivered' }),
+            ...(completed ? {} : { delivery: (hadSubstantiveActivity || retryError?.zeroActivity === false) ? 'uncertain' : 'not-delivered' }),
           })
           throw classified
         }
@@ -984,7 +1196,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  async #openBridges({ agent }) {
+  async #openBridges({ agent, sessionId }) {
     const bridges = []
     if (!isLocalDeployment(this.ctx)) return bridges
     try {
@@ -993,9 +1205,16 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: curated DSH tool bridge unavailable: ${String(error)}`)
     }
-
     try {
-      const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store })
+      let sharedRecords
+      if (sessionId) {
+        sharedRecords = this.subagentRecordsBySession.get(sessionId)
+        if (!sharedRecords) {
+          sharedRecords = new Map()
+          this.subagentRecordsBySession.set(sessionId, sharedRecords)
+        }
+      }
+      const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store, sharedRecords })
       if (subagentBridge) bridges.push(subagentBridge)
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: built-in subagent bridge unavailable: ${String(error)}`)
@@ -1004,10 +1223,17 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal, forkFromSessionId }) {
-    const envOverrides = this.pendingEnvOverrides.get(sessionId)
+    const pendingOverrides = this.pendingEnvOverrides.get(sessionId)
     this.pendingEnvOverrides.delete(sessionId)
+    const persistedOverrides = (binding?.useRecordedAgyHome || this.recordedHomeActive.has(sessionId))
+      && hasRecordedStateChanged(binding)
+      ? buildRecordedStateEnvOverrides(binding)
+      : undefined
+    const envOverrides = pendingOverrides ?? persistedOverrides
     let session = this.sessions.get(sessionId)
-    if (!session?.process || session.disconnected || session.staleAfterSleep) {
+    const configMismatch = Boolean(session)
+      && Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)
+    if (!session?.process || session.disconnected || session.staleAfterSleep || configMismatch) {
       if (session) {
         this.sessions.delete(sessionId)
         this.sessionMeta.delete(sessionId)
@@ -1016,7 +1242,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       const startSignal = signal
         ? AbortSignal.any([this.disposeController.signal, signal])
         : this.disposeController.signal
-      const bridges = await this.#openBridges({ agent, config })
+      const bridges = await this.#openBridges({ agent, config, sessionId })
       try {
         session = await NativeAcpSession.start({
           runtime: this.ctx.subprocess,
@@ -1037,9 +1263,9 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           onContextWindow: (model, size, activeAgent) => this.recordContextWindow(model, size, activeAgent),
           onStatusUpdate: patch => this.statusService?.update?.(sessionId, patch),
           onToolActivity: this.#toolActivitySink(agent),
-          onCommandsSnapshot: this.#pluginRecordSink(agent, COMMANDS_EVENT, 'commands snapshot'),
+          onCommandsSnapshot: this.#commandsSnapshotSink(sessionId, agent),
           onPlanSnapshot: this.#pluginRecordSink(agent, PLAN_EVENT, 'plan snapshot'),
-          onPermissionDecision: this.#pluginRecordSink(agent, PERMISSION_EVENT, 'permission decision'),
+          onPermissionDecision: this.#permissionDecisionSink(sessionId, agent),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
           onDisconnect: exitedSession => {
@@ -1121,12 +1347,13 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.clearIdleTimer(sessionId)
       let session
       try {
+        const effectiveConfig = this.#effectiveSessionConfig(config, agent)
         session = await this.acquireSession({
           sessionId,
           agent,
           cwd,
           binding,
-          config,
+          config: effectiveConfig,
           generation,
           signal: operationSignal,
         })

@@ -11,6 +11,9 @@ const bindingSchema = z.object({
   lastReasoningEffort: z.string().min(1).optional().catch(undefined),
   lastSummary: z.string().max(2048).optional().catch(undefined),
   agyHome: z.string().min(1).optional().catch(undefined),
+  agyXdgDataHome: z.string().min(1).optional().catch(undefined),
+  agyXdgConfigHome: z.string().min(1).optional().catch(undefined),
+  useRecordedAgyHome: z.boolean().optional().catch(undefined),
   legacyTakeover: z.object({
     promptOrdinal: z.number().int().nonnegative().optional().catch(undefined),
     fromProvider: z.string().optional().catch(undefined),

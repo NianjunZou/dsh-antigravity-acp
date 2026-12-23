@@ -3,6 +3,7 @@ import { isLocalDeployment } from './deployment.js'
 export const STATUS_ROUTE = '/api/antigravity-acp/status'
 
 const ACTIVE_ELAPSED_PHASES = new Set(['running', 'compacting', 'reconnecting'])
+const MAX_STATUS_SESSIONS = 200
 const textEncoder = new TextEncoder()
 
 export class RuntimeStatusService {
@@ -32,6 +33,7 @@ export class RuntimeStatusService {
       contextSize: state?.contextSize ?? null,
       compacted: state?.compacted === true,
       rewindNotice: state?.rewindNotice === true,
+      permissionBypassed: state?.permissionBypassed === true,
       catalogStale: this.catalogStale,
       lastErrorCode: state?.lastErrorCode ?? null,
       delivery: state?.delivery ?? null,
@@ -64,9 +66,22 @@ export class RuntimeStatusService {
       ...patch,
       updatedAt: this.now(),
     }
+    this.sessions.delete(sessionId)
     this.sessions.set(sessionId, next)
+    this.#evictIdleSessions(sessionId)
     this.#notifySession(sessionId)
     return this.getSnapshot(sessionId)
+  }
+
+  #evictIdleSessions(protectedSessionId) {
+    if (this.sessions.size <= MAX_STATUS_SESSIONS) return
+    for (const [id, entry] of this.sessions) {
+      if (this.sessions.size <= MAX_STATUS_SESSIONS) break
+      if (id === protectedSessionId) continue
+      if (ACTIVE_ELAPSED_PHASES.has(entry?.phase)) continue
+      if (this.subscribers.has(id)) continue
+      this.sessions.delete(id)
+    }
   }
 
   setCatalogStale(stale) {

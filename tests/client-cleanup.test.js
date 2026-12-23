@@ -126,7 +126,13 @@ test('client module registers expected slots/locale and cleans up completely on 
     data: { v: 1, kind: 'entries', entries: [{ content: 'Step', status: 'in_progress' }] },
   }
   assert.equal(planDefinition.match(planEvent).id, 'antigravity-plan')
+  const scopedPlanEvent = {
+    type: 'plugin:antigravity-acp/plan', seq: 21, time: 22,
+    data: { v: 1, planId: 'plan-21', kind: 'entries', entries: [{ content: 'Turn 2', status: 'in_progress' }] },
+  }
+  assert.equal(planDefinition.match(scopedPlanEvent).id, 'plan-21')
   assert.equal(planDefinition.match({ type: 'plugin:antigravity-acp/tool-activity' }), null)
+  assert.equal(source.includes('item.oldText'), true, 'client diff preview must render oldText as well as newText')
   const planView = planDefinition.buildViewNode({
     key: 'antigravity-plan:antigravity-plan', id: 'antigravity-plan', state: planEvent.data,
     start: { event: planEvent, location: { kind: 'unresolved' } }, matches: [{ event: planEvent }],

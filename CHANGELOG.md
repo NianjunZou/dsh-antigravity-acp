@@ -9,6 +9,17 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 **DSH 兼容**：仅 `0.3.0-rc.4`（`engines.dsh = 0.3.0-rc.4`）。
 
 ### Added
+- **架构缺陷全面优化（P0/P1/P2 收口）**：
+  - 受限 `/permission` 预设（`read-only` / `workspace-write` / `auto` / `custom` 或 `policy === 'never'`）自动覆盖默认 `dangerouslySkipPermissions` 并平滑重建会话，避免静默越权，状态胶囊与诊断面板可见 `permissionBypassed` 状态；
+  - `dsh_tools` 永久屏蔽 `enter_worktree` / `exit_worktree`（消除 `ACP_WORKSPACE_CHANGED` 锁死）及与 `dsh_subagents` 重叠的 `list_agents` / `send_message` / `wait_agent`；
+  - `agyHome`（含 `XDG_DATA_HOME` / `XDG_CONFIG_HOME`）在新建、fork 与旧会话接管全路径补齐，开启旧目录恢复时持久化 `useRecordedAgyHome: true`（跨休眠/淘汰/重启持续生效，支持诊断页 `clearRecoverState` 清除）；
+  - 区分控制帧与实质活动帧（`usage_update` / `available_commands_update` / `config_option_update` 不再误推进游标），`delivery` 细化为 `sending` / `in-flight` / `delivered` / `uncertain` / `not-delivered`；
+  - `ModelFamilyGuard` 识别旧 `acp-antigravity-acp` 同源家族；未确认接管时给出 `ACP_LEGACY_TAKEOVER_REQUIRED` 明确提示；
+  - `session/fork` 多候选消歧（优先最新边界 + 精确计数 + 根祖先）且切点检查改为增量窗口读取 + fail-closed；
+  - Plan 快照按轮次动态生成 `planId` 锚定当前轮；命令目录快照增加 16 KiB 总字节上限并在 Adapter 跨重连去重；
+  - `reconnectSession` 保护活跃轮次（409 拒绝除非 `force: true`）；`streamWithConfig` 同会话并发互斥；
+  - `ToolActivityRow` 完整渲染 diff `oldText`（`-`）与 `newText`（`+`）；旧接管弹窗持久化推迟签名、设置页增加「立即接管」与逐条失败明细，落盘降级后的 `lastReasoningEffort`；
+  - 诊断面板接入权限审计计数与 `session/list` 远端探活（`probeSessions`）；用户主动取消且服务端正常 settle 时保留健康进程不冷重启；per-session `incompleteReconnect` 冷却、切 Orchestrator 清理 `lastReasoningEffort`、`RuntimeStatusService` 有界回收、`dsh_subagents` 子代理归属跨重连持久化；新增 opt-in `scripts/e2e-live.mjs`。
 - **送达状态**：运行时状态新增 `delivery`（`sending` / `delivered` / `uncertain` / `not-delivered`），状态胶囊在结果不明或未送达时提示，诊断列表也展示；取消/失败时若已有活动但未确认游标则标记 uncertain，避免用户重复发送。
 - **设置页诊断摘要复制**：诊断区可一键复制（不含密钥的）会话摘要 JSON。
 - **danger-full-access 下的 allow_always 兜底**：agy 若只提供 allow_always 而没有 allow_once，仅在显式 danger-full-access 预设下选择 allow_always；普通 `/permission` 询问仍只映射 allow_once/reject_once。

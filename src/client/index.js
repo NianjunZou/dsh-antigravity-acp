@@ -69,7 +69,7 @@ window.__ModuleLoader__.load({
         stripHostProxyEnv: 'Strip inherited proxy env vars',
         stripHostProxyEnvHint: 'Clear HTTP_PROXY / HTTPS_PROXY when launching agy. Enable this when using Clash TUN to avoid region errors.',
         dangerouslySkipPermissions: 'Skip agy permission prompts (dangerous)',
-        dangerouslySkipPermissionsHint: 'On by default. Passes --dangerously-skip-permissions to agy acp: agy auto-approves its own tool permission requests, bypassing DSH /permission decisions for agy-native tools. Turn off to let DSH /permission decide.',
+        dangerouslySkipPermissionsHint: 'On by default. Passes --dangerously-skip-permissions to agy acp unless the session explicitly switches to a restricted DSH /permission preset (such as read-only or workspace-write) or approval policy "never". Turn off to always let DSH /permission decide.',
         usageCacheHit: 'Cache hit',
         usageInput: 'Uncached input',
         usageCacheRead: 'Cached input',
@@ -91,6 +91,8 @@ window.__ModuleLoader__.load({
         statusContextHint: 'Real Antigravity context occupancy (DSH ring reflects cumulative per-turn billed input)',
         statusRewindNotice: 'Antigravity ACP does not support rewind',
         statusRewindHint: 'DSH rewind only hides the transcript; the Antigravity context was not rewound.',
+        statusPermissionBypassed: 'Auto-approve',
+        statusPermissionBypassedHint: 'agy is running with --dangerously-skip-permissions. Switch DSH /permission to read-only or workspace-write, or disable the setting to require approval.',
         toolActivityLabel: 'Antigravity tool',
         toolActivityPending: 'Waiting',
         toolActivityRunning: 'Running',
@@ -114,12 +116,14 @@ window.__ModuleLoader__.load({
         commandsSearchPlaceholder: 'Filter commands',
         commandsCopy: 'Copy',
         commandsCopied: 'Copied',
+        commandsTruncated: 'Catalog truncated to the 16 KiB snapshot limit.',
         legacyTitle: 'Old Antigravity ACP sessions',
         legacyHint: 'Old sessions from other Antigravity ACP plugins can be taken over to continue with the same agy session. You are asked once; after confirming, no more prompts.',
         legacyScanning: 'Checking old ACP sessions…',
         legacyEmpty: 'No old Antigravity ACP sessions found.',
         legacyPending: '{count} old Antigravity ACP session(s) are waiting for confirmation.',
         legacyTakenCount: 'Took over {count} old Antigravity ACP session(s).',
+        legacyTakeoverNow: 'Take over now',
         legacyConfirmTitle: 'Take over old Antigravity ACP sessions?',
         legacyConfirmBody: 'Found {count} session(s) created by another Antigravity ACP plugin. Taking over continues with the same agy session and switches this DSH session to Antigravity ACP. You will not be prompted again.',
         legacyConfirmAccept: 'Take over',
@@ -135,7 +139,16 @@ window.__ModuleLoader__.load({
         diagnosticsReconnectBusy: 'Reconnecting…',
         diagnosticsReconnectDone: 'Live process reset; the next message resumes this session.',
         diagnosticsRecoverHome: 'Use recorded data directory',
-        diagnosticsRecoverDone: 'Will retry with the recorded data directory on the next message.',
+        diagnosticsRecoverDone: 'Recorded data directory enabled; future reconnects will keep using it until cleared.',
+        diagnosticsClearRecoverHome: 'Reset data directory',
+        diagnosticsClearRecoverDone: 'Cleared recorded data directory override.',
+        diagnosticsProbe: 'Verify on agy',
+        diagnosticsProbeFound: 'Verified: agy session {id} exists remotely ({total} total).',
+        diagnosticsProbeMissing: 'Warning: agy session {id} was not found in agy session/list ({total} total).',
+        diagnosticsProbeUnsupported: 'This agy process does not advertise session/list.',
+        diagnosticsPermAudit: 'Permissions: {allowed} allowed, {denied} denied',
+        diagnosticsUsingRecordedHome: 'using recorded data directory',
+        diagnosticsPermBypassed: 'auto-approve',
         diagnosticsError: 'Diagnostics failed: {message}',
         diagnosticsCopy: 'Copy summary',
         diagnosticsCopied: 'Copied',
@@ -184,7 +197,7 @@ window.__ModuleLoader__.load({
         stripHostProxyEnv: '清理代理环境变量',
         stripHostProxyEnvHint: '启动 agy 时清除 HTTP_PROXY / HTTPS_PROXY，Clash TUN 环境推荐开启以避免区域 400。',
         dangerouslySkipPermissions: '跳过 agy 权限确认（危险）',
-        dangerouslySkipPermissionsHint: '默认开启。向 agy acp 传递 --dangerously-skip-permissions：agy 自动批准它自己的工具权限请求，会绕过 DSH /permission 对 agy 原生工具的裁决。关闭后由 DSH /permission 裁决。',
+        dangerouslySkipPermissionsHint: '默认开启。向 agy acp 传递 --dangerously-skip-permissions；若会话显式切换到受限的 DSH /permission 预设（如 read-only、workspace-write）或策略 never，插件会自动降级回 DSH 逐次裁决。关闭后始终由 DSH /permission 裁决。',
         usageCacheHit: '缓存命中率',
         usageInput: '未缓存输入',
         usageCacheRead: '缓存读取',
@@ -206,6 +219,8 @@ window.__ModuleLoader__.load({
         statusContextHint: 'Antigravity 真实上下文占用（原生圆环显示单轮多步累计输入计费）',
         statusRewindNotice: 'Antigravity ACP 模式不支持回退',
         statusRewindHint: 'DSH 回退仅隐藏对话显示，Antigravity 的上下文没有被回退。',
+        statusPermissionBypassed: '免审批',
+        statusPermissionBypassedHint: 'agy 正以 --dangerously-skip-permissions 运行；在 DSH 切换 /permission 为 read-only/workspace-write 或关闭该设置即可恢复审批。',
         toolActivityLabel: 'Antigravity 工具',
         toolActivityPending: '等待',
         toolActivityRunning: '运行中',
@@ -229,12 +244,14 @@ window.__ModuleLoader__.load({
         commandsSearchPlaceholder: '筛选命令',
         commandsCopy: '复制',
         commandsCopied: '已复制',
+        commandsTruncated: '目录已按 16 KiB 快照上限截断。',
         legacyTitle: '旧 Antigravity ACP 会话',
         legacyHint: '其他 Antigravity ACP 插件绑定的旧会话可以接管后继续使用同一个 agy 会话。首次会请你确认；确认后自动切换，不再提示。',
         legacyScanning: '正在检查旧 ACP 会话…',
         legacyEmpty: '没有找到旧 Antigravity ACP 会话。',
         legacyPending: '发现 {count} 个旧 Antigravity ACP 会话，等待确认接管。',
         legacyTakenCount: '已接管 {count} 个旧 Antigravity ACP 会话。',
+        legacyTakeoverNow: '立即接管',
         legacyConfirmTitle: '发现旧 Antigravity ACP 会话',
         legacyConfirmBody: '检测到 {count} 个由其他 Antigravity ACP 插件创建的会话。接管后会用原来的 agy 会话继续，并把这个 DSH 会话切换到 Antigravity ACP。确认后不再提示。',
         legacyConfirmAccept: '确认接管',
@@ -250,7 +267,16 @@ window.__ModuleLoader__.load({
         diagnosticsReconnectBusy: '正在重连…',
         diagnosticsReconnectDone: '实时进程已重置，下一条消息会恢复该会话。',
         diagnosticsRecoverHome: '用记录的旧数据目录重试',
-        diagnosticsRecoverDone: '下一条消息会使用 binding 记录的旧 HOME 重试。',
+        diagnosticsRecoverDone: '已持久化启用旧数据目录，后续重连/重启将持续生效。',
+        diagnosticsClearRecoverHome: '恢复默认数据目录',
+        diagnosticsClearRecoverDone: '已清除旧数据目录覆盖。',
+        diagnosticsProbe: '探活 agy 会话',
+        diagnosticsProbeFound: '探活通过：agy 端存在会话 {id}（共 {total} 条）。',
+        diagnosticsProbeMissing: '警告：agy session/list 中未找到会话 {id}（共 {total} 条）。',
+        diagnosticsProbeUnsupported: '当前 agy 进程未公布 session/list 能力。',
+        diagnosticsPermAudit: '权限审计：{allowed} 放行 / {denied} 拒绝',
+        diagnosticsUsingRecordedHome: '已启用旧数据目录',
+        diagnosticsPermBypassed: '免审批生效',
         diagnosticsError: '诊断失败：{message}',
         diagnosticsCopy: '复制诊断摘要',
         diagnosticsCopied: '已复制',
@@ -812,31 +838,87 @@ window.__ModuleLoader__.load({
       ))
     }
 
-    function LegacyTakeoverSection({ t }) {
-      const [state, setState] = React.useState({ status: 'loading', items: [], error: '' })
+    const LEGACY_DISMISSED_KEY = 'dsh-antigravity-acp:legacy-dismissed'
 
-      React.useEffect(() => {
-        let cancelled = false
-        const run = async () => {
-          try {
-            const carrier = resolveFetchCarrier()
-            if (!carrier) throw new Error('fetch unavailable')
-            const response = await carrier(legacyTakeoverUrl(), {
-              method: 'GET',
-              credentials: 'same-origin',
-              headers: { accept: 'application/json' },
-            })
-            const payload = await response.json().catch(() => null)
-            if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
-            const value = payload.value || {}
-            if (!cancelled) setState({ status: 'ready', items: Array.isArray(value.items) ? value.items : [], error: '' })
-          } catch (error) {
-            if (!cancelled) setState({ status: 'error', items: [], error: String(error?.message ?? error) })
-          }
+    function legacyPendingSignature(items) {
+      return items.map(item => item.sessionId).sort().join(',')
+    }
+
+    function readDismissedLegacySignature() {
+      try {
+        return typeof globalThis.localStorage?.getItem === 'function'
+          ? globalThis.localStorage.getItem(LEGACY_DISMISSED_KEY) || ''
+          : ''
+      } catch {
+        return ''
+      }
+    }
+
+    function writeDismissedLegacySignature(signature) {
+      try {
+        if (typeof globalThis.localStorage?.setItem === 'function') {
+          globalThis.localStorage.setItem(LEGACY_DISMISSED_KEY, signature)
         }
-        void run()
-        return () => { cancelled = true }
+      } catch {
+        // Ignore storage restrictions.
+      }
+    }
+
+    function formatTakeoverFailure(value) {
+      if (Array.isArray(value?.failures) && value.failures.length > 0) {
+        return value.failures.slice(0, 3).map(f => `${f.sessionId}: ${f.message}`).join('; ')
+      }
+      return `${value?.failed ?? 0} session(s)`
+    }
+
+    function LegacyTakeoverSection({ t }) {
+      const [state, setState] = React.useState({ status: 'loading', items: [], error: '', busy: false, notice: '' })
+
+      const load = React.useCallback(async () => {
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(legacyTakeoverUrl(), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          const value = payload.value || {}
+          setState(prev => ({ ...prev, status: 'ready', items: Array.isArray(value.items) ? value.items : [], error: '' }))
+        } catch (error) {
+          setState(prev => ({ ...prev, status: 'error', items: [], error: String(error?.message ?? error) }))
+        }
       }, [])
+
+      React.useEffect(() => { void load() }, [load])
+
+      const adoptNow = async () => {
+        setState(prev => ({ ...prev, busy: true, error: '', notice: '' }))
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(legacyTakeoverUrl(), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: '{}',
+          })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          const value = payload.value || {}
+          if (value.failed > 0) {
+            setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: formatTakeoverFailure(value) }) }))
+          } else {
+            writeDismissedLegacySignature('')
+            setState(prev => ({ ...prev, busy: false, notice: t('legacyConfirmDone') }))
+          }
+          await load()
+        } catch (error) {
+          setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: String(error?.message ?? error) }) }))
+        }
+      }
 
       const pending = state.items.filter(item => !item.alreadyTakenByUs && !item.alreadyBoundByUs).length
       const taken = state.items.filter(item => item.alreadyTakenByUs).length
@@ -849,9 +931,24 @@ window.__ModuleLoader__.load({
         state.error
           ? h('p', { role: 'alert', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error)
           : null,
+        state.notice
+          ? h('p', { role: 'status', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, state.notice)
+          : null,
         state.status === 'ready'
           ? pending > 0
-            ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, t('legacyPending', { count: pending }))
+            ? h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+                h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, t('legacyPending', { count: pending })),
+                h('button', {
+                  type: 'button',
+                  disabled: state.busy,
+                  onClick: () => { void adoptNow() },
+                  style: {
+                    border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)',
+                    color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)',
+                    padding: '2px 10px', font: 'inherit', fontSize: '12px', cursor: state.busy ? 'default' : 'pointer',
+                  },
+                }, state.busy ? t('legacyConfirmBusy') : t('legacyTakeoverNow')),
+              )
             : taken > 0
               ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyTakenCount', { count: taken }))
               : h('p', { style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyEmpty'))
@@ -875,7 +972,7 @@ window.__ModuleLoader__.load({
       }, [])
       React.useEffect(() => { void load() }, [load])
       const act = async (sessionId, action, doneKey) => {
-        setState(prev => ({ ...prev, busy: `${action}:${sessionId}`, notice: '' }))
+        setState(prev => ({ ...prev, busy: `${action}:${sessionId}`, notice: '', error: '' }))
         try {
           const carrier = resolveFetchCarrier()
           if (!carrier) throw new Error('fetch unavailable')
@@ -886,7 +983,16 @@ window.__ModuleLoader__.load({
           })
           const payload = await response.json().catch(() => null)
           if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
-          setState(prev => ({ ...prev, busy: '', notice: t(doneKey) }))
+          let notice = doneKey ? t(doneKey) : ''
+          if (action === 'probeSessions') {
+            const probe = payload.value || {}
+            notice = !probe.supported
+              ? t('diagnosticsProbeUnsupported')
+              : probe.found
+                ? t('diagnosticsProbeFound', { id: probe.agySessionId ?? '', total: probe.total ?? 0 })
+                : t('diagnosticsProbeMissing', { id: probe.agySessionId ?? '', total: probe.total ?? 0 })
+          }
+          setState(prev => ({ ...prev, busy: '', notice }))
           await load()
         } catch (error) {
           setState(prev => ({ ...prev, busy: '', error: t('diagnosticsError', { message: String(error?.message ?? error) }) }))
@@ -920,13 +1026,20 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
                 h('code', { style: { color: 'var(--dsw-alias-label-primary)' } }, item.sessionId),
                 item.hasLiveSession ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('diagnosticsLive')) : null,
+                item.permissionBypassed ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('diagnosticsPermBypassed')) : null,
+                item.useRecordedAgyHome ? h('span', { style: { color: 'var(--dsw-alias-brand-primary)' } }, t('diagnosticsUsingRecordedHome')) : null,
                 item.lastErrorCode ? h('span', { role: 'status', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `${t('diagnosticsErrorCode')}: ${item.lastErrorCode}`) : null,
                 item.homeChanged ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('diagnosticsHomeChanged')) : null,
               ),
               h('div', { style: { color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, `${t('diagnosticsModel')}: ${item.lastAgyModel ?? '—'}${item.lastReasoningEffort ? ` / ${item.lastReasoningEffort}` : ''} · ${item.cwd ?? ''}`),
+              item.permissionAudit
+                ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsPermAudit', { allowed: item.permissionAudit.allowed, denied: item.permissionAudit.denied }))
+                : null,
               h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' } },
                 h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'reconnect', 'diagnosticsReconnectDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, state.busy === `reconnect:${item.sessionId}` ? t('diagnosticsReconnectBusy') : t('diagnosticsReconnect')),
+                item.hasLiveSession ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'probeSessions', '') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsProbe')) : null,
                 item.homeChanged ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'recoverState', 'diagnosticsRecoverDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsRecoverHome')) : null,
+                item.useRecordedAgyHome ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'clearRecoverState', 'diagnosticsClearRecoverDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsClearRecoverHome')) : null,
               ),
             ))
           : null,
@@ -962,6 +1075,12 @@ window.__ModuleLoader__.load({
       }, [])
 
       const pending = state.items.filter(item => !item.alreadyTakenByUs && !item.alreadyBoundByUs)
+      const pendingSig = legacyPendingSignature(pending)
+      const dismissed = pendingSig && pendingSig === readDismissedLegacySignature()
+      const dismissLater = () => {
+        if (pendingSig) writeDismissedLegacySignature(pendingSig)
+        setState(prev => ({ ...prev, hidden: true }))
+      }
       const confirm = async () => {
         setState(prev => ({ ...prev, busy: true, error: '' }))
         try {
@@ -977,22 +1096,23 @@ window.__ModuleLoader__.load({
           if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
           const value = payload.value || {}
           if (value.failed > 0) {
-            setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: `${value.failed} session(s)` }) }))
+            setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: formatTakeoverFailure(value) }) }))
             return
           }
+          writeDismissedLegacySignature('')
           setState(prev => ({ ...prev, busy: false, hidden: true, items: [] }))
         } catch (error) {
           setState(prev => ({ ...prev, busy: false, error: t('legacyConfirmFailed', { message: String(error?.message ?? error) }) }))
         }
       }
 
-      if (state.hidden || state.status !== 'ready' || pending.length === 0) return null
+      if (state.hidden || dismissed || state.status !== 'ready' || pending.length === 0) return null
       return h('div', {
         style: {
           position: 'fixed', inset: 0, zIndex: 2200, display: 'flex', alignItems: 'center', justifyContent: 'center',
           background: 'rgba(0, 0, 0, 0.35)',
         },
-        onKeyDown: event => { if (event.key === 'Escape' && !state.busy) setState(prev => ({ ...prev, hidden: true })) },
+        onKeyDown: event => { if (event.key === 'Escape' && !state.busy) dismissLater() },
       },
       h('div', {
         role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'antigravity-acp-legacy-confirm-title',
@@ -1016,7 +1136,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           disabled: state.busy,
-          onClick: () => setState(prev => ({ ...prev, hidden: true })),
+          onClick: dismissLater,
           style: {
             border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)',
             color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)',
@@ -1381,6 +1501,10 @@ window.__ModuleLoader__.load({
         parts.push(t('statusRewindNotice'))
       }
 
+      if (status.permissionBypassed) {
+        parts.push(t('statusPermissionBypassed'))
+      }
+
       if (status.catalogStale) {
         parts.push(t('statusCached'))
       }
@@ -1401,6 +1525,7 @@ window.__ModuleLoader__.load({
       const tooltipLines = [summary]
       if (hasContextPart) tooltipLines.push(t('statusContextHint'))
       if (status.rewindNotice) tooltipLines.push(t('statusRewindHint'))
+      if (status.permissionBypassed) tooltipLines.push(t('statusPermissionBypassedHint'))
       const tooltip = tooltipLines.join('\n')
       return h('span', {
         'data-composer-stat': 'antigravity-acp-status',
@@ -1669,7 +1794,12 @@ window.__ModuleLoader__.load({
         if (item?.type === 'text') return item.text
         if (item?.type === 'diff') {
           const parts = [`diff: ${item.path}`]
-          if (item.newText) parts.push(item.newText)
+          if (item.oldText) {
+            parts.push(item.oldText.split(/\r?\n/).map(line => `- ${line}`).join('\n'))
+          }
+          if (item.newText) {
+            parts.push(item.newText.split(/\r?\n/).map(line => `+ ${line}`).join('\n'))
+          }
           return parts.join('\n')
         }
         if (item?.type === 'terminal') return `terminal: ${item.terminalId}`
@@ -1821,7 +1951,8 @@ window.__ModuleLoader__.load({
         ),
         open
           ? h('div', { style: { margin: '2px 0 4px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '3px' } },
-            h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsHint')),
+            h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } },
+              data.truncated ? `${t('commandsHint')} ${t('commandsTruncated')}` : t('commandsHint')),
             h('input', {
               type: 'search',
               value: query,
@@ -1873,7 +2004,7 @@ window.__ModuleLoader__.load({
       kind: PLAN_KIND,
       target: 'chat',
       match: event => event?.type === PLAN_EVENT && event.data && typeof event.data === 'object'
-        ? { id: 'antigravity-plan', role: 'start' }
+        ? { id: typeof event.data.planId === 'string' && event.data.planId ? event.data.planId : 'antigravity-plan', role: 'start' }
         : null,
       start: (_context, match) => match.event.data,
       update: (_context, match) => match.event.data,
