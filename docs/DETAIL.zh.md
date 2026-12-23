@@ -8,7 +8,7 @@
 - **非阻塞 SWR 模型目录**：磁盘缓存的 `lastGoodCatalog` 0ms 返回（过期时显示「缓存」角标），后台通过 `llm/models-updated` 刷新，冷启动等待上限 2.5s，并按模型家族排序（Gemini → Claude → Orchestrator）。
 - **会话内切换 ACP 模型与思考强度**：列出 `agy acp` 发布的全部模型，按模型给出准确的 reasoning 档位，并自动降级（`xhigh -> high`；Orchestrator 省略档位）。
 - **合盖休眠自愈与双段看门狗**：检测时钟漂移（`>25s`），用 20s 首活动 / 120s 停滞看门狗保护活跃轮次（人工审批与进行中的 MCP 桥接调用期间暂停），零活动失败自动自愈一次，并用 `forceTerminate()` 为清理设上限，避免热重载死锁。
-- **DSH 原生 `/permission` 预设**：在 `onPermission` 中动态执行 `danger-full-access`、`read-only`、`workspace-write` 和 `auto`，无需重启进程；严格遵守 `approvalPolicy === 'never'` 的 fail-closed 语义与 `$/cancel_request` 传播。
+- **DSH 原生 `/permission` 预设**：在 `onPermission` 中实时执行 `danger-full-access`、`read-only`、`workspace-write` 和 `auto`；默认 dangerous 模式下切到受限预设时会自动撤销 `--dangerously-skip-permissions` 并重建同一 agy 会话，预设之间后续切换不重启。严格遵守 `approvalPolicy === 'never'` 的 fail-closed 语义与 `$/cancel_request` 传播。
 - **精选 DSH 工具桥与 `dsh_subagents`**：通过 DSH 自己的审批/沙箱管线暴露互不重叠的 DSH 工具（UI 卡片、Timeline、Session Search、OpenIDEA）。普通模型挂载 `dsh_subagents`（支持任意已注册的 DSH 模型与结构化 `executionSummary` 交接）；选中 agy Orchestrator 模型时不挂载该桥，委派走 agy 原生 `invoke_subagent`，原生子代理不带 DSH Timeline 工具。Orchestrator ↔ 普通模型切换会重开 ACP 进程以增删该 MCP 桥，但保持同一个 agy 会话。
 - **零侵入可观测性与带作用域的 `/compact [focus]`**：过滤 `interaction_<hex8>` 占位符，保持思考内容干净；只发出单条计费 usage chunk，让 DSH 原生的 `usage` 胶囊反映真实缓存命中率；并把实时工具进度与上下文 `used/size`（`/compact [focus]` 后立即更新）流式显示在输入框停靠栏的状态胶囊里。
 - **对话记录里的只读 ACP 工具活动**：把 `tool_call` / `tool_call_update` 合并成有界快照（状态、输入/输出摘要、diff 路径及有界的 old/new 文本预览、终端/会话引用、耗时），并以 `plugin:antigravity-acp/tool-activity` 仅日志（`ignorable`）会话事件记录。插件自己的 `antigravity-tool-activity` conversation node 渲染可折叠的只读行；轮次结束时仍未完成的调用显示为已中断。它从不发出 `tool-call` stream chunk，不进入模型上下文，也不覆盖 DSH 原生的 `tool-call` 节点。

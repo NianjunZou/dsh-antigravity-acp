@@ -5,7 +5,7 @@ status: final
 version: 0.2.0
 audience: [human, agent]
 depends_on: [01-REQUIREMENTS.md]
-updated: 2026-12-18
+updated: 2026-12-24
 ---
 
 # 02 — 生态竞品调研、执行切面论证与架构决策记录（ADR）
@@ -91,3 +91,14 @@ updated: 2026-12-18
   2. 跨家族切模守卫收敛为极薄 `agent/pre-step` 拦截器（阻断时仅拉回单会话模型并抛 `LlmError`），彻底移除 `session/event` 微任务回滚与基于私有字段 Hack 的 `appendPluginRecord` / `notice.js`。
   3. 实时运行态（活跃工具、耗时、实时 `used / size`）与配额查询统一走 `ctx.connection.fetch` 路由（覆盖 Web 与 Electron IPC），与持久 Session 日志彻底解耦；`LlmAdapter.stream()` 仅发射真实 `billedUsage`，不再发射合成 `contextUsage` 污染原生 `tokenUsage` 投影。
 - **收益**：彻底消除跨版本升级断裂风险、原生 UI 重影风险、磁盘日志膨胀风险与热重载死锁隐患。
+
+### ADR-0003：Orchestrator 模型优先 agy 原生编排，不挂 `dsh_subagents` 桥
+- **状态**：Accepted（2026-12-23）
+- **背景**：旧 `@zaimokuza/dsh-acp-adapter` 把 DSH 的 `subagent` / `subagent_fork` / `team_task_*` 等 `TEAM_TOOLS` 桥接给 agy。实测选择 `gemini-pro-orchestrator-neon` 后，模型会调用这些 DSH 工具派生 DSH 子代理（`rm-developer` / `console-developer` 等），agy 自带的 `invoke_subagent` 原生编排被 DSH Agent Teams 取代。我们的新插件虽然已屏蔽 `subagent` / `team_task_*`，但仍无条件挂载 `dsh_subagents`（`start_subagent` 等）。
+- **决策**：
+  1. `isOrchestratorModel(model)` 匹配 `/orchestrator/i`；选中 Orchestrator 时 `#openBridges` 不启动/不传给 agy `dsh_subagents` MCP，只保留 `dsh_tools`（timeline / session / openidea / UI 卡片等）。
+  2. 普通（非 Orchestrator）模型保留 `dsh_subagents`，用于跨模型家族/指定 DSH 模型的委派。
+  3. 模型在 Orchestrator ↔ 普通之间切换时，关闭并用**同一个 `agySessionId`** 重开 ACP 进程，按新模式重新挂桥；`sessionMeta.subagentBridgeRequested` 记住会话模式。绝不新建 agy 会话或丢绑定。
+  4. 仍不桥接 DSH Agent Teams 任务板（`team_task_*` 不在白名单，`subagent` / `subagent_fork` 在 `PERMANENT_BLOCKLIST`）。
+- **权衡**：agy 原生 `invoke_subagent` 子代理运行在 agy 内部，不继承主会话 MCP 桥，不能使用 DSH Timeline / `render_ui` / `session_*` 等工具；Orchestrator 下要跨家族委派需切回普通模型或新开 Session。以「编排不被 DSH 桥抢占、保持 agy 原生 planner+executor 语义」优先。
+- **验证**：`tests/permissions-and-subagents.test.js` Case 6 覆盖普通模型双桥、Orchestrator 仅 `dsh_tools`、来回切换保留同一 agy 会话；真实 agy 1.6.1 探针在挂载真实 `dsh_subagents` 桥时仍由 Orchestrator 调用两次原生 `invoke_subagent`、未调用 `start_subagent`。

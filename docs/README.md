@@ -6,7 +6,7 @@ version: 0.2.0
 target_host: 'DeepSeek Harness 0.3.0-rc.4'
 upstream_protocol: 'Official agy acp >=1.5.28 (@agentclientprotocol/sdk@2.9.1)'
 audience: [human, agent]
-updated: 2026-12-18
+updated: 2026-12-24
 ---
 
 # `@pianner/dsh-antigravity-acp` 技术文档集
@@ -50,7 +50,7 @@ updated: 2026-12-18
 - **运行环境**：Node.js `>=22.19`；DeepSeek Harness `0.3.0-rc.4`（精确版本）；官方 `agy` CLI `>=1.5.28`
 - **核心执行切面**：`LlmAdapter`（主干）+ 极薄 `agent/pre-step`（跨家族门禁）+ `ctx.connection.fetch`（运行态与配额只读路由）+ 单一精选回环 MCP 桥（`dsh_tools` / `dsh_subagents`）
 - **验证入口**：全量静态守卫与单元测试统一执行 `npm run check`
-- **v0.3 增量（2026-12-18）**：ACP 工具活动只读可见性——`plugin:antigravity-acp/tool-activity` 仅日志事件 + 自有 `antigravity-tool-activity` conversation chat node；DSH 回退仅提示「Antigravity ACP 模式不支持回退」并重锚游标继续原 agy 会话；其他 Antigravity ACP 插件绑定的旧会话首次弹窗确认后接管。见 [04 §9–§10](04-ARCHITECTURE-v0.2.md) 与 [CHANGELOG](../CHANGELOG.md)
+- **v0.3 增量（2026-12-18，后续持续更新至 2026-12-24）**：ACP 工具活动只读可见性（`plugin:antigravity-acp/tool-activity` + 自有 `antigravity-tool-activity` 节点）；DSH 回退仅提示并重锚游标；旧会话接管。后续添加：`session/fork` 与切点保护、原生 `available_commands_update` / plan 只读快照与节点、默认开启可关闭的 `dangerouslySkipPermissions`（受限 `/permission` 自动撤销）、无启动指纹门禁与 `agyHome`/XDG 数据目录恢复、诊断路由与设置页、送达状态与权限审计、并发保护、以及 Orchestrator 不挂 `dsh_subagents` 桥。详见 [04 §13](04-ARCHITECTURE-v0.2.md) 与 [CHANGELOG](../CHANGELOG.md)。
 
 ---
 
