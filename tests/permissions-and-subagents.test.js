@@ -310,8 +310,12 @@ test('ACP_PERMISSION_DENIED message references DSH /permission presets and never
   assert.doesNotMatch(finish?.reason?.failure?.message, /autoApproveTools/i)
 })
 
-test('Case 6: dsh_subagents is always mounted even when delegate_with_choice exists in DSH tools, and dsh_tools excludes it', async () => {
+test('Case 6: dsh_subagents is mounted for ordinary models, omitted for Orchestrator, and dsh_tools excludes overlapping delegation tools', async () => {
   let receivedMcpServers = []
+  let currentModel = 'gemini-4-neon'
+  const modelOptions = () => [
+    { id: 'model', category: 'model', currentValue: currentModel, options: [{ value: 'gemini-4-neon' }, { value: 'gemini-pro-orchestrator-neon' }] },
+  ]
   const agent = {
     id: 'root-bridge-test',
     session: { id: 'root-bridge-test', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
@@ -332,10 +336,15 @@ test('Case 6: dsh_subagents is always mounted even when delegate_with_choice exi
           .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1 }))
           .onRequest(methods.agent.session.new, ({ params }) => {
             receivedMcpServers = params.mcpServers
-            return {
-              sessionId: 'agy-bridges-1',
-              configOptions: [{ id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] }],
-            }
+            return { sessionId: 'agy-bridges-1', configOptions: modelOptions() }
+          })
+          .onRequest(methods.agent.session.resume, ({ params }) => {
+            receivedMcpServers = params.mcpServers
+            return { configOptions: modelOptions() }
+          })
+          .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+            if (params.configId === 'model') currentModel = params.value
+            return { configOptions: modelOptions() }
           })
           .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
             await client.notify(methods.client.session.update, {
@@ -401,6 +410,33 @@ test('Case 6: dsh_subagents is always mounted even when delegate_with_choice exi
     assert.equal(isSubagentSession({ session: { header: { origin: 'subagent' } } }, ctx), true)
     assert.equal(isSubagentSession({ session: { header: { delegationDepth: 1 } } }, ctx), true)
     assert.equal(isSubagentSession({ id: 'child' }, { get: () => ({ rootOf: () => agent }) }), true)
+
+    // Switching to Orchestrator drops the dsh_subagents MCP bridge: it must not
+    // delegate through DSH Agent Teams, it uses agy's native invoke_subagent.
+    const history = [
+      { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] },
+      { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'bridges ok' }] },
+    ]
+    for await (const _chunk of adapter.stream({
+      provider: PROVIDER, model: 'gemini-pro-orchestrator-neon', sessionId: 'root-bridge-test',
+      messages: [...history, { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'delegate please' }] }],
+    })) { /* drain */ }
+    assert.deepEqual(receivedMcpServers.map(s => s.name), ['dsh_tools'])
+    assert.equal(adapter.sessionMeta.get('root-bridge-test')?.subagentBridgeRequested, false)
+    assert.equal(adapter.sessions.get('root-bridge-test').sessionId, 'agy-bridges-1', 'same agy session resumes after bridge-mode restart')
+
+    // Switching back to an ordinary model mounts dsh_subagents again.
+    currentModel = 'gemini-4-neon'
+    for await (const _chunk of adapter.stream({
+      provider: PROVIDER, model: 'gemini-4-neon', sessionId: 'root-bridge-test',
+      messages: [...history,
+        { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'delegate please' }] },
+        { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'bridges ok' }] },
+        { id: 'u3', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'normal again' }] },
+      ],
+    })) { /* drain */ }
+    assert.deepEqual(receivedMcpServers.map(s => s.name).sort(), ['dsh_subagents', 'dsh_tools'])
+    assert.equal(adapter.sessionMeta.get('root-bridge-test')?.subagentBridgeRequested, true)
   } finally {
     await adapter.dispose()
     await store.close()

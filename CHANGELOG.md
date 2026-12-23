@@ -9,6 +9,7 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 **DSH 兼容**：仅 `0.3.0-rc.4`（`engines.dsh = 0.3.0-rc.4`）。
 
 ### Added
+- **Orchestrator 模型不挂 `dsh_subagents` 桥**：`isOrchestratorModel` 识别 `gemini-pro-orchestrator*`；`#openBridges` 对 Orchestrator 跳过 DSH 子代理桥，委派只走 agy 原生 `invoke_subagent`（原生子代理不带 DSH Timeline）。模型在 Orchestrator ↔ 普通之间切换会重开 ACP 进程、保持同一 agy 会话，MCP 桥随模型增删。
 - **架构缺陷全面优化（P0/P1/P2 收口）**：
   - 受限 `/permission` 预设（`read-only` / `workspace-write` / `auto` / `custom` 或 `policy === 'never'`）自动覆盖默认 `dangerouslySkipPermissions` 并平滑重建会话，避免静默越权，状态胶囊与诊断面板可见 `permissionBypassed` 状态；
   - `dsh_tools` 永久屏蔽 `enter_worktree` / `exit_worktree`（消除 `ACP_WORKSPACE_CHANGED` 锁死）及与 `dsh_subagents` 重叠的 `list_agents` / `send_message` / `wait_agent`；

@@ -8,6 +8,7 @@ import {
   COLD_START_WAIT_MS,
   DISCOVERY_TIMEOUT_MS,
   INCOMPLETE_RECONNECT_COOLDOWN_MS,
+  isOrchestratorModel,
   withDispatchCompatibleReasoning,
 } from './catalog.js'
 import {
@@ -989,11 +990,13 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       permissionBypassed: effectiveConfig.dangerouslySkipPermissions === true,
     })
     const cachedBeforeAcquire = this.sessions.get(sessionId)
+    const wantsSubagentBridge = !isOrchestratorModel(options.model)
     let wasReused = Boolean(
       cachedBeforeAcquire?.process
       && !cachedBeforeAcquire?.disconnected
       && !cachedBeforeAcquire?.staleAfterSleep
-      && Boolean(cachedBeforeAcquire.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions),
+      && Boolean(cachedBeforeAcquire.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions)
+      && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) === wantsSubagentBridge,
     )
     this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
     this.clearIdleTimer(sessionId)
@@ -1001,6 +1004,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     try {
       session = await this.acquireSession({
         sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal,
+        model: options.model,
         ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
       })
       this.assertGeneration(generation)
@@ -1019,7 +1023,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           }
           session = undefined
           wasReused = false
-          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal })
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal, model: options.model })
           this.assertGeneration(generation)
         }
       }
@@ -1169,7 +1173,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         }
         session = undefined
         try {
-          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal })
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal, model: options.model })
           this.assertGeneration(generation)
           yield* runTurn()
         } catch (retryError) {
@@ -1196,7 +1200,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  async #openBridges({ agent, sessionId }) {
+  async #openBridges({ agent, sessionId, model }) {
     const bridges = []
     if (!isLocalDeployment(this.ctx)) return bridges
     try {
@@ -1205,6 +1209,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: curated DSH tool bridge unavailable: ${String(error)}`)
     }
+
+    // Orchestrator models own their native invoke_subagent orchestration. Do
+    // not mount the DSH subagent bridge for them, so delegation cannot fall
+    // back to DSH Agent Teams/subagents. Other models keep the cross-family bridge.
+    if (isOrchestratorModel(model)) return bridges
     try {
       let sharedRecords
       if (sessionId) {
@@ -1222,7 +1231,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return bridges
   }
 
-  async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal, forkFromSessionId }) {
+  async acquireSession({ sessionId, agent, cwd, binding, config, generation, signal, forkFromSessionId, model }) {
     const pendingOverrides = this.pendingEnvOverrides.get(sessionId)
     this.pendingEnvOverrides.delete(sessionId)
     const persistedOverrides = (binding?.useRecordedAgyHome || this.recordedHomeActive.has(sessionId))
@@ -1233,7 +1242,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     let session = this.sessions.get(sessionId)
     const configMismatch = Boolean(session)
       && Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)
-    if (!session?.process || session.disconnected || session.staleAfterSleep || configMismatch) {
+    const wantsSubagentBridge = !isOrchestratorModel(model)
+    const bridgeMismatch = Boolean(session)
+      && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) !== wantsSubagentBridge
+    if (!session?.process || session.disconnected || session.staleAfterSleep || configMismatch || bridgeMismatch) {
       if (session) {
         this.sessions.delete(sessionId)
         this.sessionMeta.delete(sessionId)
@@ -1242,7 +1254,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       const startSignal = signal
         ? AbortSignal.any([this.disposeController.signal, signal])
         : this.disposeController.signal
-      const bridges = await this.#openBridges({ agent, config, sessionId })
+      const bridges = await this.#openBridges({ agent, config, sessionId, model })
       try {
         session = await NativeAcpSession.start({
           runtime: this.ctx.subprocess,
@@ -1287,7 +1299,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           lastSummary: binding?.lastSummary ?? '',
         })
       }
-      this.sessionMeta.set(sessionId, { isSubagent: isSubagentSession(agent, this.ctx) })
+      this.sessionMeta.set(sessionId, { isSubagent: isSubagentSession(agent, this.ctx), subagentBridgeRequested: wantsSubagentBridge })
       this.touchSession(sessionId, session)
       this.evictExcessSessions(sessionId)
     } else {
@@ -1348,6 +1360,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       let session
       try {
         const effectiveConfig = this.#effectiveSessionConfig(config, agent)
+        const selection = agent.model?.current?.()
         session = await this.acquireSession({
           sessionId,
           agent,
@@ -1356,8 +1369,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           config: effectiveConfig,
           generation,
           signal: operationSignal,
+          model: selection?.provider === PROVIDER ? selection.model : undefined,
         })
-        const selection = agent.model?.current?.()
         if (selection?.provider === PROVIDER && selection.model) {
           await session.applySelection(selection.model, selection.reasoningEffort)
           this.assertGeneration(generation)

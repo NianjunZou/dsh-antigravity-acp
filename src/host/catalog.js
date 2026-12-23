@@ -161,3 +161,8 @@ export function resolveTargetEffort(thinkingOption, requestedEffort) {
     ? thinkingOption.currentValue
     : allowed[0]
 }
+
+/** agy's Orchestrator models own native (`invoke_subagent`) orchestration. */
+export function isOrchestratorModel(model) {
+  return typeof model === 'string' && /orchestrator/i.test(model)
+}
