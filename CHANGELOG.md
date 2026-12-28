@@ -16,7 +16,8 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 - **思考档位扩展（`none` / `max`）**：`catalog.js` 扩展 `EFFORT_ORDER`、`EFFORT_LABELS` 与 `EFFORT_FALLBACK_LADDER`，完整对齐官方 `agy acp` 公布的 `None`/`Low`/`Medium`/`High`/`Extra`/`Max`。
 - **优雅回收 `session/close`**：`NativeAcpSession.close()` 在进程健康且支持 `session/close` 时先发送有界 `session/close`（默认 `1.5s` 超时上限）再释放进程；`forceClose()` 保持零等待强杀语义。
 - **DSH One-Context 子代理引导强化（ACP `_meta.antigravity.systemPrompt.append` + Eager 预加载）**：`AcpProcess` 探测 `agentCapabilities._meta.antigravity.systemPrompt.append` 能力，并在非 Orchestrator 模型挂载 `dsh_subagents` 时经 `session/new` / `resume` / `load` / `fork` 注入精简 One-Context 委派约束（禁止误调黑盒且高额度消耗的 `agy` 原生 `invoke_subagent` / `run_workflow` / `swarm`）；`dsh_subagents` 的 4 个工具附带 `_meta: { 'antigravity/alwaysLoad': true }` 实现顶层预加载以消除 schema 懒加载额外往返，Orchestrator 模型保持原汁原味原生编排。
-- **回归测试**：新增 `tests/acp-164-capabilities.test.js`（9 项测试覆盖多目录、`session/close`、附件 `resource_link`、`none/max` 档位、`0.4.x` 容错、旧源识别与 `_meta.antigravity.systemPrompt.append` 全链路）及 `tests/subagent-bridge.test.js` Eager 预加载断言（全套 128 项测试全部通过）。
+- **会话过程可视化升级（思考分段 + 原生质感行卡片 + 容错时间线交错）**：`EventMapper` 遇新非占位 `tool_call` 自动切分 `reasoning` / `text` segment 并为 `ToolActivityTracker` 锚定稳定 `contentIndex`（同时扩展 `CommandLine`/`Path`/`cwd` 输入摘要提取）；Client `ToolActivityRow` 升级为语义线性 SVG 图标 + 中文/英文动作动词 + `·` 分隔 + `~` 路径折叠 + 红绿 Diff 预览；新增受守卫的 `interleaveAntigravityNodes()` 时间线交错投影，在 Antigravity 会话中按真实发生顺序将工具调用穿插到多段 `思考` 与正文之间，非 Antigravity 会话零开销直通，宿主视图结构变化时自动 fail-open 回退。
+- **回归测试**：新增 `tests/acp-164-capabilities.test.js`（9 项测试）与 `tests/tool-activity.test.js` / `tests/client-cleanup.test.js` 思考分段、视觉分类与时间线交错/清理测试（全套 130 项测试全部通过）。
 
 ## [0.4.0-rc.1.1] — 2026-12-28
 

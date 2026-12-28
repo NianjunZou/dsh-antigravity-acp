@@ -185,7 +185,7 @@ flowchart LR
 ### 8.1 自动化门禁（`npm run check`）
 每次改动 **MUST** 通过 `npm run check`（`node scripts/check.mjs && npm test`）：
 1. **静态守卫（`scripts/check.mjs`）**：校验 `package.json`、`cordis.patch.yml`、Client 模块 ID 与零原生槽位覆盖、禁止 `dsh-client-*` 内部依赖、`appendPluginRecord` 单点限定、文档完整与本地链接有效性、本机绝对路径防泄漏及全量 JS 语法检查。
-2. **单元测试矩阵（`tests/*.test.js`，128+ 用例）**：覆盖存储与游标恢复、休眠/看门狗/热重载生命周期、SWR 目录与冷却、权限矩阵与 Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` 与 `dsh_subagents` Eager 预加载、`session/fork` 与切点保护、多目录 `additionalDirectories` 与 `session/close`、`FileBlock` `resource_link` 与 `none/max` 档位、只读活动/计划/命令快照、旧会话接管、诊断恢复与 Client 卸载清理。
+2. **单元测试矩阵（`tests/*.test.js`，130+ 用例）**：覆盖存储与游标恢复、休眠/看门狗/热重载生命周期、SWR 目录与冷却、权限矩阵与 Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` 与 `dsh_subagents` Eager 预加载、`session/fork` 与切点保护、多目录 `additionalDirectories` 与 `session/close`、`FileBlock` `resource_link` 与 `none/max` 档位、分段思考/时间线交错投影与原生视觉卡片、旧会话接管、诊断恢复与 Client 卸载清理。
 
 ### 8.2 实机与集成验收
 - **真机协议 E2E（opt-in）**：`AGY_LIVE_E2E=1 node scripts/e2e-live.mjs`（连接本机真实 `agy acp` 验证建会话、目录发现、fork、`session/list`、`session/close`）。

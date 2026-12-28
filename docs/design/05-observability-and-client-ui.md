@@ -27,8 +27,9 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 
 本插件拒绝将原始百 KB 级工具输出落入外部数据库，通过三级有界裁剪兼顾“过程清晰可回看”与“磁盘零膨胀”：
 
-### 2.1 纯思考/正文流（`event-mapper.js` & `file-links.js`）
+### 2.1 分段思考/正文流（`event-mapper.js` & `file-links.js`）
 - `agent_thought_chunk` → DSH 原生 `reasoning` 块；`agent_message_chunk` → DSH 原生 `text` 块，绝不向思考区插入 `▸ [tool]` 碎屑；
+- 每次遇到新的非占位 `tool_call` 时标记断段，下一次 `reasoning`/`text` 自动开启新 `block`（`index++`），同时向 `ToolActivityTracker.observe()` 提供稳定的 `contentIndex` 锚点（同一 `toolCallId` 的后续 `tool_call_update` 不切段、不改写初始 `contentIndex`），使多步思考不再粘连成一大块；
 - 经 `MarkdownFileLinkRewriter` 流式改写 `file://` Markdown 链接为 DSH 原生可点击本地路径；
 - `ProcessTracker` 过滤 `interaction_<hex8>` 占位调用，轮次结束产出 `<= 2048` 字节的结构化 `lastSummary` 存入 `BindingStore`（服务于失效交接与子代理 `executionSummary`）。
 
@@ -37,7 +38,7 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 
 | 事件类型 | Client 节点 Key | 字节与条数硬上限 | 生命周期语义 |
 |---|---|---|---|
-| `plugin:antigravity-acp/tool-activity` | `antigravity-tool-activity` | 单事件 ≤ `4 KiB`；content ≤ `2 KiB` / 8 项；单文本 ≤ `1 KiB`；Diff `oldText`/`newText` 各 ≤ `512 B`；locations ≤ 5；摘要 ≤ 200 字 | 按 `toolCallId` 合并部分更新并按快照签名去重；turn 结束仍未到 `completed`/`failed` 的调用补本地派生 `ended: true`（显示「已中断」） |
+| `plugin:antigravity-acp/tool-activity` | `antigravity-tool-activity` | 单事件 ≤ `4 KiB`；content ≤ `2 KiB` / 8 项；单文本 ≤ `1 KiB`；Diff `oldText`/`newText` 各 ≤ `512 B`；locations ≤ 5；摘要 ≤ 200 字 | 按 `toolCallId` 合并部分更新并按快照签名去重，首次写入锁定 `contentIndex` 并兼容 `CommandLine`/`Path`/`cwd` 等原生参数提取；turn 结束仍未到 `completed`/`failed` 的调用补本地派生 `ended: true`（显示「已中断」） |
 | `plugin:antigravity-acp/plan` | `antigravity-plan` | 按条数/文本有界规范化 | 每轮开始清空 `activePlanId` 并按轮次生成独立 `planId` 锚定当前轮；`plan_removed` 携带同 `planId` 置 `kind: 'removed'` |
 | `plugin:antigravity-acp/commands` | `antigravity-commands` | 最多 `200` 条且总字节 ≤ `16 KiB`（超限置 `truncated: true`） | 捕获早于 session 构造的 `available_commands_update`；Adapter 跨进程重连按 session 去重；前端支持搜索过滤与一键复制 `/name` |
 | `plugin:antigravity-acp/permission` | 仅诊断面板汇总 | 紧凑单条结构化审计字段 | 记录每次 `onPermission` 裁决结果、预设、策略与原因 |
@@ -68,6 +69,7 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 | `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 实时状态胶囊（动作/耗时/ACP `used/size`/送达异常/免审批/Rewind 提醒） |
 | `conversation.input.right` | `id: 'antigravity-acp-quota'` | 5h / 7d SWR 配额圆环与详情浮层 |
 | `conversation.chat.assistant-actions` | `id: 'antigravity-acp-turn-usage'` | 单轮真实用量与缓存命中 Popover |
-| `conversation.chat.node` | `key: 'antigravity-tool-activity'` / `'antigravity-plan'` / `'antigravity-commands'` | 3 个自有只读折叠卡片（绝不 shadow 原生 `tool-call` 等 key） |
+| `conversation.chat.node` | `key: 'antigravity-tool-activity'` / `'antigravity-plan'` / `'antigravity-commands'` | 3 个自有只读折叠卡片（绝不 shadow 原生 `tool-call` 等 key）；`ToolActivityRow` 对齐原生质感（语义线性 SVG 图标 + `读取`/`编辑`/`搜索`/`运行命令`/`联网查询`/`工具调用` 动词 + `·` 中点分隔 + `~` 路径折叠 + 展开区红绿 Diff） |
+| `conversation.view` (`id === 'chat'`) & `conversation.chat.flow` | `registrant: 'antigravity-acp-timeline'`（受守卫条件包装） | 仅在会话存在带 `contentIndex` 的 `antigravity-tool-activity` 时激活时间线交错投影，将工具行穿插进分段后的 `思考` / 正文块之间；非 Antigravity 会话零开销直通；宿主视图接口变化或异常时自动 fail-open 回退到原生非穿插渲染，停用时全量注销 |
 | `shell.overlay` | `id: 'antigravity-acp-legacy-takeover-confirm'` | 旧 Antigravity ACP 会话一次性接管确认弹窗 |
 | `settings.section` | `id: 'antigravity-acp'`（`module: '@pianner/dsh-antigravity-acp'`） | 3 项开关配置、账户配额卡、旧会话接管区与「Antigravity 会话诊断」面板 |

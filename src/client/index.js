@@ -94,6 +94,12 @@ window.__ModuleLoader__.load({
         statusPermissionBypassed: 'Auto-approve',
         statusPermissionBypassedHint: 'agy is running with --dangerously-skip-permissions. Switch DSH /permission to read-only or workspace-write, or disable the setting to require approval.',
         toolActivityLabel: 'Antigravity tool',
+        toolActionRead: 'Read',
+        toolActionEdit: 'Edit',
+        toolActionSearch: 'Search',
+        toolActionExecute: 'Run command',
+        toolActionFetch: 'Web',
+        toolActionTool: 'Tool call',
         toolActivityPending: 'Waiting',
         toolActivityRunning: 'Running',
         toolActivityCompleted: 'Completed',
@@ -222,6 +228,12 @@ window.__ModuleLoader__.load({
         statusPermissionBypassed: '免审批',
         statusPermissionBypassedHint: 'agy 正以 --dangerously-skip-permissions 运行；在 DSH 切换 /permission 为 read-only/workspace-write 或关闭该设置即可恢复审批。',
         toolActivityLabel: 'Antigravity 工具',
+        toolActionRead: '读取',
+        toolActionEdit: '编辑',
+        toolActionSearch: '搜索',
+        toolActionExecute: '运行命令',
+        toolActionFetch: '联网查询',
+        toolActionTool: '工具调用',
         toolActivityPending: '等待',
         toolActivityRunning: '运行中',
         toolActivityCompleted: '完成',
@@ -1809,65 +1821,345 @@ window.__ModuleLoader__.load({
       }).filter(Boolean).join('\n')
     }
 
+    const POSIX_HOME_PREFIX_RE = new RegExp('(^|[\\s"\'`(=:])\\/(?:Users|home)\\/[^/\\s"\'`)]+\\/', 'g')
+    const WIN_HOME_PREFIX_RE = new RegExp('(^|[\\s"\'`(=:])[A-Za-z]:\\\\Users\\\\[^\\\\\\s"\'`)]+\\\\', 'g')
+
+    function shortenHomePaths(value) {
+      if (typeof value !== 'string' || !value) return ''
+      return value
+        .replace(POSIX_HOME_PREFIX_RE, '$1~/')
+        .replace(WIN_HOME_PREFIX_RE, '$1~\\')
+    }
+
+    function firstLocationLabel(locations) {
+      if (!Array.isArray(locations) || locations.length === 0) return ''
+      const first = locations[0]
+      if (!first || typeof first.path !== 'string' || !first.path.trim()) return ''
+      const shortPath = shortenHomePaths(first.path.trim())
+      return Number.isSafeInteger(first.line) && first.line >= 0 ? `${shortPath}:${first.line}` : shortPath
+    }
+
+    function stripActionPrefix(text, category) {
+      if (typeof text !== 'string') return ''
+      const trimmed = text.trim()
+      if (!trimmed) return ''
+      if (category === 'read') return trimmed.replace(/^(?:read(?:\s+file)?|view(?:\s+file)?|读取)\s*[:·-]?\s*/i, '').trim()
+      if (category === 'edit') return trimmed.replace(/^(?:edit(?:\s+file)?|write(?:\s+file)?|update|patch|编辑|写入)\s*[:·-]?\s*/i, '').trim()
+      if (category === 'search') return trimmed.replace(/^(?:search|grep|find|glob|搜索|查找)\s*[:·-]?\s*/i, '').trim()
+      if (category === 'execute') return trimmed.replace(/^(?:run(?:\s+command)?|execute|shell|bash|运行命令|执行)\s*[:·-]?\s*/i, '').trim()
+      return trimmed
+    }
+
+    function classifyToolPresentation(data, t) {
+      const kind = typeof data?.kind === 'string' ? data.kind.trim().toLowerCase() : ''
+      const name = typeof data?.name === 'string' ? data.name.trim() : ''
+      const title = typeof data?.title === 'string' ? data.title.trim() : ''
+      const inputSummary = typeof data?.inputSummary === 'string' ? data.inputSummary.trim() : ''
+      const hasDiff = Array.isArray(data?.content) && data.content.some(item => item?.type === 'diff')
+      const isMcp = /^mcp_/i.test(name) || /^mcp_/i.test(title)
+
+      let category = 'tool'
+      if (isMcp) {
+        category = 'tool'
+      } else if (kind === 'execute' || /^(?:run_command|bash|shell|exec|terminal)/i.test(name)) {
+        category = 'execute'
+      } else if (kind === 'read' || /^(?:read_file|view_file|read_resource|read_terminal)$/i.test(name)) {
+        category = 'read'
+      } else if (kind === 'edit' || kind === 'write' || kind === 'delete' || hasDiff || /^(?:edit_file|write_file|replace_|apply_patch|write_to_file)/i.test(name)) {
+        category = 'edit'
+      } else if (kind === 'search' || /^(?:search|grep|glob|find_by_name|list_dir)/i.test(name)) {
+        category = 'search'
+      } else if (kind === 'fetch' || /^(?:search_web|web_fetch|read_url|fetch)/i.test(name)) {
+        category = 'fetch'
+      }
+
+      const verbMap = {
+        read: t('toolActionRead'),
+        edit: t('toolActionEdit'),
+        search: t('toolActionSearch'),
+        execute: t('toolActionExecute'),
+        fetch: t('toolActionFetch'),
+        tool: t('toolActionTool'),
+      }
+      const verb = verbMap[category] || t('toolActionTool')
+      const locTarget = firstLocationLabel(data?.locations)
+      const shortInput = shortenHomePaths(inputSummary)
+      const shortTitle = shortenHomePaths(title)
+      const cleanTitle = stripActionPrefix(shortTitle, category)
+
+      let toolName = ''
+      let target = ''
+      if (category === 'tool') {
+        toolName = name || cleanTitle || (typeof data?.toolCallId === 'string' ? data.toolCallId : '')
+        const candidateTarget = shortInput || locTarget || (cleanTitle && cleanTitle !== toolName ? cleanTitle : '')
+        if (candidateTarget && candidateTarget !== toolName) target = candidateTarget
+      } else if (category === 'read' || category === 'edit') {
+        target = locTarget || shortInput || cleanTitle || name
+      } else if (category === 'execute') {
+        target = shortInput || cleanTitle || name
+      } else {
+        target = shortInput || cleanTitle || locTarget || name
+      }
+
+      return { category, verb, toolName, target }
+    }
+
+    function ToolCategoryIcon({ category, color }) {
+      const base = {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: color || 'currentColor',
+        strokeWidth: 1.35,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        style: { width: '14px', height: '14px', flex: '0 0 auto' },
+      }
+      if (category === 'read') {
+        return h('svg', base,
+          h('rect', { x: 3, y: 2.25, width: 10, height: 11.5, rx: 1.5 }),
+          h('path', { d: 'M5.5 5.75h5M5.5 8.25h5M5.5 10.75h3.25' }))
+      }
+      if (category === 'edit') {
+        return h('svg', base,
+          h('path', { d: 'M10.8 2.8l2.4 2.4-7.2 7.2-2.8.6.6-2.8 7-7.4z' }),
+          h('path', { d: 'M9.2 4.4l2.4 2.4' }))
+      }
+      if (category === 'search') {
+        return h('svg', base,
+          h('circle', { cx: 7.25, cy: 7.25, r: 4.25 }),
+          h('path', { d: 'M10.5 10.5l2.75 2.75' }))
+      }
+      if (category === 'execute') {
+        return h('svg', base,
+          h('path', { d: 'M2.75 4.75L6 8l-3.25 3.25' }),
+          h('path', { d: 'M8 11.25h5.25' }))
+      }
+      if (category === 'fetch') {
+        return h('svg', base,
+          h('circle', { cx: 8, cy: 8, r: 5.5 }),
+          h('path', { d: 'M2.75 8h10.5M8 2.5c1.6 1.6 2.25 3.5 2.25 5.5S9.6 11.9 8 13.5M8 2.5C6.4 4.1 5.75 6 5.75 8S6.4 11.9 8 13.5' }))
+      }
+      // Default sparkle icon for MCP / general tool calls.
+      return h('svg', base,
+        h('path', { d: 'M8 2.25l1.2 3.3 3.3 1.2-3.3 1.2L8 11.25l-1.2-3.3-3.3-1.2 3.3-1.2L8 2.25z' }),
+        h('path', { d: 'M12.5 10.75l.5 1.25 1.25.5-1.25.5-.5 1.25-.5-1.25-1.25-.5 1.25-.5.5-1.25z' }))
+    }
+
+    function toolCategoryIconColor(data) {
+      if (data?.ended === true && data.status !== 'completed' && data.status !== 'failed') {
+        return 'var(--dsw-alias-state-warn-label)'
+      }
+      if (data?.status === 'failed') return 'var(--dsw-alias-state-error-primary)'
+      if (data?.status === 'in_progress' || data?.status === 'pending') return 'var(--dsw-alias-brand-primary)'
+      return 'var(--dsw-alias-label-tertiary)'
+    }
+
+    function renderDiffPreview(item, key) {
+      const oldLines = typeof item.oldText === 'string' && item.oldText ? item.oldText.split(/\r?\n/) : []
+      const newLines = typeof item.newText === 'string' && item.newText ? item.newText.split(/\r?\n/) : []
+      return h('div', {
+        key,
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '2px',
+          fontFamily: 'var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+          lineHeight: '1.45',
+        },
+      },
+      h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 500 } }, shortenHomePaths(item.path)),
+      oldLines.map((line, idx) => h('div', {
+        key: `old-${idx}`,
+        style: {
+          padding: '0 4px',
+          borderRadius: '3px',
+          background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)',
+          color: 'var(--dsw-alias-state-error-primary)',
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+        },
+      }, `- ${line}`)),
+      newLines.map((line, idx) => h('div', {
+        key: `new-${idx}`,
+        style: {
+          padding: '0 4px',
+          borderRadius: '3px',
+          background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent)',
+          color: 'var(--dsw-alias-state-success-primary)',
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+        },
+      }, `+ ${line}`)))
+    }
+
     /** Read-only chat row for an ACP tool snapshot. Never executes or approves anything. */
     function ToolActivityRow({ node, t }) {
       const data = node?.data
-      const defaultOpen = data?.ended !== true && (data?.status === 'in_progress' || data?.status === 'pending')
+      const isRunning = data?.ended !== true && (data?.status === 'in_progress' || data?.status === 'pending')
+      const isFailed = data?.status === 'failed'
+      const isInterrupted = data?.ended === true && data?.status !== 'completed' && data?.status !== 'failed'
       const [manualOpen, setManualOpen] = React.useState(null)
-      const open = manualOpen === null ? defaultOpen : manualOpen
+      const open = manualOpen === null ? isFailed : manualOpen
       if (!data || typeof data !== 'object') return null
 
-      const title = typeof data.title === 'string' && data.title
-        ? data.title
-        : typeof data.name === 'string' && data.name
-          ? data.name
-          : typeof data.toolCallId === 'string' ? data.toolCallId : t('toolActivityLabel')
+      const presentation = classifyToolPresentation(data, t)
       const statusText = toolActivityStatusText(t, data)
       const duration = Number(data.durationMs)
-      const contentText = toolActivityContentText(data.content)
+      const contentItems = Array.isArray(data.content) ? data.content : []
+      const diffItems = contentItems.filter(item => item?.type === 'diff')
+      const nonDiffText = toolActivityContentText(contentItems.filter(item => item?.type !== 'diff'))
       const filesText = Array.isArray(data.locations)
-        ? data.locations.map(location => location.line === undefined
-          ? location.path
-          : `${location.path}:${location.line}`).join('\n')
+        ? data.locations.map(location => {
+            const p = shortenHomePaths(location.path)
+            return location.line === undefined ? p : `${p}:${location.line}`
+          }).join('\n')
         : ''
       const rows = []
-      if (data.inputSummary) rows.push([t('toolActivityInput'), data.inputSummary])
-      if (contentText) rows.push([t('toolActivityOutput'), contentText])
-      if (data.outputSummary && data.outputSummary !== contentText) rows.push([t('toolActivityOutput'), data.outputSummary])
-      if (filesText) rows.push([t('toolActivityFiles'), filesText])
-      if (Number.isSafeInteger(data.exitCode)) rows.push([t('toolActivityExitCode'), String(data.exitCode)])
-      if (data.error) rows.push([t('toolActivityError'), data.error])
+      if (data.inputSummary) rows.push({ label: t('toolActivityInput'), text: shortenHomePaths(data.inputSummary), mono: presentation.category === 'execute' })
+      if (diffItems.length > 0) rows.push({ label: t('toolActivityFiles'), diffs: diffItems })
+      if (nonDiffText) rows.push({ label: t('toolActivityOutput'), text: nonDiffText, mono: presentation.category === 'execute' })
+      if (data.outputSummary && data.outputSummary !== nonDiffText) rows.push({ label: t('toolActivityOutput'), text: data.outputSummary })
+      if (filesText && diffItems.length === 0) rows.push({ label: t('toolActivityFiles'), text: filesText, mono: true })
+      if (Number.isSafeInteger(data.exitCode)) rows.push({ label: t('toolActivityExitCode'), text: String(data.exitCode), mono: true })
+      if (Number.isFinite(duration) && duration >= 0) rows.push({ label: t('toolActivityDuration'), text: formatActivityDuration(duration), mono: true })
+      if (data.error) rows.push({ label: t('toolActivityError'), text: data.error, error: true })
       const hasDetails = rows.length > 0
+      const showTrailingStatus = isRunning || isFailed || isInterrupted
+      const showTrailingDuration = !showTrailingStatus && Number.isFinite(duration) && duration >= 1000
 
-      return h('div', { style: { margin: '2px 0', color: 'var(--dsw-alias-label-secondary)' } },
-        h('button', {
-          type: 'button',
-          'aria-expanded': hasDetails ? open : undefined,
-          title: hasDetails ? t(open ? 'toolActivityHideDetails' : 'toolActivityShowDetails') : undefined,
-          onClick: hasDetails ? () => setManualOpen(!open) : undefined,
+      const dot = key => h('span', {
+        key,
+        'aria-hidden': true,
+        style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', opacity: 0.65 },
+      }, '·')
+
+      const segments = [
+        h('span', {
+          key: 'verb',
+          style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-secondary)', fontWeight: 450 },
+        }, presentation.verb),
+      ]
+      if (presentation.toolName) {
+        segments.push(dot('dot-tool'))
+        segments.push(h('span', {
+          key: 'toolName',
           style: {
-            display: 'flex', alignItems: 'center', gap: '6px', width: '100%', padding: '2px 0',
-            border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left',
-            cursor: hasDetails ? 'pointer' : 'default', minWidth: 0,
+            flex: presentation.target ? '0 1 auto' : '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            color: 'var(--dsw-alias-label-tertiary)',
           },
+        }, presentation.toolName))
+      }
+      if (presentation.target) {
+        segments.push(dot('dot-target'))
+        segments.push(h('span', {
+          key: 'target',
+          style: {
+            flex: '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            color: 'var(--dsw-alias-label-tertiary)',
+          },
+        }, presentation.target))
+      }
+
+      return h('div', {
+        'data-antigravity-tool-activity': presentation.category,
+        style: { margin: '2px 0', color: 'var(--dsw-alias-label-secondary)' },
+      },
+      h('button', {
+        type: 'button',
+        'aria-expanded': hasDetails ? open : undefined,
+        title: hasDetails ? t(open ? 'toolActivityHideDetails' : 'toolActivityShowDetails') : undefined,
+        onClick: hasDetails ? () => setManualOpen(!open) : undefined,
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          width: '100%',
+          minHeight: '24px',
+          padding: '2px 0',
+          border: 'none',
+          background: 'transparent',
+          color: 'inherit',
+          font: 'inherit',
+          fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+          lineHeight: '20px',
+          textAlign: 'left',
+          cursor: hasDetails ? 'pointer' : 'default',
+          minWidth: 0,
         },
-        h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', width: '7px', height: '7px', borderRadius: '999px', background: toolActivityStatusColor(data) } }),
-        h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, title),
-        typeof data.kind === 'string' && data.kind
-          ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, data.kind)
+      },
+      h(ToolCategoryIcon, { category: presentation.category, color: toolCategoryIconColor(data) }),
+      ...segments,
+      showTrailingStatus
+        ? h('span', {
+            style: {
+              flex: '0 0 auto',
+              marginLeft: 'auto',
+              color: toolActivityStatusColor(data),
+              fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+            },
+          }, statusText)
+        : showTrailingDuration
+          ? h('span', {
+              style: {
+                flex: '0 0 auto',
+                marginLeft: 'auto',
+                color: 'var(--dsw-alias-label-tertiary)',
+                fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+                fontVariantNumeric: 'tabular-nums',
+                opacity: 0.75,
+              },
+            }, formatActivityDuration(duration))
           : null,
-        h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, statusText),
-        Number.isFinite(duration) && duration >= 0
-          ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)', fontVariantNumeric: 'tabular-nums' } }, formatActivityDuration(duration))
-          : null,
-        hasDetails ? h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸') : null,
-        ),
-        hasDetails && open
-          ? h('div', { style: { margin: '4px 0 6px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '4px' } },
-            rows.map(([label, value], index) => h('div', { key: index, style: { display: 'grid', gridTemplateColumns: '64px minmax(0, 1fr)', gap: '8px', alignItems: 'start' } },
-              h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, label),
-              h('span', { style: { minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary)' } }, value))))
-          : null,
+      ),
+      hasDetails && open
+        ? h('div', {
+            style: {
+              margin: '4px 0 6px 6px',
+              paddingLeft: '12px',
+              borderLeft: '1px solid var(--dsw-alias-border-l2)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '5px',
+            },
+          },
+          rows.map((row, index) => h('div', {
+            key: index,
+            style: { display: 'grid', gridTemplateColumns: '64px minmax(0, 1fr)', gap: '8px', alignItems: 'start' },
+          },
+          h('span', {
+            style: {
+              color: 'var(--dsw-alias-label-tertiary)',
+              fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+            },
+          }, row.label),
+          row.diffs
+            ? h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
+                row.diffs.map((item, diffIdx) => renderDiffPreview(item, diffIdx)))
+            : h('span', {
+                style: {
+                  minWidth: 0,
+                  whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere',
+                  color: row.error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)',
+                  ...(row.mono ? {
+                    fontFamily: 'var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                    fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+                  } : {}),
+                },
+              }, row.text))))
+        : null,
       )
     }
 
@@ -2046,8 +2338,715 @@ window.__ModuleLoader__.load({
       },
     }
 
+    const TIMELINE_REGISTRANT = 'antigravity-acp-timeline'
+
+    function createSnapshotSource(initial) {
+      let current = initial
+      const listeners = new Set()
+      return {
+        getSnapshot: () => current,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        set(next) {
+          if (Object.is(current, next)) return false
+          current = next
+          return true
+        },
+        publish() {
+          for (const listener of [...listeners]) listener()
+        },
+      }
+    }
+
+    function stepLocationKey(location) {
+      if (location?.kind !== 'step') return undefined
+      const turn = location.turn?.turn
+      const step = location.step?.step
+      if (turn === undefined || step === undefined) return undefined
+      return `${turn}:${step}`
+    }
+
+    function turnLocationKey(location) {
+      const turn = location?.turn?.turn
+      return turn === undefined ? undefined : String(turn)
+    }
+
+    /**
+     * Pure chronological interleaver: places `antigravity-tool-activity` nodes
+     * between segmented `reasoning` / `text` blocks of their owning
+     * `assistant-step` node using `contentIndex`. Non-Antigravity sessions or
+     * steps without anchored tool rows are left untouched (`interleaved: false`).
+     */
+    function interleaveAntigravityNodes(rawNodes) {
+      const list = Array.isArray(rawNodes) ? rawNodes : [...(rawNodes ?? [])]
+      if (list.length === 0) return { nodes: list, interleaved: false }
+
+      const anchoredTools = list.filter(node =>
+        node?.kind === TOOL_ACTIVITY_KIND
+        && Number.isSafeInteger(node.data?.contentIndex)
+        && node.data.contentIndex >= 0)
+      if (anchoredTools.length === 0) return { nodes: list, interleaved: false }
+
+      const assistantSteps = list.filter(node =>
+        node?.kind === 'assistant-step'
+        && Array.isArray(node.data?.blocks)
+        && node.data.blocks.length > 0)
+      if (assistantSteps.length === 0) return { nodes: list, interleaved: false }
+
+      const byStep = new Map()
+      const byTurn = new Map()
+      for (const stepNode of assistantSteps) {
+        const sKey = stepLocationKey(stepNode.location)
+        if (sKey) byStep.set(sKey, stepNode)
+        const tKey = turnLocationKey(stepNode.location)
+        if (tKey) {
+          const bucket = byTurn.get(tKey) ?? []
+          bucket.push(stepNode)
+          byTurn.set(tKey, bucket)
+        }
+      }
+
+      const sortedBySeq = [...list].sort((a, b) => (a?.anchorSeq ?? 0) - (b?.anchorSeq ?? 0))
+      const findStepBySeqWindow = toolNode => {
+        const toolSeq = toolNode.anchorSeq ?? 0
+        for (const candidate of sortedBySeq) {
+          const seq = candidate?.anchorSeq ?? 0
+          if (seq < toolSeq) continue
+          if (candidate.kind === 'user') return undefined
+          if (candidate.kind === 'assistant-step' && Array.isArray(candidate.data?.blocks) && candidate.data.blocks.length > 0) {
+            return candidate
+          }
+        }
+        return undefined
+      }
+
+      const toolsByStepKey = new Map()
+      const consumedToolKeys = new Set()
+      for (const toolNode of anchoredTools) {
+        let owner
+        const sKey = stepLocationKey(toolNode.location)
+        if (sKey) owner = byStep.get(sKey)
+        if (!owner) {
+          const tKey = turnLocationKey(toolNode.location)
+          const candidates = tKey ? byTurn.get(tKey) : undefined
+          if (candidates && candidates.length === 1) owner = candidates[0]
+        }
+        if (!owner) owner = findStepBySeqWindow(toolNode)
+        if (!owner) continue
+        let bucket = toolsByStepKey.get(owner.key)
+        if (!bucket) {
+          bucket = []
+          toolsByStepKey.set(owner.key, bucket)
+        }
+        bucket.push(toolNode)
+        consumedToolKeys.add(toolNode.key)
+      }
+
+      if (toolsByStepKey.size === 0) return { nodes: list, interleaved: false }
+
+      const replacements = new Map()
+      for (const stepNode of assistantSteps) {
+        const ownedTools = toolsByStepKey.get(stepNode.key)
+        if (!ownedTools || ownedTools.length === 0) continue
+
+        ownedTools.sort((left, right) => {
+          const seqDiff = (left.anchorSeq ?? 0) - (right.anchorSeq ?? 0)
+          if (seqDiff !== 0) return seqDiff
+          return (left.data?.startedAt ?? 0) - (right.data?.startedAt ?? 0)
+        })
+
+        const blocks = stepNode.data.blocks.map(block => (
+          block?.kind === 'reasoning' && typeof block.text === 'string'
+            ? { ...block, text: block.text.replace(/^\s*\n/, '') }
+            : block
+        ))
+
+        const boundaries = new Map()
+        for (const toolNode of ownedTools) {
+          const idx = Math.max(0, Math.min(blocks.length, toolNode.data.contentIndex))
+          let group = boundaries.get(idx)
+          if (!group) {
+            group = []
+            boundaries.set(idx, group)
+          }
+          group.push(toolNode)
+        }
+
+        const blockRuns = []
+        for (let i = 0; i < blocks.length; i += 1) {
+          const start = i
+          const run = [blocks[i]]
+          while (
+            i + 1 < blocks.length
+            && !boundaries.has(i + 1)
+            && (blocks[i]?.kind === 'reasoning') === (blocks[i + 1]?.kind === 'reasoning')
+          ) {
+            run.push(blocks[++i])
+          }
+          blockRuns.push({ start, blocks: run })
+        }
+
+        let answerRunIndex = -1
+        for (let r = blockRuns.length - 1; r >= 0; r -= 1) {
+          const hasAnswer = blockRuns[r].blocks.some(b =>
+            (b?.kind === 'text' && typeof b.text === 'string' && b.text.trim() !== '') || b?.kind === 'image')
+          if (hasAnswer) {
+            answerRunIndex = r
+            break
+          }
+        }
+        if (answerRunIndex === -1) answerRunIndex = blockRuns.length - 1
+
+        const { finalNode, ...restData } = stepNode.data
+        const runByStart = new Map(blockRuns.map((run, runIndex) => [run.start, { run, runIndex }]))
+        const segments = []
+        for (let idx = 0; idx <= blocks.length; idx += 1) {
+          for (const toolNode of boundaries.get(idx) ?? []) {
+            segments.push({
+              ...toolNode,
+              location: stepNode.location ?? toolNode.location,
+            })
+          }
+          const matched = runByStart.get(idx)
+          if (!matched) continue
+          const { run, runIndex } = matched
+          const ownsAnchor = runIndex === answerRunIndex
+          const isLastRun = runIndex === blockRuns.length - 1
+          const key = ownsAnchor ? stepNode.key : `${stepNode.key}:agy-seg:${run.start}`
+          segments.push({
+            ...stepNode,
+            key,
+            id: key,
+            data: {
+              ...restData,
+              blocks: run.blocks,
+              ...(ownsAnchor && finalNode !== undefined ? { finalNode } : {}),
+              status: stepNode.data.status === 'interrupted'
+                ? (ownsAnchor ? 'interrupted' : 'settled')
+                : (isLastRun ? stepNode.data.status : 'settled'),
+            },
+          })
+        }
+
+        const baseSeq = Number.isFinite(stepNode.anchorSeq) ? stepNode.anchorSeq : 0
+        const placed = segments.map((segment, index) => ({
+          ...segment,
+          anchorSeq: baseSeq + index / (segments.length + 1),
+        }))
+        replacements.set(stepNode.key, placed)
+      }
+
+      const out = []
+      for (const node of list) {
+        if (consumedToolKeys.has(node.key)) continue
+        const replaced = replacements.get(node.key)
+        if (replaced) out.push(...replaced)
+        else out.push(node)
+      }
+      return { nodes: out, interleaved: true }
+    }
+
+    function sameSlotCell(left, right) {
+      return left?.options?.id === right?.options?.id && left?.options?.key === right?.options?.key
+    }
+
+    /**
+     * Guarded slot wrapper preserving child slot trees and guaranteeing full
+     * teardown on dispose. Returns undefined when the host slot API lacks
+     * inspection primitives (graceful Plan A fallback).
+     */
+    function composeOptionalSlot(ctx, slotName, select, wrap) {
+      if (
+        typeof ctx.slots?.entries !== 'function'
+        || typeof ctx.slots?.entriesOfSlot !== 'function'
+        || typeof ctx.slots?.subscribe !== 'function'
+      ) {
+        return undefined
+      }
+      return ctx.slots.inject(slotName, () => {
+        let current
+        let release
+        const retired = new WeakSet()
+
+        const mountEntry = (entry, destination, isRoot) => {
+          const childrenEntries = entry.children ? Object.entries(entry.children) : []
+          const aliases = new Map(childrenEntries.map(([key], idx) => [
+            key,
+            `antigravity.timeline.${slotName}.${idx}.${Math.random().toString(36).slice(2, 8)}.${key}`,
+          ]))
+          const Native = entry.component
+          const Component = props => {
+            const renderSlot = React.useMemo(
+              () => (typeof props.renderSlot === 'function'
+                ? (key, owner, options) => props.renderSlot(aliases.get(key) ?? key, owner, options)
+                : props.renderSlot),
+              [props.renderSlot],
+            )
+            const renderSlotChain = React.useMemo(
+              () => (typeof props.renderSlotChain === 'function'
+                ? (key, owner, options) => props.renderSlotChain(aliases.get(key) ?? key, owner, options)
+                : props.renderSlotChain),
+              [props.renderSlotChain],
+            )
+            const nextProps = {
+              ...props,
+              ...(renderSlot === props.renderSlot ? {} : { renderSlot }),
+              ...(renderSlotChain === props.renderSlotChain ? {} : { renderSlotChain }),
+            }
+            return isRoot ? wrap(Native, nextProps) : h(Native, nextProps)
+          }
+
+          const cell = ctx.slots.entries(destination).filter(row => sameSlotCell(row, entry))
+          const rank = (ctx.slots.entriesOfSlot(destination).find(row => sameSlotCell(row, entry)) === entry
+            ? cell[0]
+            : entry)?.options?.priority ?? 0
+          const before = cell.findLast(row => (row.options?.priority ?? 0) < rank)
+          const previous = before ? (before.options?.priority ?? 0) : -Number.MAX_VALUE
+          const priority = previous >= rank - 1 ? (previous + rank) / 2 : rank - 1
+
+          const registration = {
+            name: destination,
+            ...entry.options,
+            ...(entry.select === undefined ? {} : { select: entry.select }),
+            ...(entry.inject === undefined ? {} : { inject: entry.inject }),
+            ...(entry.store === undefined ? {} : { store: entry.store }),
+            ...(entry.locale === undefined ? {} : { locale: entry.locale }),
+            ...(childrenEntries.length === 0 ? {} : {
+              children: Object.fromEntries(childrenEntries.map(([key, spec]) => [aliases.get(key), spec])),
+            }),
+            ...(isRoot ? { priority, registrant: TIMELINE_REGISTRANT } : {}),
+          }
+
+          const releases = []
+          const close = () => {
+            for (const fn of releases.splice(0).reverse()) {
+              try { fn() } catch {}
+            }
+          }
+          try {
+            releases.push(ctx.slots.register(registration, Component))
+            for (const [source, target] of aliases) {
+              const mounted = new Map()
+              const syncChildren = () => {
+                const entries = ctx.slots.entriesOfSlot(source)
+                for (const [oldEntry, disposeChild] of mounted) {
+                  if (!entries.includes(oldEntry)) {
+                    disposeChild()
+                    mounted.delete(oldEntry)
+                  }
+                }
+                for (const childEntry of entries) {
+                  if (!mounted.has(childEntry)) {
+                    mounted.set(childEntry, mountEntry(childEntry, target, false))
+                  }
+                }
+              }
+              const unsubscribeChild = ctx.slots.subscribe(source, syncChildren)
+              releases.push(() => {
+                unsubscribeChild()
+                for (const disposeChild of mounted.values()) disposeChild()
+                mounted.clear()
+              })
+              syncChildren()
+            }
+            return close
+          } catch (error) {
+            close()
+            throw error
+          }
+        }
+
+        const sync = () => {
+          const winners = ctx.slots.entriesOfSlot(slotName)
+          const next = ctx.slots.entries(slotName).find(entry => {
+            if (entry.registrant === TIMELINE_REGISTRANT || retired.has(entry) || !select(entry)) return false
+            const winner = winners.find(item => sameSlotCell(item, entry))
+            if (winner && (winner.options?.priority ?? 0) <= (entry.options?.priority ?? 0)) return true
+            retired.add(entry)
+            return false
+          })
+          if (next === current) return
+          const oldRelease = release
+          release = undefined
+          current = next
+          oldRelease?.()
+          if (next) release = mountEntry(next, slotName, true)
+        }
+
+        const unsubscribe = ctx.slots.subscribe(slotName, sync)
+        const stopErrors = ctx.slots.onEntryError?.((key, entry, _error, info) => {
+          if (key === slotName && info?.abdicated) retired.add(entry)
+        })
+        const stop = () => {
+          unsubscribe()
+          stopErrors?.()
+          release?.()
+          release = undefined
+          current = undefined
+        }
+        try {
+          sync()
+          return stop
+        } catch (error) {
+          stop()
+          throw error
+        }
+      })
+    }
+
+    function createConstantSource(value) {
+      return { getSnapshot: () => value, subscribe: () => () => {} }
+    }
+
+    const emptyChatSource = createConstantSource(null)
+    const emptyNodeSource = createConstantSource(undefined)
+    const emptyProcessSource = createConstantSource(undefined)
+    const emptyBottomSource = createConstantSource(false)
+    const emptyGroupSource = createConstantSource(undefined)
+    const emptyRevisionSource = createConstantSource(0)
+    const TimelineProjectionContext = typeof React.createContext === 'function' ? React.createContext(undefined) : null
+    const emptyTimelineBinding = { projectionRef: { current: undefined }, modeSource: emptyRevisionSource }
+
+    function createTimelineProjection(view, group) {
+      const builder = view.create()
+      const projection = {
+        view,
+        group,
+        builder,
+        chatSource: createSnapshotSource(builder.empty),
+        groupRevision: createSnapshotSource(0),
+        snapshots: new Map(),
+        groupSources: new Map(),
+        groupedView: undefined,
+        initial: true,
+        groupState: group?.create?.(),
+        groupedEntries: undefined,
+        nodes: new Map(),
+        timeline: undefined,
+      }
+      projection.groupedView = {
+        get entries() { return projection.groupedEntries ?? [] },
+        groupSource(key) {
+          let source = projection.groupSources.get(key)
+          if (!source) {
+            source = createSnapshotSource(projection.snapshots.get(key))
+            projection.groupSources.set(key, source)
+          }
+          return source
+        },
+      }
+      return projection
+    }
+
+    function stageTimelineProjection(projection, nodes, timeline) {
+      const nextNodes = new Map(nodes.map(node => [node.key, node]))
+      const upserts = nodes.filter(node => projection.nodes.get(node.key) !== node)
+      const removed = [...projection.nodes.keys()].some(key => !nextNodes.has(key))
+      return {
+        nodes,
+        nextNodes,
+        upserts,
+        replace: projection.initial || removed,
+        changed: projection.initial || removed || upserts.length > 0 || projection.timeline !== timeline,
+        timeline,
+      }
+    }
+
+    function commitTimelineProjection(projection, change) {
+      if (!change.changed) return
+      let chat
+      if (change.replace) {
+        chat = projection.builder.replace({ nodes: change.nodes, timeline: change.timeline })
+      } else if (change.upserts.length > 0 || projection.timeline !== change.timeline) {
+        chat = projection.builder.apply({ upserts: change.upserts, timeline: change.timeline })
+      } else {
+        chat = projection.chatSource.getSnapshot()
+      }
+      projection.initial = false
+      projection.nodes = change.nextNodes
+      projection.timeline = change.timeline
+      const dirty = projection.chatSource.set(chat)
+      let groupsChanged = false
+      const dirtySources = []
+      const refreshGroup = key => {
+        const source = projection.groupSources.get(key)
+        if (source && source.set(projection.snapshots.get(key))) dirtySources.push(source)
+      }
+      const input = projection.builder.groupInput?.()
+      if (projection.group && input !== undefined) {
+        const updatedState = projection.group.update({ state: projection.groupState }, input)
+        projection.groupState = updatedState
+        const update = projection.group.buildGroups({ state: updatedState })
+        if (update != null) {
+          groupsChanged = true
+          if (update.groups?.kind === 'replace') {
+            projection.snapshots.clear()
+            for (const snap of update.groups.snapshots ?? []) projection.snapshots.set(snap.key, snap)
+            for (const key of projection.groupSources.keys()) refreshGroup(key)
+          } else {
+            for (const key of update.groups?.removes ?? []) {
+              projection.snapshots.delete(key)
+              refreshGroup(key)
+            }
+            for (const snap of update.groups?.upserts ?? []) {
+              projection.snapshots.set(snap.key, snap)
+              refreshGroup(snap.key)
+            }
+          }
+          if (update.entries !== undefined) projection.groupedEntries = update.entries
+        }
+      }
+      projection.builder.publish?.()
+      if (dirty) projection.chatSource.publish()
+      for (const source of dirtySources) source.publish()
+      if (groupsChanged) {
+        projection.groupRevision.set(projection.groupRevision.getSnapshot() + 1)
+        projection.groupRevision.publish()
+      }
+    }
+
+    function useProjectedTimelineHooks(props, { projectionRef, modeSource }) {
+      const nativePropsRef = React.useRef(props)
+      React.useLayoutEffect(() => { nativePropsRef.current = props })
+      const hasUseChat = typeof props.useChat === 'function'
+      const hasUseConversation = typeof props.useConversation === 'function'
+      const hasUseChatNode = typeof props.useChatNode === 'function'
+      const hasUseChatNodeBottom = typeof props.useChatNodeBottom === 'function'
+      const hasUseChatNodeProcess = typeof props.useChatNodeProcess === 'function'
+      const hasUseChatGroup = typeof props.useChatGroup === 'function'
+      return React.useMemo(() => {
+        const out = {}
+        if (hasUseChat) {
+          out.useChat = (selector, equal) => {
+            const native = nativePropsRef.current.useChat(
+              snapshot => selector(projectionRef.current?.chatSource.getSnapshot() ?? snapshot),
+              equal,
+            )
+            React.useSyncExternalStore(modeSource.subscribe, modeSource.getSnapshot)
+            const current = projectionRef.current
+            const source = current?.chatSource ?? emptyChatSource
+            const snapshot = React.useSyncExternalStore(source.subscribe, source.getSnapshot)
+            return current === undefined ? native : selector(snapshot)
+          }
+        }
+        if (hasUseConversation) {
+          out.useConversation = (selector, equal) => {
+            React.useSyncExternalStore(modeSource.subscribe, modeSource.getSnapshot)
+            const current = projectionRef.current
+            const chatSource = current?.chatSource ?? emptyChatSource
+            React.useSyncExternalStore(chatSource.subscribe, chatSource.getSnapshot)
+            const groupRevision = current?.groupRevision ?? emptyRevisionSource
+            React.useSyncExternalStore(groupRevision.subscribe, groupRevision.getSnapshot)
+            return nativePropsRef.current.useConversation(base => {
+              const active = projectionRef.current
+              if (active === undefined || base == null) return base == null ? base : selector(base)
+              return selector({
+                ...base,
+                views: {
+                  ...base.views,
+                  get: target => (target === 'chat' ? active.chatSource.getSnapshot() : base.views.get(target)),
+                  grouped: target => (target === 'chat'
+                    ? (active.group === undefined ? undefined : active.groupedView)
+                    : base.views.grouped(target)),
+                },
+              })
+            }, equal)
+          }
+        }
+        if (hasUseChatNode) {
+          out.useChatNode = (key, selector) => {
+            const nativeSelector = selector === undefined ? undefined : node => {
+              const current = projectionRef.current
+              return selector(current === undefined ? node : current.chatSource.getSnapshot().nodes.get(key))
+            }
+            const native = nativePropsRef.current.useChatNode(key, nativeSelector)
+            React.useSyncExternalStore(modeSource.subscribe, modeSource.getSnapshot)
+            const current = projectionRef.current
+            const source = current?.chatSource.getSnapshot().nodes.source(key) ?? emptyNodeSource
+            const value = React.useSyncExternalStore(source.subscribe, source.getSnapshot)
+            return current === undefined ? native : (selector === undefined ? value : selector(value))
+          }
+        }
+        if (hasUseChatNodeProcess) {
+          out.useChatNodeProcess = (key, selector) => {
+            const nativeSelector = selector === undefined ? undefined : value => {
+              const current = projectionRef.current
+              return selector(current === undefined ? value : current.chatSource.getSnapshot().nodes.processSource(key).getSnapshot())
+            }
+            const native = nativePropsRef.current.useChatNodeProcess(key, nativeSelector)
+            React.useSyncExternalStore(modeSource.subscribe, modeSource.getSnapshot)
+            const current = projectionRef.current
+            const source = current?.chatSource.getSnapshot().nodes.processSource(key) ?? emptyProcessSource
+            const value = React.useSyncExternalStore(source.subscribe, source.getSnapshot)
+            return current === undefined ? native : (selector === undefined ? value : selector(value))
+          }
+        }
+        if (hasUseChatGroup) {
+          out.useChatGroup = (key, selector) => {
+            const nativeSelector = selector === undefined ? undefined : value => {
+              const current = projectionRef.current
+              return selector(current === undefined ? value : current.groupedView.groupSource(key).getSnapshot())
+            }
+            const native = nativePropsRef.current.useChatGroup(key, nativeSelector)
+            React.useSyncExternalStore(modeSource.subscribe, modeSource.getSnapshot)
+            const source = projectionRef.current?.groupedView.groupSource(key) ?? emptyGroupSource
+            const value = React.useSyncExternalStore(source.subscribe, source.getSnapshot)
+            return projectionRef.current === undefined ? native : (selector === undefined ? value : selector(value))
+          }
+        }
+        if (hasUseChatNodeBottom) {
+          out.useChatNodeBottom = key => {
+            const native = nativePropsRef.current.useChatNodeBottom(key)
+            React.useSyncExternalStore(modeSource.subscribe, modeSource.getSnapshot)
+            const source = projectionRef.current?.chatSource.getSnapshot().nodes.bottomSource(key) ?? emptyBottomSource
+            const value = React.useSyncExternalStore(source.subscribe, source.getSnapshot)
+            return projectionRef.current === undefined ? native : value
+          }
+        }
+        return out
+      }, [
+        projectionRef,
+        modeSource,
+        hasUseChat,
+        hasUseConversation,
+        hasUseChatNode,
+        hasUseChatNodeBottom,
+        hasUseChatNodeProcess,
+        hasUseChatGroup,
+      ])
+    }
+
+    function InterleavedChatView({ Native, props, ctx }) {
+      const selectedChat = props.useChat(
+        value => ({ nodes: value?.nodes?.values?.() ?? [], timeline: value?.timeline }),
+        (left, right) => left.nodes === right.nodes && left.timeline === right.timeline,
+      )
+      const projectionRef = React.useRef(undefined)
+      const modeSourceRef = React.useRef(undefined)
+      if (modeSourceRef.current === undefined) modeSourceRef.current = createSnapshotSource(0)
+      const modeSource = modeSourceRef.current
+
+      const view = React.useMemo(() => {
+        try {
+          return ctx.uiConversation?.views?.entries?.()?.find?.(entry => entry?.target === 'chat')
+        } catch {
+          return undefined
+        }
+      }, [ctx])
+      const group = React.useMemo(() => {
+        try {
+          return ctx.uiConversation?.groups?.forTarget?.('chat')
+        } catch {
+          return undefined
+        }
+      }, [ctx])
+
+      const computed = React.useMemo(() => {
+        if (!view || typeof view.create !== 'function') return { nodes: selectedChat.nodes, interleaved: false }
+        try {
+          return interleaveAntigravityNodes(selectedChat.nodes)
+        } catch {
+          return { nodes: selectedChat.nodes, interleaved: false }
+        }
+      }, [view, selectedChat.nodes])
+
+      const committed = projectionRef.current
+      let projection
+      let change
+      if (computed.interleaved && view) {
+        try {
+          projection = committed?.view === view && committed?.group === group
+            ? committed
+            : createTimelineProjection(view, group)
+          change = stageTimelineProjection(projection, computed.nodes, selectedChat.timeline)
+        } catch {
+          projection = undefined
+          change = undefined
+        }
+      }
+
+      React.useLayoutEffect(() => {
+        try {
+          if (projection !== undefined && change !== undefined) {
+            commitTimelineProjection(projection, change)
+          }
+          if (projectionRef.current !== projection) {
+            projectionRef.current = projection
+            modeSource.set(modeSource.getSnapshot() + 1)
+            modeSource.publish()
+          }
+        } catch {
+          if (projectionRef.current !== undefined) {
+            projectionRef.current = undefined
+            modeSource.set(modeSource.getSnapshot() + 1)
+            modeSource.publish()
+          }
+        }
+      }, [projection, change, modeSource])
+
+      const binding = React.useMemo(() => ({ projectionRef, modeSource }), [modeSource])
+      const adapters = useProjectedTimelineHooks(props, binding)
+      const content = h(Native, { ...props, ...adapters })
+      return TimelineProjectionContext
+        ? h(TimelineProjectionContext.Provider, { value: binding }, content)
+        : content
+    }
+
+    function InterleavedChatFlow({ Native, props }) {
+      const binding = (TimelineProjectionContext ? React.useContext(TimelineProjectionContext) : undefined) ?? emptyTimelineBinding
+      React.useSyncExternalStore(binding.modeSource.subscribe, binding.modeSource.getSnapshot)
+      const adapters = useProjectedTimelineHooks(props, binding)
+      return h(Native, { ...props, ...adapters })
+    }
+
+    function installTimelineInterleaver(ctx) {
+      if (
+        typeof ctx.uiConversation?.views?.entries !== 'function'
+        || typeof React.useSyncExternalStore !== 'function'
+        || typeof React.useLayoutEffect !== 'function'
+      ) {
+        return undefined
+      }
+      const releases = []
+      try {
+        const chatView = composeOptionalSlot(
+          ctx,
+          'conversation.view',
+          entry => entry?.options?.id === 'chat',
+          (Native, props) => h(InterleavedChatView, { key: props.sessionId, Native, props, ctx }),
+        )
+        if (chatView) releases.push(chatView)
+        const chatFlow = composeOptionalSlot(
+          ctx,
+          'conversation.chat.flow',
+          () => true,
+          (Native, props) => h(InterleavedChatFlow, { Native, props }),
+        )
+        if (chatFlow) releases.push(chatFlow)
+      } catch {
+        for (const release of releases.splice(0).reverse()) {
+          try { release() } catch {}
+        }
+        return undefined
+      }
+      if (releases.length === 0) return undefined
+      return () => {
+        for (const release of releases.splice(0).reverse()) {
+          try { release() } catch {}
+        }
+      }
+    }
+
     return {
       inject: ['slots', 'locale', 'configForms', 'uiConversation'],
+      __testHelpers: {
+        shortenHomePaths,
+        classifyToolPresentation,
+        interleaveAntigravityNodes,
+        installTimelineInterleaver,
+      },
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-acp: locale')
         const form = ctx.configForms.get(configNamespace)
@@ -2109,6 +3108,11 @@ window.__ModuleLoader__.load({
           locale: namespace,
           inject: () => ({ t }),
         }, CommandCatalogRow)), 'antigravity-acp: commands chat node')
+
+        // Defensive chronological interleaver (Plan B): weaves antigravity-tool-activity
+        // rows between segmented reasoning/text blocks, failing open to standard
+        // non-interleaved rendering whenever host view internals differ.
+        ctx.effect(() => installTimelineInterleaver(ctx), 'antigravity-acp: timeline interleaver')
 
         ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
