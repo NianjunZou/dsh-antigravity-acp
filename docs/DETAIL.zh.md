@@ -16,12 +16,14 @@
 - **原生命令目录与计划快照**：`available_commands_update` 与 `plan` / `plan_update` 会记录为有界的仅日志事件 `plugin:antigravity-acp/commands` / `plugin:antigravity-acp/plan`，并渲染成只读聊天卡（`antigravity-commands` / `antigravity-plan`）。目录仅供查阅：prompt 仍原样发给 agy，同名命令仍由 DSH 优先处理；卡片不进模型上下文，也不触发审批。
 - **诊断与数据目录恢复**：设置页的「Antigravity 会话诊断」列出绑定会话（binding 摘要、在线状态、最近错误、记录的 `agyHome`），可重新连接卡住的实时进程，或在 HOME/数据目录变化后按 binding 记录的旧 HOME 重试。状态胶囊与诊断列表会显示上一条消息是已送达、结果不明还是未送达。每次 `onPermission` 决策写入 `plugin:antigravity-acp/permission` 审计记录；显式 danger-full-access 预设下，agy 只提供 allow_always 时会采用它，普通询问仍是 allow_once/reject_once。`session/list` / `session/close` 协议方法已实现。
 - **无启动指纹门禁**：binding 只按 DSH session id + `agySessionId` / cwd 关联。修改 `sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`、`AGY_PATH` 或其他启动环境只会重启进程，下一次仍 resume 同一个 agy 会话；旧会话接管不比较旧插件的 `launchFingerprint`。
+- **DSH 0.4 多目录工作区与文件附件透传**：从 DSH `workspaceRegistry` 解析附加本地目录并透传为 ACP `additionalDirectories`（工作区增删目录时保留同一 `agySessionId` 平滑重连）；将 DSH 文件附件转为 ACP `resource_link` 块（无本地路径时安全降级为文本提示）。
+- **优雅 `session/close` 回收与完整 `none`/`max` 思考档位**：健康会话空闲/淘汰关闭前先有界发送 `session/close`（1.5s 上限），强杀路径不阻塞；目录与降级梯子同步支持 `none`/`max` 与 `low`/`medium`/`high`/`xhigh`。
 - **默认免审批（受限 `/permission` 自动保护）**：`dangerouslySkipPermissions`（默认开启）会向 `agy acp` 传 `--dangerously-skip-permissions`，并在状态胶囊与诊断面板标识「免审批」；若会话显式切换到受限的 DSH `/permission` 预设（`read-only`、`workspace-write`、`auto`、`custom`）或 `approvalPolicy === 'never'`，插件会自动撤销该会话的免审批参数并交由 DSH `onPermission` 与审计日志裁决。在设置里关闭后始终由 DSH `/permission` 裁决。
 
 ## 限制
 
-- 需要 DSH `0.4.0-rc.1`、Node.js `>=22.19`，以及已预先登录的 `agy` CLI（`>=1.5.28`）。
-- **版本规则**（与 `@zaimokuza/dsh-acp-adapter` 一致）：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.4.0-rc.1` → 插件 `0.4.0-rc.1.1`。`engines.dsh` 与 DSH peerDependencies 固定到该精确宿主版本；同一宿主版本上的插件修复递增最后一段（`0.4.0-rc.1.2`）。`0.1.x` / `0.2.x` 是旧的独立编号。
+- 需要 DSH `^0.4.0-rc.1`（在 `0.4.0-rc.1` 基准核验，兼容 `0.4.x` 小版本）、Node.js `>=22.19`，以及已预先登录的 `agy` CLI（`>=1.5.28`）。
+- **版本规则**：插件版本号继续沿用 `<基准 DSH 版本>.<迭代号>`（例如 `0.4.0-rc.1.2`）；同时 `engines.dsh` 与 DSH `peerDependencies` 放宽为 `^0.4.0-rc.1`，让同一 `0.4.x` 线的小版本升级免强制重发（跨到 `0.5.0` 仍需核验）。`0.1.x` / `0.2.x` 是旧的独立编号。
 - 在已提交的会话内跨供应商切换模型会被 `agent/pre-step` 锁定（只恢复当前会话的模型选择，不修改全局默认值）；请使用 `dsh_subagents`，或新建 Session 再切换模型家族。
 - 只在 localhost 的 DSH 部署中运行，从不管理 OAuth token，也不直接代理 Google API。
 - DSH 回退（rewind）**不支持** Antigravity 绑定的会话：它只会遮蔽 DSH 的对话记录，无法回退 agy 上下文。插件会重新锚定 binding 游标，让同一个 agy 会话可继续使用，并在输入框状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 的上下文本身没有回退。

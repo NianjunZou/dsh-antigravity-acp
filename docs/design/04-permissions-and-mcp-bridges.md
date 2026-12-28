@@ -1,0 +1,73 @@
+---
+id: design-04-permissions-and-mcp-bridges
+title: '专题四：DSH 权限裁决矩阵、回环 MCP 桥与 Orchestrator 原生编排'
+status: active
+version: 0.4.0-rc.1.2
+updated: 2026-12-28
+---
+
+# 专题四：DSH 权限裁决矩阵、回环 MCP 桥与 Orchestrator 原生编排
+
+> 上一篇：[专题三：模型目录与路由](03-catalog-and-model-routing.md) ｜ 返回 [主设计文档](../DESIGN.md) ｜ 下一篇：[专题五：可观测性与 Client UI](05-observability-and-client-ui.md)
+
+**涉及源码**：`src/host/config.js`、`src/host/native-session.js`、`src/host/adapter.js`、`src/host/dsh-tool-bridge.js`、`src/host/subagent-bridge.js`
+
+---
+
+## 1. DSH 权限预设与安全裁决
+
+### 1.1 配置精简与受限预设自动降级
+插件仅暴露 3 个 `.volatile()` 布尔配置开关：`sandbox`（默认 `false`）、`stripHostProxyEnv`（默认 `false`）、`dangerouslySkipPermissions`（默认 `true`）。
+
+为避免默认的 `--dangerously-skip-permissions` 静默绕过用户在会话内设置的受限权限，`AntigravityAcpAdapter.#effectiveSessionConfig(config, agent)` 在每次获取会话前动态裁决：
+- 当会话显式选择非 `danger-full-access` 的 DSH `/permission` 预设（`read-only` / `workspace-write` / `auto` / `custom`）或 `approvalPolicy === 'never'` 时，**MUST** 强制对该会话关闭 `dangerouslySkipPermissions`；
+- `acquireSession` 检测到 `configMismatch` 时，平滑关闭旧进程并用同一 `agySessionId` 重启（不丢绑定与上下文），后续在各 `/permission` 预设间切换均为 **0 重启实时生效**；
+- `RuntimeStatusService` 与 `DiagnosticsService` 同步输出 `permissionBypassed` 标志向用户透明呈现当前状态。
+
+### 1.2 `onPermission(request, rpcSignal)` 确定性裁决矩阵
+
+读取可选预设 `preset = ctx.get?.('permissionPresets')?.current?.(session)` 与公开策略 `policy = approval.overrideOf(session) ?? approval.config?.policy ?? 'ask'`，按严格优先级裁决：
+
+| 优先级 | 条件 | 返回结果 | 设计依据 |
+|---|---|---|---|
+| **1** | 命中 `interaction_<hex8>` 占位调用 | `cancelled` | 静默过滤噪声，不弹窗、不置 `permissionDenied` |
+| **2** | `preset === 'danger-full-access'` | `allow_once`（若 agy 仅提供 `allow_always` 则兜底选 `allow_always`） | 对齐 DSH 全权限免弹窗语义 |
+| **3** | `preset === 'read-only'` | `kind` 为 `read`/`search` → `allow_once`；其余（含空/未知）→ `reject_once` | 严守只读边界 |
+| **4** | `policy === 'never'` | `reject_once` | 严格遵守 DSH `never -> rejected` fail-closed 语义 |
+| **5** | `workspace-write` / `auto` / `custom` / 无预设且 `policy !== 'never'` | 调 `ctx.approval.request({ agent, toolName, callId, reason, signal })`，仅 `allowed-once` → `allow_once`，否则 `reject_once` | 不绕过 DSH `auto-review`；合并 `AbortSignal.any([promptSignal, rpcSignal])` 响应 `$/cancel_request` 即时撤回审批卡片 |
+
+每次非占位决策均通过 `onPermissionDecision` 记录至内存诊断统计与 `plugin:antigravity-acp/permission` 仅日志审计事件；普通询问绝不映射 `allow_always`。
+
+---
+
+## 2. 回环 Streamable HTTP MCP 桥设计
+
+本插件通过两个职责严格互斥的本地回环 MCP Server（仅 localhost 启用，监听 `127.0.0.1:0`，每会话独立随机 Bearer Token + `timingSafeEqual` 校验，单请求 ≤ 128 KiB，并发上限 8），经 ACP `mcpServers` 按会话注入给 `agy acp`（会话隔离，不修改用户 `mcp_config.json`）。
+
+### 2.1 `dsh_tools`：精选非重叠 DSH 工具桥（`dsh-tool-bridge.js`）
+- **白名单分组（`TOOL_GROUP_MATCHERS`）**：
+  - 交互呈现：`render_ui`、`validate_dsh_ui`、`present`
+  - 目标与任务树：`timeline_*`、`create_goal`、`update_goal`、`get_goal`
+  - 会话检索：`session_*`
+  - IDE 与调度诊断：`openidea`、`cordis_inspect`、`plugin_manager`、`schedule_*`、`mcp__playwright__load_tools`
+- **永久屏蔽清单（`PERMANENT_BLOCKLIST`）**：
+  - 与 `agy` 原生重叠：`read` / `write` / `edit` / `apply_patch` / `read_image` / `glob` / `grep` / `bash` / `terminal_*` / `web_search` / `web_fetch` / `skill`
+  - 与 `dsh_subagents` 重叠或破坏边界：`subagent` / `subagent_fork` / `list_subagent_routes` / `delegate_with_choice` / `list_agents` / `send_message` / `wait_agent` / `enter_worktree` / `exit_worktree` / `run_code`
+- **边界保护**：检测到 PTC 根（仅含 `run_code`）自动返回空工具集；工具目录总字节上限 `16 KiB`；单结果截断 `32 KiB`；单调用软超时 `165 s`；暴露 `activeCallCount` 供看门狗暂停保护；所有工具执行仍经过 DSH 自身 `ctx.tools.execute` 审批与沙箱管线。
+
+### 2.2 `dsh_subagents`：单一跨家族子代理桥（`subagent-bridge.js`）
+- 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`。
+- `subagentRecordsBySession` 在 Adapter 级别跨进程重连保留，重连不丢失子代理句柄；`settle()` 自动读取子代理绑定中的 `lastSummary` 作为 `executionSummary` 回传给主代理；同样暴露 `activeCallCount` 保护看门狗。
+
+---
+
+## 3. Orchestrator 原生编排门控
+
+`agy` 的 Orchestrator 模型（`isOrchestratorModel(model)` 匹配 `/orchestrator/i`，如 `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator`）内置原生 planner + executor 与 `invoke_subagent` 编排能力。
+
+| 模型类型 | `dsh_tools` | `dsh_subagents` | 委派路径与语义 |
+|---|---|---|---|
+| **Orchestrator 模型** | 挂载 | **不挂载** | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥（无 Timeline / `render_ui`，属刻意取舍以保持原汁原味的 Orchestrator 编排） |
+| **普通模型（Gemini / Claude 等）** | 挂载 | **挂载** | 可跨模型家族委派任意 DSH 模型（含其他 `antigravity-acp/*` 模型），子代理出现在 DSH 子代理树中 |
+
+- **模型切换桥同步**：`sessionMeta.subagentBridgeRequested` 记录当前模式；在 Orchestrator ↔ 普通模型之间切换时，`acquireSession` 判定 `bridgeMismatch`，优雅关闭旧进程（调用 `session/close`）并以**同一 `agySessionId`** 重开 ACP 进程增删 `dsh_subagents` 桥，对话历史与上下文完全连续；`/compact` 前同步传入当前模型 ID 避免误触发反向重建。

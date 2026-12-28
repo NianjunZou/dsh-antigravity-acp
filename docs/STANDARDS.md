@@ -1,0 +1,79 @@
+---
+id: dsh-antigravity-acp-standards
+title: '研发合规基线与迭代升级规范'
+status: active
+version: 0.4.0-rc.1.2
+target_host: 'DeepSeek Harness ^0.4.0-rc.1'
+upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4)'
+updated: 2026-12-28
+---
+
+# 研发合规基线与迭代升级规范
+
+> 返回 [文档总目录](README.md) ｜ 主设计文档：[DESIGN.md](DESIGN.md) ｜ 外部契约：[CONTRACTS.md](CONTRACTS.md)
+
+本文档定义 `@pianner/dsh-antigravity-acp` 在 DSH 插件生态与 Google Antigravity ACP 规范下的**合规对齐基线、变更准入门禁（DoR / DoD）以及版本升级标准操作流程（SOP）**。
+
+---
+
+## 1. DSH 插件规范合规基线
+
+### 1.1 硬性合规要求
+1. **声明面最小化**：Host 根 `inject` 仅包含 6 个硬依赖（`llm`、`subprocess`、`workingDirectory`、`storageDomain`、`approval`、`agents`）；所有可选服务均经 `ctx.get?.(...)` 或独立 `ctx.inject([...])` 延迟获取。Client 根 `inject` 仅含 `['slots', 'locale', 'configForms', 'uiConversation']`。
+2. **宿主包外部化与容错范围**：所有宿主提供的 `@deepseek-ai/dsh-*` 包声明在 `peerDependencies`（`^0.4.0-rc.1`），测试所需宿主包额外列在 `devDependencies`，避免在 `0.4.x` 运行时安装重复副本。`engines.dsh` 声明为 `^0.4.0-rc.1`，插件版本号保留 `<基准 DSH 版本>.<迭代号>`（如 `0.4.0-rc.1.2`）。
+3. **零侵入 UI 与停用无残留**：严禁 `require('@deepseek-ai/dsh-client-*')`；严禁覆盖原生槽位 key/id；样式全部走 `--dsw-alias-*`；所有副作用挂入 `ctx.effect`，停用时有界释放全部子进程、路由、计时器与存储句柄。
+
+### 1.2 受控例外与演进策略
+
+| 例外项 | 当前处理方式 | 受控约束与退出路径 |
+|---|---|---|
+| **实验性 `appendPluginRecord()`** | 仅 `src/host/adapter.js` 经命名空间 `import * as sessionStore` 防御性读取，写入 4 类 `ignorable` 仅日志记录 | `scripts/check.mjs` 禁止其他文件引用；导出缺失时自动降级不影响主流程；若未来 DSH 提供公开稳定的只读活动存储接口则优先迁移 |
+| **`settings.section` 的 `module` 字段** | 用于关联 DSH 0.4 插件详情页设置入口 | 附加元数据字段，旧/新宿主忽略不报错；每次跨 minor 升级核验插件页渲染 |
+| **旧插件 `sidecar.sqlite` 只读接管** | `legacy-takeover.js` 以 `readOnly: true` 读取 `@zaimokuza/dsh-acp-adapter` 的 `bindings` 表 | 仅只读、零写入、有完整 `existsSync` 与 `try/catch` 兜底；未来迁移窗口结束后可评估归档 |
+| **`meta.detail` 纯文字 Markdown** | `locale/*.json` 指向 `docs/DETAIL.md` / `docs/DETAIL.zh.md` | 符合 `host-plugin.md` 市场指南；如后续上架需要可视化首屏，可补充单张 16:9 矢量预览图 |
+
+---
+
+## 2. Antigravity ACP 能力对齐矩阵
+
+| 能力域 | `agy 1.6.4` 支持 | 本插件状态 | 规范说明 |
+|---|---|---|---|
+| stdio JSON-RPC v1 + 原生工具保留 | 是 | **已完整接入** | `clientCapabilities: { fs: false, terminal: false }` |
+| 每会话独立进程隔离 | `--process-per-session` | **已等价实现** | 宿主侧 1 进程/活跃会话，隔离彻底且支持按会话差异化参数 |
+| `new` / `resume` / `load` / `list` / `close` | 全部支持 | **已完整接入** | `load` 带 `replaying` 门禁；`close` 接入优雅回收（1.5s 上限） |
+| `additionalDirectories` 多目录 | 支持 | **已完整接入** | 自动同步 DSH 0.4 `workspaceRegistry`，变更时保留 `agySessionId` 重连 |
+| `session/fork` | 支持（无历史 cursor） | **已接入最新切点** | 较早切点 fail-closed 抛 `ACP_FORK_POINT_UNSUPPORTED`，待 `agy` 开放历史 cursor 后再放开 |
+| `model` / `thought_level`（`none..max`） | 支持 | **已完整接入** | 逐模型精确建档 + `prepareCall` 宽容集防吞消息 + `applySelection` 实况降级 |
+| 附件（图片 + `FileBlock`） | `image`/`audio`/`resource_link`/`embeddedContext` | **已接入图片与 `resource_link`** | 音频/视频待 DSH `ContentBlock` 支持后扩展 |
+| Streamable HTTP MCP 注入 | `mcpCapabilities.http: true` | **已完整接入** | `127.0.0.1` + Bearer Token，按模型门控 `dsh_subagents` |
+| 安全默认护栏（`--dangerously-skip-permissions`） | 官方建议默认 `false` | **默认 `true` + 受限 `/permission` 自动剥离** | 保留个人开发效率偏好；公开发布前应评审是否改默认 `false` |
+| `authenticate` / `elicitation` / `steering` / `mode` | 支持 | **有意留白** | 认证复用本地 CLI；`mode` 让位 DSH `/permission`；`steering` 受 `LlmAdapter` 单步边界制约；`elicitation` 回退纯文本 |
+
+---
+
+## 3. 迭代变更准入与交付门禁（DoR / DoD）
+
+### 3.1 开发前（Definition of Ready）
+1. **Ask First 红线核对**：凡新增运行时依赖、修改 `package.json` 的 `dsh` / `engines`、修改 `BindingStore` `version`/布局/删除表键、或调整 `Config` 暴露设置项，**MUST** 先征得维护者确认。
+2. **时间维度兼容核对**：任何改动 **MUST NOT** 破坏历史 `v0.1`/`v0.2` binding 读取，不得静默丢弃休眠/重连会话的 `agySessionId`。
+3. **可选依赖降级设计**：新增宿主服务或 `agy` 协议能力 **MUST** 设计缺失时的无报错降级路径。
+
+### 3.2 交付前（Definition of Done）
+1. **原子提交（Patch Hygiene）**：按功能/契约/文档维度拆分为独立 commit，每个 commit **MUST** 独立通过 `npm run check`，遵循 Conventional Commits（`type(scope): summary` + What/Why/Verification）。
+2. **全量验证**：`npm run check`（`scripts/check.mjs` + 全量 `node:test`）与 `git diff --check` 零报错。
+3. **文档同步与洁净**：设计变更同步更新 [DESIGN.md](DESIGN.md)、对应 `design/01..05` 专题、[CONTRACTS.md](CONTRACTS.md)、[DETAIL.md](DETAIL.md)、[DETAIL.zh.md](DETAIL.zh.md) 与 [CHANGELOG.md](../CHANGELOG.md)；严禁在 `docs/` 中遗留临时草稿、过时审稿记录或本机绝对路径。
+
+---
+
+## 4. 升级标准操作流程（SOP）
+
+### 4.1 DSH 宿主升级 SOP
+1. 通过 `cordis_inspect`（`Runtime.getVersion`）获取运行版精确版本 `vT`。
+2. 审阅安装版 `docs/upgrade-guide/README.md`，逐项核验本插件涉及的 Host Service、Event、Client Slot 与存储契约。
+3. 若属同 minor 线（如 `0.4.x`）：通常无需改 `engines.dsh`，仅需跑全量单测与隔离环境验证；若属跨 minor 线（如 `0.5.0`）：先更新 [CONTRACTS.md](CONTRACTS.md)，再调整 `package.json` 范围、同步 `package-lock.json`、递增版本号并更新 [CHANGELOG.md](../CHANGELOG.md)。
+4. 在隔离 `DSH_HOME` 中验证启用、设置页、诊断/状态路由及停用无残留。
+
+### 4.2 `agy` CLI 升级 SOP
+1. 运行只读协议探活脚本（`initialize` → `session/new` → `session/close`），对比 `agentInfo.version`、`agentCapabilities`、`configOptions`、`models.availableModels`。
+2. 检查关键协议变动点：`thought_level` 档位增删、`session/fork` 是否开放历史 cursor、`usage_update` 字段形态、`interaction_<hex8>` 占位格式。
+3. 先更新 [CONTRACTS.md](CONTRACTS.md) 与本文件 §2，再实施适配并补充回归用例。

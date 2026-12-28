@@ -95,6 +95,75 @@ if (!iconStat.isFile() || iconStat.size === 0 || iconStat.size > 256 * 1024) {
   fail('icon.svg missing or exceeds 256 KiB')
 }
 
+const REQUIRED_DOCS = [
+  'docs/README.md',
+  'docs/DESIGN.md',
+  'docs/CONTRACTS.md',
+  'docs/STANDARDS.md',
+  'docs/design/01-protocol-and-lifecycle.md',
+  'docs/design/02-session-cursor-and-recovery.md',
+  'docs/design/03-catalog-and-model-routing.md',
+  'docs/design/04-permissions-and-mcp-bridges.md',
+  'docs/design/05-observability-and-client-ui.md',
+]
+for (const rel of REQUIRED_DOCS) {
+  try {
+    const info = statSync(join(root, rel))
+    if (!info.isFile() || info.size === 0) fail(`Required design document is empty: ${rel}`)
+  } catch {
+    fail(`Missing required design document: ${rel}`)
+  }
+}
+
+try {
+  statSync(join(root, 'docs/archive'))
+  fail('docs/archive must not exist; keep docs/ authoritative and free of draft clutter')
+} catch {
+  // Expected: no docs/archive clutter.
+}
+
+const MACHINE_HOME_RE = /(?:\/Users\/[A-Za-z0-9._-]+\/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\)/
+function collectFilesByExt(dir, exts) {
+  const out = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...collectFilesByExt(full, exts))
+    else if (exts.some(ext => entry.name.endsWith(ext))) out.push(full)
+  }
+  return out
+}
+
+const markdownFiles = [
+  join(root, 'README.md'),
+  join(root, 'AGENTS.md'),
+  join(root, 'CHANGELOG.md'),
+  ...collectFilesByExt(join(root, 'docs'), ['.md']),
+]
+
+for (const file of [...collectFilesByExt(join(root, 'src'), ['.js', '.mjs']), ...markdownFiles]) {
+  const text = readFileSync(file, 'utf8')
+  if (MACHINE_HOME_RE.test(text)) {
+    fail(`${file} contains a machine-specific absolute home path`)
+  }
+}
+
+const MD_LINK_RE = /\[[^\]]*\]\(([^)]+)\)/g
+for (const mdFile of markdownFiles) {
+  const text = readFileSync(mdFile, 'utf8').replace(/```[\s\S]*?```/g, '')
+  for (const match of text.matchAll(MD_LINK_RE)) {
+    const rawTarget = match[1].trim()
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue
+    const cleanPath = rawTarget.split('#')[0].trim()
+    if (!cleanPath) continue
+    const resolvedTarget = resolve(dirname(mdFile), cleanPath)
+    try {
+      statSync(resolvedTarget)
+    } catch {
+      fail(`Broken relative link in ${mdFile}: ${rawTarget}`)
+    }
+  }
+}
+
 function collectJs(dir) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

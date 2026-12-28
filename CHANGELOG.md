@@ -4,6 +4,19 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 > **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.4.0-rc.1` → 本插件 `0.4.0-rc.1.1`；同一 DSH 版本上的改动递增最后一段。`engines.dsh` 固定为其对应 DSH 的精确版本；升级 DSH 后请安装对应版本的插件。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
 
+## [0.4.0-rc.1.2] — 2026-12-28
+
+**DSH 兼容**：`^0.4.0-rc.1`（在 `0.4.0-rc.1` 基准核验，自动容错 `0.4.x` 小版本；插件版本号维持 `0.4.0-rc.1.2`）；已基于本机 `agy 1.6.4` 核验。
+
+### Added
+- **严肃设计文档体系与文档卫生门禁**：参照 Google Design Doc 与 Apache Hadoop Specification 范式重构 `docs/`，移除 `docs/archive/` 临时草稿与历史补丁堆砌文档；建立主设计文档 `docs/DESIGN.md`、五篇核心关键机制独立深度专题（`docs/design/01..05`）、外部契约真源 `docs/CONTRACTS.md` 与研发迭代规范 `docs/STANDARDS.md`；`scripts/check.mjs` 增加核心文档完整性校验、禁止 `docs/archive` 回归、全仓 Markdown 相对链接检查与本机绝对路径防泄漏扫描。
+- **0.4.x 版本容错加固**：`engines.dsh` 与全部 DSH `peerDependencies` 放宽为 `^0.4.0-rc.1`，将宿主提供的 `@deepseek-ai/dsh-storage-domain` 从 `dependencies` 移至 `peerDependencies` + `devDependencies`；`adapter.js` 对实验性 `appendPluginRecord` 改用命名空间安全导入（`import * as sessionStore`），导出缺失时优雅降级不阻断插件加载；`isLegacyAntigravityProvider` 扩展匹配 `acp-*antigravity*` 自定义命名。
+- **DSH 0.4 多目录工作区 → ACP `additionalDirectories`**：`AcpProcess` 支持 `additionalDirectories` 能力探测（兼容 camelCase 与 snake_case）并在 `newSession` / `resumeSession` / `loadSession` / `forkSession` 透传；`Adapter` 经可选 `workspaceRegistry` 解析有序去重的附加本地目录并在目录变更时保留同一 `agySessionId` 平滑重连；`DiagnosticsService` 同步输出 `additionalDirectoriesCount`。
+- **文件附件透传（DSH `FileBlock` → ACP `resource_link`）**：`buildPromptBlocks` 支持将 DSH 文件附件通过 `attachments.fileHostPath()` 转为规范 `file://` URI 的 ACP 基线 `resource_link` 块，非本地存储时降级为只读文本提示。
+- **思考档位扩展（`none` / `max`）**：`catalog.js` 扩展 `EFFORT_ORDER`、`EFFORT_LABELS` 与 `EFFORT_FALLBACK_LADDER`，完整对齐官方 `agy acp` 公布的 `None`/`Low`/`Medium`/`High`/`Extra`/`Max`。
+- **优雅回收 `session/close`**：`NativeAcpSession.close()` 在进程健康且支持 `session/close` 时先发送有界 `session/close`（默认 `1.5s` 超时上限）再释放进程；`forceClose()` 保持零等待强杀语义。
+- **回归测试**：新增 `tests/acp-164-capabilities.test.js`（6 项测试覆盖多目录、`session/close`、附件 `resource_link`、`none/max` 档位、`0.4.x` 容错与旧源识别）。
+
 ## [0.4.0-rc.1.1] — 2026-12-28
 
 **DSH 兼容**：仅 `0.4.0-rc.1`（`engines.dsh = 0.4.0-rc.1`）。
@@ -66,7 +79,7 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 ## [0.2.0] — 2026-12-18
 
-完整设计文档集见 [docs/README.md](docs/README.md) 与 [docs/04-ARCHITECTURE-v0.2.md](docs/04-ARCHITECTURE-v0.2.md)。
+完整设计文档见 [docs/README.md](docs/README.md) 与 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ### Changed & Added
 - **抗卡死、合盖自愈与非阻塞目录**：SWR 模型目录（0ms 命中磁盘 `lastGoodCatalog` + `Cached` 角标 + `llm/models-updated` 增量刷新 + 冷启动 2.5s 前台上限）；休眠时钟跳变探测 + 20s 首包/120s 运行期双段看门狗（审批与 MCP 桥活跃期暂停）+ 零副作用最多 1 次透明重建重发 + 有界 `waitForExit` 强杀释放锁；8 KiB `stderr` 环形缓冲精准归因。
@@ -84,7 +97,7 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 - 原生 `agy acp` 会话适配（`LlmAdapter`）：模型与 `thought_level` 发现及会内切换、图片输入支持、`file://` Markdown 链接流式改写、`/compact` per-agent shadow。
 - 精选 `dsh_tools` loopback HTTP MCP 桥（自动屏蔽与 `agy` 重叠的文件/终端/搜索/技能工具）与 `dsh_subagents` 兜底桥。
 - SWR 磁盘+内存配额缓存（`agy usage --json`）与双用量投影（累计账单/缓存命中率 + 单轮明细 + 上下文占用对齐）。
-- 跨家族模型锁（`ModelFamilyGuard`）、进程级 `storageGate` 与复合串行卸载清理（见 [docs/archive/DESIGN-lifecycle.md](docs/archive/DESIGN-lifecycle.md)）。
+- 跨家族模型锁（`ModelFamilyGuard`）、进程级 `storageGate` 与复合串行卸载清理。
 - 支持 Subagent 通过 `agent-message` 进入 Antigravity ACP。
 
 ---
@@ -95,3 +108,6 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 |---|---|---|---|---|
 | `0.1.0` | `>=0.3.0-rc.2 <0.4.0-0` | `>=22.19` | `>=1.5.28` | 已发布基线版本 |
 | `0.2.0` | `>=0.3.0-rc.2 <0.4.0-0`（基准 `0.3.0-rc.4`） | `>=22.19` | `>=1.5.28` | 对齐 `0.3.0-rc.4` 契约，解决卡死/恢复/审批/可观测性问题 |
+| `0.3.0-rc.4.1` | `0.3.0-rc.4` | `>=22.19` | `>=1.5.28` | 工具活动/命令/计划只读卡、session/fork、诊断恢复与 Orchestrator 原生编排 |
+| `0.4.0-rc.1.1` | `0.4.0-rc.1` | `>=22.19` | `>=1.5.28` | 迁移至 DSH `0.4.0-rc.1` cohort、`compact-checkpoint` 与插件页设置归属 |
+| `0.4.0-rc.1.2` | `^0.4.0-rc.1`（覆盖 `0.4.x`） | `>=22.19` | `>=1.6.4`（向下兼容 `>=1.5.28`） | 新增迭代合规规范、0.4.x 版本容错、多目录 `additionalDirectories`、文件附件 `resource_link`、`none`/`max` 档位与 `session/close` 回收 |
