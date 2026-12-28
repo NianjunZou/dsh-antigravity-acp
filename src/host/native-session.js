@@ -14,9 +14,15 @@ import {
   normalizeAcpUsage,
   optionValues,
 } from './model-utils.js'
+import {
+  buildPermissionReason,
+  CANCELLED_PERMISSION,
+  evaluatePermissionRequest,
+  isInteractionPlaceholder,
+} from './permission-policy.js'
 
-const cancelledPermission = { outcome: { outcome: 'cancelled' } }
-const INTERACTION_PLACEHOLDER_RE = /interaction_[0-9a-f]{8}/i
+export { buildPermissionReason, isInteractionPlaceholder }
+
 const SUBSTANTIVE_TURN_UPDATES = new Set([
   'agent_thought_chunk',
   'agent_message_chunk',
@@ -29,28 +35,6 @@ const SUBSTANTIVE_TURN_UPDATES = new Set([
 
 export function isSubstantiveTurnUpdate(update) {
   return Boolean(update && typeof update.sessionUpdate === 'string' && SUBSTANTIVE_TURN_UPDATES.has(update.sessionUpdate))
-}
-
-export function isInteractionPlaceholder(request) {
-  const tc = request?.toolCall
-  if (!tc) return false
-  return INTERACTION_PLACEHOLDER_RE.test(String(tc.name ?? ''))
-    || INTERACTION_PLACEHOLDER_RE.test(String(tc.title ?? ''))
-    || INTERACTION_PLACEHOLDER_RE.test(String(tc.toolCallId ?? ''))
-}
-
-export function buildPermissionReason(toolCall) {
-  const title = typeof toolCall?.title === 'string' ? toolCall.title.trim() : ''
-  const raw = toolCall?.rawInput && typeof toolCall.rawInput === 'object' ? toolCall.rawInput : undefined
-  const detail = raw
-    ? [raw.command, raw.cmd, raw.path, raw.filePath, raw.file, raw.query, raw.pattern, raw.url]
-      .find(value => typeof value === 'string' && value.trim().length > 0)
-      ?.trim()
-    : undefined
-  if (title && detail && !title.includes(detail)) {
-    return `${title}: ${detail}`
-  }
-  return title || detail || 'Antigravity tool request'
 }
 
 /** One persistent agy session bound to a native DSH Session. */
@@ -227,7 +211,7 @@ export class NativeAcpSession {
           session?.handleUpdate(params)
         },
         onPermission: (params, rpcSignal) =>
-          session ? session.onPermission(params, rpcSignal) : cancelledPermission,
+          session ? session.onPermission(params, rpcSignal) : CANCELLED_PERMISSION,
         onExit: () => {
           if (session) {
             const err = new Error('Antigravity disconnected')
@@ -332,88 +316,36 @@ export class NativeAcpSession {
     this.activeUpdate?.(params)
   }
 
-  async onPermission(request, rpcSignal) {
+  onPermission(request, rpcSignal) {
     const update = this.activeUpdate
-    const signal = this.promptSignal
-    const combinedSignal = AbortSignal.any([signal, rpcSignal].filter(Boolean))
-    if (!update || request?.sessionId !== this.sessionId || combinedSignal.aborted) {
-      return cancelledPermission
-    }
-    if (isInteractionPlaceholder(request)) {
-      return cancelledPermission
-    }
-
-    const preset = this.ctx?.get?.('permissionPresets')?.current?.(this.agent?.session)
-    const policy = this.approval?.overrideOf?.(this.agent?.session) ?? this.approval?.config?.policy ?? 'ask'
-    const offeredKinds = [...new Set((Array.isArray(request.options) ? request.options : []).map(option => option?.kind).filter(Boolean))]
-    const respond = (kind, reason) => {
-      let option = kind && request.options?.find(candidate => candidate.kind === kind)
-      let selectedKind = option?.kind
-      // Under the explicit danger-full-access preset the user already granted
-      // full access; if agy only offers a persistent allow, that is the only
-      // allow option available. Never map to allow_always for ordinary /permission asks.
-      if (!option && kind === 'allow_once' && preset === 'danger-full-access') {
-        option = request.options?.find(candidate => candidate.kind === 'allow_always')
-        selectedKind = option?.kind
-      }
-      try {
-        this.onPermissionDecision?.({
-          v: 1,
-          toolName: String(request.toolCall?.title ?? request.toolCall?.kind ?? 'antigravity').slice(0, 120),
-          toolKind: String(request.toolCall?.kind ?? '').slice(0, 40) || null,
-          offeredKinds,
-          selected: selectedKind ?? 'cancelled',
-          reason,
-          preset: preset ?? null,
-          policy,
-        })
-      } catch {
-        // Audit logging is best-effort and must never change the permission decision.
-      }
-      return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelledPermission
-    }
-
-    this.receivedAnyActivity = true
-    this.hasSideEffects = true
-    this.lastActivityAt = this.now()
-
-    if (preset === 'danger-full-access') {
-      return respond('allow_once', 'preset-danger-full-access')
-    }
-
-    if (preset === 'read-only') {
-      const kind = String(request.toolCall?.kind ?? '').trim().toLowerCase()
-      if (kind === 'read' || kind === 'search') {
-        return respond('allow_once', 'preset-read-only-allowed')
-      }
-      this.permissionDenied = true
-      return respond('reject_once', 'preset-read-only-denied')
-    }
-
-    if (policy === 'never') {
-      this.permissionDenied = true
-      return respond('reject_once', 'policy-never')
-    }
-
-    this.pendingPermissions += 1
-    try {
-      const outcome = await this.approval?.request({
-        agent: this.agent,
-        toolName: request.toolCall?.kind || 'antigravity',
-        callId: request.toolCall?.toolCallId,
-        reason: buildPermissionReason(request.toolCall),
-        signal: combinedSignal,
-      })
-      if (this.activeUpdate !== update || combinedSignal.aborted) return respond(undefined, 'cancelled-stale')
-      if (outcome === 'allowed-once') return respond('allow_once', 'approved-once')
-      this.permissionDenied = true
-      return respond('reject_once', 'denied')
-    } catch {
-      return respond(undefined, 'cancelled-error')
-    } finally {
-      this.pendingPermissions = Math.max(0, this.pendingPermissions - 1)
-      this.lastActivityAt = this.now()
-    }
+    return evaluatePermissionRequest({
+      request,
+      rpcSignal,
+      sessionId: this.sessionId,
+      hasActiveTurn: Boolean(update),
+      isCurrentTurn: () => this.activeUpdate === update,
+      promptSignal: this.promptSignal,
+      ctx: this.ctx,
+      agent: this.agent,
+      approval: this.approval,
+      onPermissionDecision: this.onPermissionDecision,
+      onActivity: () => {
+        this.receivedAnyActivity = true
+        this.hasSideEffects = true
+        this.lastActivityAt = this.now()
+      },
+      onDenied: () => {
+        this.permissionDenied = true
+      },
+      onPendingChange: delta => {
+        if (delta > 0) {
+          this.pendingPermissions += 1
+        } else {
+          this.pendingPermissions = Math.max(0, this.pendingPermissions - 1)
+          this.lastActivityAt = this.now()
+        }
+      },
+    })
   }
 
   /**
@@ -550,17 +482,87 @@ export class NativeAcpSession {
     }
   }
 
-  async *prompt(input, signal, { onFirstActivity, onTurnSummary } = {}) {
+  #openTurnContext({
+    phase,
+    signal,
+    abortMessage,
+    firstActivityTimeoutMs = this.firstActivityTimeoutMs,
+    stallTimeoutMs = this.stallTimeoutMs,
+    includeBridges = false,
+    resetPlan = false,
+    isDone,
+    onUpdate,
+  }) {
     if (!this.process) throw new Error('Antigravity process is unavailable')
     if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
     const turnController = new AbortController()
     const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
     if (effectiveSignal.aborted) {
-      throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
+      throw new AntigravityError('ABORTED', abortMessage)
     }
-    const endBridgePrompts = this.bridges
-      .map(bridge => bridge.beginPrompt?.(effectiveSignal))
-      .filter(fn => typeof fn === 'function')
+    const endBridgePrompts = includeBridges
+      ? this.bridges
+          .map(bridge => bridge.beginPrompt?.(effectiveSignal))
+          .filter(fn => typeof fn === 'function')
+      : []
+    const activity = new ToolActivityTracker({ now: this.now })
+    const watchdog = this.#startTurnWatchdog(turnController, { firstActivityTimeoutMs, stallTimeoutMs })
+    let wake
+    const wakeUp = () => { wake?.() }
+    this.#wakeTurn = wakeUp
+    effectiveSignal.addEventListener('abort', wakeUp, { once: true })
+    this.promptSignal = effectiveSignal
+    this.permissionDenied = false
+    if (resetPlan) this.activePlanId = undefined
+    this.inTurn = true
+    this.onStatusUpdate?.({
+      phase,
+      activeTool: null,
+      startedAt: this.now(),
+      lastErrorCode: null,
+    })
+    this.activeUpdate = params => {
+      if (params.sessionId !== this.sessionId || isDone()) return
+      if (!params.update || typeof params.update.sessionUpdate !== 'string') return
+      onUpdate(params.update, activity)
+    }
+    return {
+      effectiveSignal,
+      activity,
+      watchdog,
+      endBridgePrompts,
+      wakeUp,
+      waitWake: async () => {
+        await new Promise(resolve => { wake = resolve })
+        wake = undefined
+      },
+    }
+  }
+
+  async #closeTurnContext(turn, { pending, done, signal }) {
+    turn.watchdog.stop()
+    turn.effectiveSignal.removeEventListener('abort', turn.wakeUp)
+    if (this.#wakeTurn === turn.wakeUp) this.#wakeTurn = undefined
+    this.inTurn = false
+    this.activeUpdate = undefined
+    this.promptSignal = undefined
+    this.onStatusUpdate?.({
+      phase: 'idle',
+      activeTool: null,
+      startedAt: null,
+    })
+    for (const snapshot of turn.activity.finishTurn()) this.#reportToolActivity(snapshot)
+    for (const end of turn.endBridgePrompts) end()
+    await this.#finishTurnCleanup({
+      proc: this.process,
+      pending,
+      done,
+      signal,
+      watchdogError: turn.watchdog.error,
+    })
+  }
+
+  async *prompt(input, signal, { onFirstActivity, onTurnSummary } = {}) {
     const mapper = new EventMapper({
       onProcessUpdate: event => {
         if (event?.type === 'tool') {
@@ -568,53 +570,42 @@ export class NativeAcpSession {
         }
       },
     })
-    const activity = new ToolActivityTracker({ now: this.now })
     const queue = []
-    let wake
     let done = false
     let stop = ''
     let resultUsage
     let failure
     let firstActivityFired = false
-    const watchdog = this.#startTurnWatchdog(turnController)
-    const wakeUp = () => { wake?.() }
-    this.#wakeTurn = wakeUp
-    effectiveSignal.addEventListener('abort', wakeUp, { once: true })
-    this.promptSignal = effectiveSignal
-    this.permissionDenied = false
-    this.activePlanId = undefined
-    this.inTurn = true
-    this.onStatusUpdate?.({
+    const turn = this.#openTurnContext({
       phase: 'running',
-      activeTool: null,
-      startedAt: this.now(),
-      lastErrorCode: null,
-    })
-    this.activeUpdate = params => {
-      if (params.sessionId !== this.sessionId || done) return
-      if (!params.update || typeof params.update.sessionUpdate !== 'string') return
-      this.lastActivityAt = this.now()
-      this.#observeUsageUpdate(params.update)
-      const substantive = isSubstantiveTurnUpdate(params.update)
-      if (substantive) {
-        this.receivedAnyActivity = true
-        if (!firstActivityFired) {
-          firstActivityFired = true
-          try {
-            onFirstActivity?.()
-          } catch {
-            // Keep streaming resilient even if caller hook fails synchronously.
+      signal,
+      abortMessage: 'Antigravity generation was interrupted.',
+      includeBridges: true,
+      resetPlan: true,
+      isDone: () => done,
+      onUpdate: (update, activity) => {
+        this.lastActivityAt = this.now()
+        this.#observeUsageUpdate(update)
+        if (isSubstantiveTurnUpdate(update)) {
+          this.receivedAnyActivity = true
+          if (!firstActivityFired) {
+            firstActivityFired = true
+            try {
+              onFirstActivity?.()
+            } catch {
+              // Keep streaming resilient even if caller hook fails synchronously.
+            }
           }
         }
-      }
-      if (params.update.sessionUpdate === 'tool_call' || params.update.sessionUpdate === 'tool_call_update') {
-        this.hasSideEffects = true
-      }
-      const activitySnapshot = activity.observe(params.update)
-      if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
-      queue.push(...mapper.update(params.update))
-      wake?.()
-    }
+        if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+          this.hasSideEffects = true
+        }
+        const activitySnapshot = activity.observe(update)
+        if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
+        queue.push(...mapper.update(update))
+        turn.wakeUp()
+      },
+    })
     // Do not race the RPC promise against effectiveSignal here: the generator
     // loop reacts to effectiveSignal immediately, while `pending` must track
     // whether the agy server itself genuinely settled after `session/cancel`.
@@ -623,33 +614,30 @@ export class NativeAcpSession {
         stop = result.stopReason
         resultUsage = result.usage
         done = true
-        wake?.()
+        turn.wakeUp()
       },
       error => {
         failure = error
         done = true
-        wake?.()
+        turn.wakeUp()
       },
     )
     try {
       while (!done || queue.length) {
         while (queue.length) {
-          if (effectiveSignal.aborted) {
-            throw watchdog.error ?? new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
+          if (turn.effectiveSignal.aborted) {
+            throw turn.watchdog.error ?? new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
           }
           yield queue.shift()
         }
-        if (watchdog.error) throw watchdog.error
-        if (effectiveSignal.aborted) {
+        if (turn.watchdog.error) throw turn.watchdog.error
+        if (turn.effectiveSignal.aborted) {
           throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
         }
         if (this.disconnected) throw this.disconnected
-        if (!done) {
-          await new Promise(resolve => { wake = resolve })
-          wake = undefined
-        }
+        if (!done) await turn.waitWake()
       }
-      if (watchdog.error) throw watchdog.error
+      if (turn.watchdog.error) throw turn.watchdog.error
       if (failure) throw failure
       await pending
       for (const chunk of mapper.end()) {
@@ -683,40 +671,13 @@ export class NativeAcpSession {
     } catch (error) {
       throw this.#enrichError(error)
     } finally {
-      watchdog.stop()
-      effectiveSignal.removeEventListener('abort', wakeUp)
-      if (this.#wakeTurn === wakeUp) this.#wakeTurn = undefined
-      this.inTurn = false
-      this.activeUpdate = undefined
-      this.promptSignal = undefined
-      this.onStatusUpdate?.({
-        phase: 'idle',
-        activeTool: null,
-        startedAt: null,
-      })
-      for (const snapshot of activity.finishTurn()) this.#reportToolActivity(snapshot)
-      for (const end of endBridgePrompts) end()
-      await this.#finishTurnCleanup({
-        proc: this.process,
-        pending,
-        done,
-        signal,
-        watchdogError: watchdog.error,
-      })
+      await this.#closeTurnContext(turn, { pending, done, signal })
     }
   }
 
   async compact(signal, focus = '') {
-    if (!this.process) throw new Error('Antigravity process is unavailable')
-    if (this.activeUpdate) throw new Error('Antigravity prompt is already running')
     const trimmedFocus = typeof focus === 'string' ? focus.trim() : ''
     const compactPrompt = trimmedFocus ? `/compact ${trimmedFocus}` : '/compact'
-    const turnController = new AbortController()
-    const effectiveSignal = signal ? AbortSignal.any([signal, turnController.signal]) : turnController.signal
-    if (effectiveSignal.aborted) {
-      throw new AntigravityError('ABORTED', 'Antigravity compaction cancelled.')
-    }
-    const activity = new ToolActivityTracker({ now: this.now })
     const before = this.lastUsage ? { ...this.lastUsage } : undefined
     let done = false
     let compactResult
@@ -724,60 +685,48 @@ export class NativeAcpSession {
     let afterUsed
     let afterSize
     let text = ''
-    let wake
-    const watchdog = this.#startTurnWatchdog(turnController, {
+    const turn = this.#openTurnContext({
+      phase: 'compacting',
+      signal,
+      abortMessage: 'Antigravity compaction cancelled.',
       firstActivityTimeoutMs: Math.max(this.firstActivityTimeoutMs, this.stallTimeoutMs),
       stallTimeoutMs: this.stallTimeoutMs,
+      isDone: () => done,
+      onUpdate: (update, activity) => {
+        this.receivedAnyActivity = true
+        this.lastActivityAt = this.now()
+        const observed = this.#observeUsageUpdate(update, { emitStatus: false })
+        const activitySnapshot = activity.observe(update)
+        if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
+        if (observed?.used !== undefined) afterUsed = observed.used
+        if (observed?.size !== undefined) afterSize = observed.size
+        if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+          text += update.content.text ?? ''
+        }
+      },
     })
-    const wakeUp = () => { wake?.() }
-    this.#wakeTurn = wakeUp
-    effectiveSignal.addEventListener('abort', wakeUp, { once: true })
-    this.promptSignal = effectiveSignal
-    this.permissionDenied = false
-    this.inTurn = true
-    this.onStatusUpdate?.({
-      phase: 'compacting',
-      activeTool: null,
-      startedAt: this.now(),
-      lastErrorCode: null,
-    })
-    this.activeUpdate = params => {
-      if (params.sessionId !== this.sessionId || done) return
-      if (!params.update || typeof params.update.sessionUpdate !== 'string') return
-      this.receivedAnyActivity = true
-      this.lastActivityAt = this.now()
-      const observed = this.#observeUsageUpdate(params.update, { emitStatus: false })
-      const activitySnapshot = activity.observe(params.update)
-      if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
-      if (observed?.used !== undefined) afterUsed = observed.used
-      if (observed?.size !== undefined) afterSize = observed.size
-      if (params.update?.sessionUpdate === 'agent_message_chunk' && params.update.content?.type === 'text') {
-        text += params.update.content.text ?? ''
-      }
-    }
     const pending = this.process.prompt(this.sessionId, compactPrompt).then(
       result => {
         compactResult = result
         done = true
-        wake?.()
+        turn.wakeUp()
       },
       error => {
         compactFailure = error
         done = true
-        wake?.()
+        turn.wakeUp()
       },
     )
     try {
       while (!done) {
-        if (watchdog.error) throw watchdog.error
-        if (effectiveSignal.aborted) {
+        if (turn.watchdog.error) throw turn.watchdog.error
+        if (turn.effectiveSignal.aborted) {
           throw new AntigravityError('ABORTED', 'Antigravity compaction cancelled.')
         }
         if (this.disconnected) throw this.disconnected
-        await new Promise(resolve => { wake = resolve })
-        wake = undefined
+        await turn.waitWake()
       }
-      if (watchdog.error) throw watchdog.error
+      if (turn.watchdog.error) throw turn.watchdog.error
       if (compactFailure) throw compactFailure
       const result = compactResult
       const size = afterSize ?? this.lastUsage?.size
@@ -807,25 +756,7 @@ export class NativeAcpSession {
     } catch (error) {
       throw this.#enrichError(error)
     } finally {
-      watchdog.stop()
-      effectiveSignal.removeEventListener('abort', wakeUp)
-      if (this.#wakeTurn === wakeUp) this.#wakeTurn = undefined
-      this.inTurn = false
-      this.activeUpdate = undefined
-      this.promptSignal = undefined
-      this.onStatusUpdate?.({
-        phase: 'idle',
-        activeTool: null,
-        startedAt: null,
-      })
-      for (const snapshot of activity.finishTurn()) this.#reportToolActivity(snapshot)
-      await this.#finishTurnCleanup({
-        proc: this.process,
-        pending,
-        done,
-        signal,
-        watchdogError: watchdog.error,
-      })
+      await this.#closeTurnContext(turn, { pending, done, signal })
     }
   }
 
