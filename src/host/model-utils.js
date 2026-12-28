@@ -203,7 +203,10 @@ export function resolvePendingMessages(messages, binding, isPromptMessage = isHu
     }
     let cpIdx = -1
     for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]?.role === 'user' && messages[i]?.source?.kind === 'compaction-checkpoint') {
+      // DSH emits `compact-checkpoint` (CompactionCheckpointSource). Accept the
+      // older `compaction-checkpoint` spelling too for already-stored history.
+      const kind = messages[i]?.source?.kind
+      if (messages[i]?.role === 'user' && (kind === 'compact-checkpoint' || kind === 'compaction-checkpoint')) {
         cpIdx = i
         break
       }
@@ -214,7 +217,7 @@ export function resolvePendingMessages(messages, binding, isPromptMessage = isHu
         pending,
         pendingPrompts: pending.filter(isPromptMessage),
         diverged: false,
-        matchedBy: 'compaction-checkpoint',
+        matchedBy: 'compact-checkpoint',
       }
     }
     return {

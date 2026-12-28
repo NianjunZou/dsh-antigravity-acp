@@ -187,7 +187,7 @@ const assistantMsg = (id, text) => ({
 const checkpointMsg = (id, text) => ({
   id,
   role: 'user',
-  source: { kind: 'compaction-checkpoint' },
+  source: { kind: 'compact-checkpoint', compactionId: 'cmp-1' },
   content: [{ type: 'text', text }],
 })
 
@@ -221,7 +221,7 @@ test('resolvePendingMessages with lastForwardedMessageId survives offloaded imag
   assert.deepEqual(noNew.pendingPrompts, [])
 })
 
-test('resolvePendingMessages recovers after compaction-checkpoint when lastForwardedMessageId was compacted away', () => {
+test('resolvePendingMessages recovers after compact-checkpoint when lastForwardedMessageId was compacted away', () => {
   const messages = [
     checkpointMsg('cp-1', 'Summary of earlier conversation'),
     assistantMsg('a-cp', 'Acknowledged summary'),
@@ -237,7 +237,7 @@ test('resolvePendingMessages recovers after compaction-checkpoint when lastForwa
 
   const res = resolvePendingMessages(messages, binding, isHumanMessage)
   assert.equal(res.diverged, false)
-  assert.equal(res.matchedBy, 'compaction-checkpoint')
+  assert.equal(res.matchedBy, 'compact-checkpoint')
   assert.deepEqual(res.pending.map(m => m.id), ['c-new', 'm5'])
   assert.deepEqual(res.pendingPrompts.map(m => m.id), ['m5'])
 
