@@ -23,7 +23,7 @@ const tools = {
     }),
   },
   start_subagent: {
-    description: 'Start a DSH child agent in the current workspace and register it in the DSH subagent list. Optionally specify any DSH provider, model, and reasoningEffort from list_dsh_models.',
+    description: 'Preferred subagent delegation tool in DSH. Start a visible DSH child Session in the current workspace (registered in the DSH subagent tree so the user can inspect the full session transcript) targeting any model from list_dsh_models — including DeepSeek/other DSH models or Antigravity models (e.g. antigravity-acp/gemini-4-hydrogen).',
     input: z.strictObject({
       description: text(120),
       prompt: text(24_000),
@@ -311,7 +311,7 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
 
   const mcp = await openLoopbackMcpServer({
     name: MCP_NAME,
-    instructions: 'Use list_dsh_models and start_subagent here when delegating to a specific DSH model (including DeepSeek, Grok, GPT, Opus, or Antigravity) or when the child should appear in the DSH subagent list.',
+    instructions: 'When delegating work to a subagent in DSH, ALWAYS prefer list_dsh_models and start_subagent here — whether targeting another DSH model (e.g. DeepSeek Flash / dsf-1214) or another Antigravity model (e.g. antigravity-acp/gemini-4-hydrogen) — so the child runs as a visible DSH Session in the unified context tree. Do NOT call Antigravity built-in invoke_subagent unless the user explicitly asks for an internal Antigravity-only subagent, as internal subagents are invisible in DSH and incur extra Antigravity quota.',
     maxRequestBytes: MAX_REQUEST_BYTES,
     maxConcurrentCalls: MAX_TOOL_CALLS,
     requestTimeout: 15_000,

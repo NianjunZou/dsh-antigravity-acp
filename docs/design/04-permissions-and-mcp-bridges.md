@@ -55,8 +55,9 @@ updated: 2026-12-28
   - 与 `dsh_subagents` 重叠或破坏边界：`subagent` / `subagent_fork` / `list_subagent_routes` / `delegate_with_choice` / `list_agents` / `send_message` / `wait_agent` / `enter_worktree` / `exit_worktree` / `run_code`
 - **边界保护**：检测到 PTC 根（仅含 `run_code`）自动返回空工具集；工具目录总字节上限 `16 KiB`；单结果截断 `32 KiB`；单调用软超时 `165 s`；暴露 `activeCallCount` 供看门狗暂停保护；所有工具执行仍经过 DSH 自身 `ctx.tools.execute` 审批与沙箱管线。
 
-### 2.2 `dsh_subagents`：单一跨家族子代理桥（`subagent-bridge.js`）
+### 2.2 `dsh_subagents`：单一 DSH One-Context 子代理桥（`subagent-bridge.js`）
 - 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`。
+- **One Context 优先引导**：在非 Orchestrator 模型下，`dsh_subagents` 的 MCP `instructions` 与工具描述明确要求所有子代理委派一律优先使用 `start_subagent`——无论是跨家族派发（如主 Gemini Neon + 子 `DeepSeek-V4.1-Flash-1214` 省额度），还是同家族派发（如主 Gemini Neon + 子 `antigravity-acp/gemini-4-hydrogen`）——确保子代理作为可见的 DSH 子 Session 保留在统一会话树中，避免误调黑盒且高额度消耗的 `agy` 内置 `invoke_subagent`。
 - `subagentRecordsBySession` 在 Adapter 级别跨进程重连保留，重连不丢失子代理句柄；`settle()` 自动读取子代理绑定中的 `lastSummary` 作为 `executionSummary` 回传给主代理；同样暴露 `activeCallCount` 保护看门狗。
 
 ---
@@ -68,6 +69,6 @@ updated: 2026-12-28
 | 模型类型 | `dsh_tools` | `dsh_subagents` | 委派路径与语义 |
 |---|---|---|---|
 | **Orchestrator 模型** | 挂载 | **不挂载** | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥（无 Timeline / `render_ui`，属刻意取舍以保持原汁原味的 Orchestrator 编排） |
-| **普通模型（Gemini / Claude 等）** | 挂载 | **挂载** | 可跨模型家族委派任意 DSH 模型（含其他 `antigravity-acp/*` 模型），子代理出现在 DSH 子代理树中 |
+| **普通模型（Gemini / Claude 等）** | 挂载 | **挂载** | **统一走 `dsh_subagents.start_subagent`**（支持 DeepSeek 等跨家族模型及 `antigravity-acp/gemini-4-hydrogen` 等同家族模型），全部落为 DSH 可见子会话（One Context）；避免误调不可见且高额度消耗的 `agy` 原生 `invoke_subagent` |
 
 - **模型切换桥同步**：`sessionMeta.subagentBridgeRequested` 记录当前模式；在 Orchestrator ↔ 普通模型之间切换时，`acquireSession` 判定 `bridgeMismatch`，优雅关闭旧进程（调用 `session/close`）并以**同一 `agySessionId`** 重开 ACP 进程增删 `dsh_subagents` 桥，对话历史与上下文完全连续；`/compact` 前同步传入当前模型 ID 避免误触发反向重建。

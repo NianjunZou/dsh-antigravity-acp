@@ -64,6 +64,15 @@ test('openSubagentBridge lists all DSH models including Antigravity, tracks acti
   const authHeader = bridge.mcpServer.headers[0].value
   const endPrompt = bridge.beginPrompt(new AbortController().signal)
   try {
+    const initRes = await fetch(bridge.mcpServer.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25' } }),
+    })
+    const initBody = await initRes.json()
+    assert.match(initBody.result.instructions, /start_subagent/)
+    assert.match(initBody.result.instructions, /Do NOT call Antigravity built-in invoke_subagent/)
+
     const modelsRes = await fetch(bridge.mcpServer.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: authHeader },

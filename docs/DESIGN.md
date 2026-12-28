@@ -166,7 +166,7 @@ flowchart LR
 |---|---|---|
 | **ADR-001** | 锚定公开 `LlmAdapter` + 保留 `agy` 原生工具 | 否决 **MCP 工具停泊续轮**（架空 `agy` 原生工具/插件、跨步停泊遇休眠/长审批极易失步、具类反代风控信号）；否决 **替换全局 `AgentFactory`**（独占全局插槽、破坏生态共存）；否决 **已弃用 `agent/request`**（随 DSH 升级断裂） |
 | **ADR-002** | `dsh-storage-domain` 轻量存储 + 有界只读日志卡片 | 否决 **自建独立 SQLite 旁路全量日志库**（如 `@zaimokuza/dsh-acp-adapter` 的 `activity_journal` 可膨胀至 500+ MB，且重复存储 `agy` 自身已有历史，引入空间回收与独立数据库运维负担） |
-| **ADR-003** | Orchestrator 模型不挂载 `dsh_subagents` 桥 | 否决 **全模型无条件挂载 DSH 委派/Teams 工具**（会抢占 Orchestrator 原生 `invoke_subagent` 编排语义，使 planner+executor 退化为 DSH Agent Teams）；以“原生子代理无 DSH Timeline”换取原汁原味的 Orchestrator 编排 |
+| **ADR-003** | 双轨委派：Orchestrator 走原生编排（不挂 `dsh_subagents`）；普通模型统一走 DSH `dsh_subagents` 保持 One Context | 否决 **全模型无条件挂载 DSH 委派/Teams 工具**（会抢占 Orchestrator 原生 `invoke_subagent` 编排语义）；同时在普通模型下通过强约束 MCP `instructions` 阻止误调隐藏的 `agy` 原生 `invoke_subagent`（避免脱离 DSH 可见上下文树及额外 Antigravity 额度消耗），无论子代理选用 DeepSeek（如 `dsf-1214`）还是同家族 Antigravity 模型（如 `gemini-4-hydrogen`）均统一落为 DSH 可见子会话 |
 | **ADR-004** | 同家族自由热切，跨家族在 `agent/pre-step` 锁定 | 否决 **同会话跨 provider 强切**（`agy` 内部工具轨迹未写入 DSH 原生 `tool/call`，跨家族切换必致上下文残缺与分叉）；同家族内通过 `setConfigOption` 原地热切，跨家族经 `dsh_subagents` 委派或新开 Session |
 | **ADR-005** | 保留 `<基准 DSH 版本>.<迭代号>` 版本规则，但 `engines.dsh` 放宽为 `^0.4.0-rc.1` | 否决 **精确钉死单一小版本**（避免每个 `0.4.x` patch/rc 都被 `incompatible-version` 拒载强制重发）；配合 `appendPluginRecord` 命名空间防御性导入与 `@deepseek-ai/dsh-storage-domain` peer 外部化实现 `0.4.x` 线平滑容错 |
 
