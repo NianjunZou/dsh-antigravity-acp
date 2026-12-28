@@ -2,8 +2,8 @@
 id: design-05-observability-and-client-ui
 title: '专题五：真实计费解耦、有界工具活动快照、流式状态与零侵入 Client UI'
 status: active
-version: 0.4.0-rc.1.2
-updated: 2026-12-28
+version: 0.4.0-rc.1.3
+updated: 2026-12-29
 ---
 
 # 专题五：真实计费解耦、有界工具活动快照、流式状态与零侵入 Client UI

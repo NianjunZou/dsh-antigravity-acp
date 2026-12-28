@@ -2,8 +2,8 @@
 id: design-04-permissions-and-mcp-bridges
 title: '专题四：DSH 权限裁决矩阵、回环 MCP 桥与 Orchestrator 原生编排'
 status: active
-version: 0.4.0-rc.1.2
-updated: 2026-12-28
+version: 0.4.0-rc.1.3
+updated: 2026-12-29
 ---
 
 # 专题四：DSH 权限裁决矩阵、回环 MCP 桥与 Orchestrator 原生编排

@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-standards
 title: '研发合规基线与迭代升级规范'
 status: active
-version: 0.4.0-rc.1.2
+version: 0.4.0-rc.1.3
 target_host: 'DeepSeek Harness ^0.4.0-rc.1'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4)'
 updated: 2026-12-29
@@ -20,7 +20,7 @@ updated: 2026-12-29
 
 ### 1.1 硬性合规要求
 1. **声明面最小化**：Host 根 `inject` 仅包含 6 个硬依赖（`llm`、`subprocess`、`workingDirectory`、`storageDomain`、`approval`、`agents`）；所有可选服务均经 `ctx.get?.(...)` 或独立 `ctx.inject([...])` 延迟获取。Client 根 `inject` 仅含 `['slots', 'locale', 'configForms', 'uiConversation']`。
-2. **宿主包外部化与容错范围**：所有宿主提供的 `@deepseek-ai/dsh-*` 包声明在 `peerDependencies`（`^0.4.0-rc.1`），测试所需宿主包额外列在 `devDependencies`，避免在 `0.4.x` 运行时安装重复副本。`engines.dsh` 声明为 `^0.4.0-rc.1`，插件版本号保留 `<基准 DSH 版本>.<迭代号>`（如 `0.4.0-rc.1.2`）。
+2. **宿主包外部化与容错范围**：所有宿主提供的 `@deepseek-ai/dsh-*` 包声明在 `peerDependencies`（`^0.4.0-rc.1`），测试所需宿主包额外列在 `devDependencies`，避免在 `0.4.x` 运行时安装重复副本。`engines.dsh` 声明为 `^0.4.0-rc.1`，插件版本号保留 `<基准 DSH 版本>.<迭代号>`（如 `0.4.0-rc.1.3`）。
 3. **零侵入 UI 与停用无残留**：严禁 `require('@deepseek-ai/dsh-client-*')`；严禁覆盖原生槽位 key/id；样式全部走 `--dsw-alias-*`；所有副作用挂入 `ctx.effect`，停用时有界释放全部子进程、路由、计时器与存储句柄。
 
 ### 1.2 受控例外与演进策略
@@ -87,4 +87,4 @@ updated: 2026-12-29
    - **首次发布**：同时挂 `latest` 与 `next`（`npm publish --registry=https://registry.npmjs.org/ --tag latest && npm dist-tag add @pianner/dsh-antigravity-acp@<ver> next --registry=https://registry.npmjs.org/`），确保按包名直接安装可命中；
    - **常规 RC 预发布（`*-rc.*`）**：使用 `--tag next` 发布，供用户在 DSH 勾选「显示预发布版本」后一键升级，稳定后再经 `npm dist-tag add ... latest` 晋级；
    - **Alpha 尝鲜版（`*-alpha.*`）**：使用 `--tag alpha` 发布，不污染 `latest` 与 `next`。
-3. **版本标签同步**：每次 npm 发布成功后，按 `v<version>` 打 Git Tag（如 `v0.4.0-rc.1.2`）并推送远端。
+3. **版本标签同步**：每次 npm 发布成功后，按 `v<version>` 打 Git Tag（如 `v0.4.0-rc.1.3`）并推送远端。

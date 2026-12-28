@@ -2,8 +2,8 @@
 id: design-03-catalog-and-model-routing
 title: '专题三：SWR 非阻塞模型目录、思考档位容错与跨家族守卫'
 status: active
-version: 0.4.0-rc.1.2
-updated: 2026-12-28
+version: 0.4.0-rc.1.3
+updated: 2026-12-29
 ---
 
 # 专题三：SWR 非阻塞模型目录、思考档位容错与跨家族守卫

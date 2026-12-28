@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-agents-guide
 title: 'AGENTS.md — @pianner/dsh-antigravity-acp 工程协作指南'
 status: active
-version: 0.4.0-rc.1.2
+version: 0.4.0-rc.1.3
 audience: [agent, human]
 source_of_truth: true
 updated: 2026-12-29
@@ -17,7 +17,7 @@ updated: 2026-12-29
 ## 1. 运行环境与常用命令
 
 - **技术栈**：Pure ESM（`"type": "module"`），Node.js `>=22.19`，零构建直跑（`src/` 直接执行）。
-- **目标宿主与版本策略**：DeepSeek Harness `^0.4.0-rc.1`（在 `0.4.0-rc.1` 基准核验，自动容错 `0.4.x` 小版本）+ 官方 `agy acp >=1.5.28`（已在 `1.6.4` 核验，`@agentclientprotocol/sdk@2.9.1`）。插件版本号维持 `<基准 DSH 版本>.<插件迭代号>`（当前 `0.4.0-rc.1.2`）。
+- **目标宿主与版本策略**：DeepSeek Harness `^0.4.0-rc.1`（在 `0.4.0-rc.1` 基准核验，自动容错 `0.4.x` 小版本）+ 官方 `agy acp >=1.5.28`（已在 `1.6.4` 核验，`@agentclientprotocol/sdk@2.9.1`）。插件版本号维持 `<基准 DSH 版本>.<插件迭代号>`（当前 `0.4.0-rc.1.3`）。
 - **常用命令**：
   - 安装依赖：`npm ci`
   - 完整检查（manifest、patch、Client 边界、文档链接与防泄漏、JS 语法及全部单测）：`npm run check`

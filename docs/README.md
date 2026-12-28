@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-docs-index
 title: '@pianner/dsh-antigravity-acp 设计文档总目录'
 status: active
-version: 0.4.0-rc.1.2
+version: 0.4.0-rc.1.3
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-29
@@ -10,7 +10,7 @@ updated: 2026-12-29
 
 # `@pianner/dsh-antigravity-acp` 设计文档体系
 
-本目录是 `@pianner/dsh-antigravity-acp` 的**唯一权威技术文档真源**，参照 **Google Engineering Design Doc** 与 **Apache Hadoop Specification** 范式组织，全面反映当前 `0.4.0-rc.1.2` 实现，不保留历史草稿或冲突补丁。
+本目录是 `@pianner/dsh-antigravity-acp` 的**唯一权威技术文档真源**，参照 **Google Engineering Design Doc** 与 **Apache Hadoop Specification** 范式组织，全面反映当前 `0.4.0-rc.1.3` 实现，不保留历史草稿或冲突补丁。
 
 ---
 

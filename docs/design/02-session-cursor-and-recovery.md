@@ -2,8 +2,8 @@
 id: design-02-session-cursor-and-recovery
 title: '专题二：去指纹存储、两阶段游标、多目录/附件、Fork/Rewind 与旧会话接管'
 status: active
-version: 0.4.0-rc.1.2
-updated: 2026-12-28
+version: 0.4.0-rc.1.3
+updated: 2026-12-29
 ---
 
 # 专题二：去指纹存储、两阶段游标、多目录/附件、Fork/Rewind 与旧会话接管

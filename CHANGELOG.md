@@ -4,6 +4,17 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 > **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.4.0-rc.1` → 本插件 `0.4.0-rc.1.1`；同一 DSH 版本上的改动递增最后一段。`engines.dsh` 固定为其对应 DSH 的精确版本；升级 DSH 后请安装对应版本的插件。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
 
+## [0.4.0-rc.1.3] — 2026-12-29
+
+**DSH 兼容**：`^0.4.0-rc.1`（覆盖 `0.4.x`）；发布至 npm `next` 频道供 DSH 插件页「显示预发布版本」直接检验与一键升级。
+
+### Changed
+- **npm 发布与 DSH 插件页展示元数据补齐**：在 `package.json` 补充 `publishConfig.access = "public"`、顶层 `icon`、`keywords`、`repository`、`homepage` 与 `bugs`。
+- **预发布频道与升级文档**：在 `README.md` 与 `docs/STANDARDS.md` 明确 npm `latest` / `next` / `alpha` `dist-tags` 频道规范以及 DSH 插件管理器开启「显示预发布版本」的一键更新流程。
+
+### Verification
+- `npm run check`（静态/文档/链接/脱敏/语法守卫 + 130/130 单元测试）与 `npm pack --dry-run` 全部通过。
+
 ## [0.4.0-rc.1.2] — 2026-12-28
 
 **DSH 兼容**：`^0.4.0-rc.1`（在 `0.4.0-rc.1` 基准核验，自动容错 `0.4.x` 小版本；插件版本号维持 `0.4.0-rc.1.2`）；已基于本机 `agy 1.6.4` 核验。
@@ -112,4 +123,5 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 | `0.2.0` | `>=0.3.0-rc.2 <0.4.0-0`（基准 `0.3.0-rc.4`） | `>=22.19` | `>=1.5.28` | 对齐 `0.3.0-rc.4` 契约，解决卡死/恢复/审批/可观测性问题 |
 | `0.3.0-rc.4.1` | `0.3.0-rc.4` | `>=22.19` | `>=1.5.28` | 工具活动/命令/计划只读卡、session/fork、诊断恢复与 Orchestrator 原生编排 |
 | `0.4.0-rc.1.1` | `0.4.0-rc.1` | `>=22.19` | `>=1.5.28` | 迁移至 DSH `0.4.0-rc.1` cohort、`compact-checkpoint` 与插件页设置归属 |
-| `0.4.0-rc.1.2` | `^0.4.0-rc.1`（覆盖 `0.4.x`） | `>=22.19` | `>=1.6.4`（向下兼容 `>=1.5.28`） | 新增迭代合规规范、0.4.x 版本容错、多目录 `additionalDirectories`、文件附件 `resource_link`、`none`/`max` 档位与 `session/close` 回收 |
+| `0.4.0-rc.1.2` | `^0.4.0-rc.1`（覆盖 `0.4.x`） | `>=22.19` | `>=1.6.4`（向下兼容 `>=1.5.28`） | 新增严肃设计文档体系、0.4.x 版本容错、多目录 `additionalDirectories`、文件附件 `resource_link`、`none`/`max` 档位、`session/close`、One-Context ACP 提示词与时间线交错投影 |
+| `0.4.0-rc.1.3` | `^0.4.0-rc.1`（覆盖 `0.4.x`） | `>=22.19` | `>=1.6.4`（向下兼容 `>=1.5.28`） | 补齐 npm 发布与 DSH 插件页展示元数据（`publishConfig`/`icon`/`keywords`/`repository`）及 `next`/`alpha` 预发布频道规范 |

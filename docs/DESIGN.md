@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-design
 title: '@pianner/dsh-antigravity-acp 系统设计文档'
 status: active
-version: 0.4.0-rc.1.2
+version: 0.4.0-rc.1.3
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-29
@@ -25,7 +25,7 @@ DeepSeek Harness（DSH）的主对话运行时以无状态模型流接口 `LlmAd
 - **G2 — 故障隔离与抗假死**：每活跃会话独立 `agy acp` 子进程；覆盖笔记本合盖休眠、网络切换、进程挂死与 Cordis 热重载场景，所有等待与清理操作均有明确时间上界。
 - **G3 — 稳定会话连续性**：支持同家族任意模型与思考档位热切、两阶段游标防重发/防吞消息、DSH 0.4 多目录 `additionalDirectories`、文件附件 `resource_link`、DSH fork → ACP `session/fork` 以及旧插件会话无损接管。
 - **G4 — DSH 原生体验与安全对齐**：遵循 DSH `/permission` 预设与 `never` fail-closed 语义；零覆盖 DSH 原生 UI 槽位；通过最小精选回环 MCP 桥补齐 DSH 独有工具，避免与 `agy` 原生工具冲突。
-- **G5 — 跨小版本容错**：版本号沿用 `<基准 DSH 版本>.<迭代号>`（`0.4.0-rc.1.2`），同时 `engines.dsh` 与 DSH `peerDependencies` 声明 `^0.4.0-rc.1`，在 `0.4.x` 线内具备小版本升级容错与实验 API 防御降级能力。
+- **G5 — 跨小版本容错**：版本号沿用 `<基准 DSH 版本>.<迭代号>`（`0.4.0-rc.1.3`），同时 `engines.dsh` 与 DSH `peerDependencies` 声明 `^0.4.0-rc.1`，在 `0.4.x` 线内具备小版本升级容错与实验 API 防御降级能力。
 
 ### 1.2 非目标（Non-Goals）
 - **NG1 — 不做通用多 Agent 接入平台**：仅专精 `agy acp`，不适配 Codex / Claude Code / Devin / CodeBuddy / OpenCode，不自建半 GB 级的独立 SQLite 旁路审计库。

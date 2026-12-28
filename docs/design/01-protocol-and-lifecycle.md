@@ -2,8 +2,8 @@
 id: design-01-protocol-and-lifecycle
 title: '专题一：ACP 协议连接、休眠自愈、双段看门狗与有界生命周期'
 status: active
-version: 0.4.0-rc.1.2
-updated: 2026-12-28
+version: 0.4.0-rc.1.3
+updated: 2026-12-29
 ---
 
 # 专题一：ACP 协议连接、休眠自愈、双段看门狗与有界生命周期
