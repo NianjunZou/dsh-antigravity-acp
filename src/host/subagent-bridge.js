@@ -1,14 +1,9 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import manifest from '../../package.json' with { type: 'json' }
 import { parseModelRoute } from './config.js'
+import { openLoopbackMcpServer } from './loopback-mcp-server.js'
 
-const HOST = '127.0.0.1'
-const PATH = '/mcp'
 const MCP_NAME = 'dsh_subagents'
-const MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26']
 const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_RESULT_CHARS = 12 * 1024
 const MAX_CHILDREN = 64
@@ -54,31 +49,6 @@ const toolList = Object.entries(tools).map(([name, { description, input }]) => {
 })
 
 class BridgeError extends Error {}
-
-function json(response, status, data) {
-  if (response.destroyed) return
-  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-  response.end(JSON.stringify(data))
-}
-
-function rpcError(response, id, code, message, status = 200) {
-  json(response, status, { jsonrpc: '2.0', id, error: { code, message } })
-}
-
-async function readJson(request) {
-  if (Number(request.headers['content-length']) > MAX_REQUEST_BYTES) {
-    request.resume()
-    throw new BridgeError('Request exceeds the byte limit.')
-  }
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > MAX_REQUEST_BYTES) throw new BridgeError('Request exceeds the byte limit.')
-    chunks.push(chunk)
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-}
 
 function toolResult(value, isError = false) {
   return {
@@ -224,13 +194,7 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
   assertAgentLive()
 
   const records = sharedRecords instanceof Map ? sharedRecords : new Map()
-  const authorization = Buffer.from(`Bearer ${randomBytes(32).toString('base64url')}`)
-  const lifetime = new AbortController()
-  let activePrompt
   let pendingStarts = 0
-  let activeCalls = 0
-  let baseUrl
-  let closing
 
   const ownRecord = info => {
     if (info.local && info.provider === NATIVE_BACKEND && info.parentSessionId === agent.id) return records.get(info.id)
@@ -320,16 +284,17 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
     return statusOf(record)
   }
 
-  async function callTool(params, signal) {
+  function validateCall(params) {
     const { name } = params ?? {}
     if (typeof name !== 'string' || !Object.hasOwn(tools, name)) return toolResult({ error: 'Unknown tool.' }, true)
     const input = tools[name].input.safeParse(params?.arguments ?? {})
     if (!input.success) return toolResult({ error: 'Tool arguments do not match its input schema.' }, true)
-    const prompt = activePrompt
-    if (!prompt || prompt.signal.aborted) return toolResult({ error: 'A live Antigravity prompt is required.' }, true)
-    if (activeCalls >= MAX_TOOL_CALLS) return toolResult({ error: 'Too many concurrent DSH subagent bridge calls.' }, true)
-    activeCalls += 1
-    const toolSignal = AbortSignal.any([signal, prompt.signal, lifetime.signal])
+    return undefined
+  }
+
+  async function callTool(params, toolSignal) {
+    const { name } = params
+    const input = tools[name].input.safeParse(params?.arguments ?? {})
     try {
       return toolResult(await invoke(name, input.data, toolSignal))
     } catch (error) {
@@ -341,119 +306,33 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
             ? error.message
             : 'DSH could not complete the subagent operation.'
       return toolResult({ error: message }, true)
-    } finally {
-      activeCalls -= 1
     }
   }
 
-  async function handle(request, response) {
-    if (request.headers.host !== new URL(baseUrl).host
-      || (request.headers.origin !== undefined && request.headers.origin !== baseUrl)) {
-      response.writeHead(403).end()
-      return
-    }
-    if (request.url !== PATH) { response.writeHead(404).end(); return }
-    const supplied = Buffer.from(request.headers.authorization ?? '')
-    if (supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)) {
-      response.writeHead(401).end()
-      return
-    }
-    if (request.method !== 'POST') { response.writeHead(405, { Allow: 'POST' }).end(); return }
-    if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
-      response.writeHead(415).end()
-      return
-    }
-    const controller = new AbortController()
-    response.once('close', () => { if (!response.writableEnded) controller.abort() })
-    let call
-    try {
-      call = await readJson(request)
-    } catch (error) {
-      if (error instanceof BridgeError) rpcError(response, null, -32600, error.message, 413)
-      else rpcError(response, null, -32700, 'Invalid JSON.', 400)
-      return
-    }
-    const id = call?.id
-    if (call?.jsonrpc !== '2.0' || typeof call.method !== 'string'
-      || (id !== undefined && typeof id !== 'string' && typeof id !== 'number')) {
-      rpcError(response, null, -32600, 'Invalid JSON-RPC request.', 400)
-      return
-    }
-    if (id === undefined) { response.writeHead(202).end(); return }
-    let result
-    switch (call.method) {
-      case 'initialize': {
-        const requested = call.params?.protocolVersion
-        result = {
-          protocolVersion: MCP_VERSIONS.includes(requested) ? requested : MCP_VERSIONS[0],
-          capabilities: { tools: {} },
-          serverInfo: { name: MCP_NAME, version: manifest.version },
-          instructions: 'Use list_dsh_models and start_subagent here when delegating to a specific DSH model (including DeepSeek, Grok, GPT, Opus, or Antigravity) or when the child should appear in the DSH subagent list.',
-        }
-        break
-      }
-      case 'server/discover':
-      case 'ping': result = {}; break
-      case 'tools/list': result = { tools: toolList }; break
-      case 'tools/call': result = await callTool(call.params, controller.signal); break
-      default: rpcError(response, id, -32601, 'Unknown method.'); return
-    }
-    json(response, 200, { jsonrpc: '2.0', id, result })
-  }
-
-  const server = createServer({ requestTimeout: 15_000, headersTimeout: 5_000 }, (request, response) => {
-    void handle(request, response).catch(() => {
-      if (!response.headersSent) response.writeHead(500).end()
-      else if (!response.writableEnded) response.end()
-    })
-  })
-  const close = () => {
-    closing ??= (async () => {
-      lifetime.abort()
-      activePrompt?.abort()
+  const mcp = await openLoopbackMcpServer({
+    name: MCP_NAME,
+    instructions: 'Use list_dsh_models and start_subagent here when delegating to a specific DSH model (including DeepSeek, Grok, GPT, Opus, or Antigravity) or when the child should appear in the DSH subagent list.',
+    maxRequestBytes: MAX_REQUEST_BYTES,
+    maxConcurrentCalls: MAX_TOOL_CALLS,
+    requestTimeout: 15_000,
+    headersTimeout: 5_000,
+    listTools: () => toolList,
+    validateCall,
+    callTool,
+    promptRequiredError: () => toolResult({ error: 'A live Antigravity prompt is required.' }, true),
+    concurrencyError: () => toolResult({ error: 'Too many concurrent DSH subagent bridge calls.' }, true),
+    onListening: assertAgentLive,
+    onClose: () => {
       stopStart()
       stopEnd()
-      if (server.listening) {
-        await new Promise(resolve => {
-          server.close(resolve)
-          server.closeAllConnections()
-        })
-      }
-    })()
-    return closing
-  }
-  try {
-    await once(server.listen(0, HOST), 'listening')
-    baseUrl = `http://${HOST}:${server.address().port}`
-    assertAgentLive()
-  } catch (error) {
-    await close()
-    throw error
-  }
+    },
+  })
 
   return {
-    mcpServer: {
-      type: 'http',
-      name: MCP_NAME,
-      url: `${baseUrl}${PATH}`,
-      headers: [{ name: 'Authorization', value: authorization.toString() }],
-    },
+    mcpServer: mcp.mcpServer,
     ownsChild: id => records.has(id),
-    get activeCallCount() { return activeCalls },
-    beginPrompt(signal) {
-      lifetime.signal.throwIfAborted()
-      signal?.throwIfAborted()
-      if (activePrompt) throw new BridgeError('An Antigravity prompt is already active.')
-      const prompt = new AbortController()
-      activePrompt = prompt
-      const abort = () => { prompt.abort(signal.reason) }
-      signal?.addEventListener('abort', abort, { once: true })
-      return () => {
-        signal?.removeEventListener('abort', abort)
-        prompt.abort()
-        if (activePrompt === prompt) activePrompt = undefined
-      }
-    },
-    close,
+    get activeCallCount() { return mcp.activeCallCount },
+    beginPrompt: mcp.beginPrompt,
+    close: mcp.close,
   }
 }
