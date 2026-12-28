@@ -10,7 +10,7 @@ updated: 2026-12-28
 
 > 上一篇：[专题三：模型目录与路由](03-catalog-and-model-routing.md) ｜ 返回 [主设计文档](../DESIGN.md) ｜ 下一篇：[专题五：可观测性与 Client UI](05-observability-and-client-ui.md)
 
-**涉及源码**：`src/host/config.js`、`src/host/native-session.js`、`src/host/adapter.js`、`src/host/dsh-tool-bridge.js`、`src/host/subagent-bridge.js`
+**涉及源码**：`src/host/config.js`、`src/host/permission-policy.js`、`src/host/native-session.js`、`src/host/adapter.js`、`src/host/loopback-mcp-server.js`、`src/host/dsh-tool-bridge.js`、`src/host/subagent-bridge.js`
 
 ---
 

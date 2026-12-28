@@ -10,7 +10,7 @@ updated: 2026-12-28
 
 > 上一篇：[专题二：存储、游标与恢复](02-session-cursor-and-recovery.md) ｜ 返回 [主设计文档](../DESIGN.md) ｜ 下一篇：[专题四：权限与 MCP 桥](04-permissions-and-mcp-bridges.md)
 
-**涉及源码**：`src/host/catalog.js`、`src/host/adapter.js`、`src/host/native-session.js`、`src/host/model-family-guard.js`
+**涉及源码**：`src/host/catalog.js`、`src/host/catalog-manager.js`、`src/host/adapter.js`、`src/host/native-session.js`、`src/host/model-family-guard.js`
 
 ---
 

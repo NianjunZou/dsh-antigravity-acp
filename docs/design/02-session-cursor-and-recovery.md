@@ -10,7 +10,7 @@ updated: 2026-12-28
 
 > 上一篇：[专题一：协议与生命周期](01-protocol-and-lifecycle.md) ｜ 返回 [主设计文档](../DESIGN.md) ｜ 下一篇：[专题三：模型目录与路由](03-catalog-and-model-routing.md)
 
-**涉及源码**：`src/host/binding-store.js`、`src/host/model-utils.js`、`src/host/adapter.js`、`src/host/fork-source.js`、`src/host/agy-state.js`、`src/host/legacy-takeover.js`
+**涉及源码**：`src/host/binding-store.js`、`src/host/model-utils.js`、`src/host/adapter.js`、`src/host/fork-source.js`、`src/host/fork-resolver.js`、`src/host/agy-state.js`、`src/host/legacy-takeover.js`
 
 ---
 

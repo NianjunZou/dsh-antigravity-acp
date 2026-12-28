@@ -100,18 +100,21 @@ flowchart LR
 | `src/host/index.js` | Cordis 具名导出入口（`name` / `inject` / `Config` / `apply`）、路由注册、串行有界 teardown | 总览 / 专题一 |
 | `src/host/config.js` | Schemastery `.volatile()` 配置（3 项开关）与全链路超时常量 | 专题一 / 专题四 |
 | `src/host/acp-process.js` | `agy acp` 子进程封装、双轨断连、`additionalDirectories` / `session/close` / `fork` / `list`、8 KiB `stderr` 环形缓冲、`forceTerminate()` | [专题一](design/01-protocol-and-lifecycle.md) |
-| `src/host/native-session.js` | 单会话状态机、双段看门狗、权限裁决、`loadSession` 回放门禁、两步切模、优雅 `session/close` | [专题一](design/01-protocol-and-lifecycle.md) / [专题四](design/04-permissions-and-mcp-bridges.md) |
+| `src/host/native-session.js` | 单会话状态机、双段看门狗、统一回合生命周期（`prompt`/`compact`）、`loadSession` 回放门禁、两步切模、优雅 `session/close` | [专题一](design/01-protocol-and-lifecycle.md) |
+| `src/host/permission-policy.js` | DSH 权限预设与审批裁决矩阵（`evaluatePermissionRequest` / 占位过滤 / 审计回调） | [专题四](design/04-permissions-and-mcp-bridges.md) |
 | `src/host/errors.js` | 标准化错误码表（`-32000` / `-32002` / 网络代理 / 超时归因） | [专题一](design/01-protocol-and-lifecycle.md) |
 | `src/host/binding-store.js` | `dsh-storage-domain` 四表持久化、宽容 Zod Schema、进程级 `storageGate` | [专题二](design/02-session-cursor-and-recovery.md) |
-| `src/host/adapter.js` | `LlmAdapter` 主干、SWR 目录、进程池与休眠探测、多目录同步、两阶段游标、透明自愈、防御性日志记录 | [专题二](design/02-session-cursor-and-recovery.md) / [专题三](design/03-catalog-and-model-routing.md) |
+| `src/host/adapter.js` | `LlmAdapter` 主干、进程池与休眠探测、多目录同步、阶段化 `streamWithConfig`（两阶段游标与透明自愈）、防御性日志记录 | [专题二](design/02-session-cursor-and-recovery.md) / [专题三](design/03-catalog-and-model-routing.md) |
+| `src/host/catalog-manager.js` | SWR 模型目录缓存（内存+磁盘）、后台单飞探活、2.5s 冷启动上界与模型上下文窗口管理 | [专题三](design/03-catalog-and-model-routing.md) |
 | `src/host/model-utils.js` | 消息边界定位（`MessageId` + `compact-checkpoint`）、Rewind 重锚、图片 + `FileBlock` (`resource_link`) 编码、Usage 归一化 | [专题二](design/02-session-cursor-and-recovery.md) |
-| `src/host/fork-source.js` | DSH fork 继承前缀解析、多候选消歧与最新切点门禁 | [专题二](design/02-session-cursor-and-recovery.md) |
+| `src/host/fork-source.js` & `fork-resolver.js` | DSH fork 继承前缀解析、多候选消歧与最新切点门禁 | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/agy-state.js` | `HOME` / `XDG_DATA_HOME` / `XDG_CONFIG_HOME` 快照与目录恢复覆盖 | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/legacy-takeover.js` | 只读扫描 `@zaimokuza/dsh-acp-adapter` `sidecar.sqlite` 并经用户确认后接管 | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/catalog.js` | `availableModels` 精确逐模型建档、`none/low/medium/high/xhigh/max` 映射与 `prepareCall` 宽容集 | [专题三](design/03-catalog-and-model-routing.md) |
 | `src/host/model-family-guard.js` | 极薄 `agent/pre-step` 跨家族锁与 `acp-*antigravity*` 旧源识别 | [专题三](design/03-catalog-and-model-routing.md) |
-| `src/host/dsh-tool-bridge.js` | 回环 HTTP MCP 桥（精选非重叠 DSH 工具 + 永久屏蔽清单 + `activeCallCount`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
-| `src/host/subagent-bridge.js` | 回环 HTTP MCP 桥（全模型跨家族委派 + `executionSummary`；仅非 Orchestrator 挂载） | [专题四](design/04-permissions-and-mcp-bridges.md) |
+| `src/host/loopback-mcp-server.js` | 共享本地回环 HTTP JSON-RPC MCP 传输基座（`127.0.0.1:0`、Bearer `timingSafeEqual` 鉴权、并发限制、`beginPrompt`/`close`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
+| `src/host/dsh-tool-bridge.js` | 精选非重叠 DSH 工具桥（白名单分组 + 永久屏蔽清单，复用 `loopback-mcp-server.js`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
+| `src/host/subagent-bridge.js` | 全模型跨家族子代理桥（`executionSummary` 回传；仅非 Orchestrator 挂载，复用 `loopback-mcp-server.js`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
 | `src/host/compact-command.js` | 按会话注册的 `/compact [focus]` 透传与看门狗保护 | [专题五](design/05-observability-and-client-ui.md) |
 | `src/host/process-updates.js` & `event-mapper.js` | `interaction_<hex8>` 过滤、纯思考/正文分离、`file://` 链接改写、`<= 2 KiB` `lastSummary` | [专题五](design/05-observability-and-client-ui.md) |
 | `src/host/tool-activity.js` & `acp-snapshots.js` | 有界只读快照（工具活动 ≤ 4 KiB、命令目录 ≤ 16 KiB、按轮隔离的 Plan） | [专题五](design/05-observability-and-client-ui.md) |
