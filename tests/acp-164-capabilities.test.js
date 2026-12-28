@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import test from 'node:test'
+import { agent, methods, ndJsonStream } from '@agentclientprotocol/sdk'
+import { Readable, Writable } from 'node:stream'
+import { AntigravityAcpAdapter } from '../src/host/adapter.js'
+import { AcpProcess } from '../src/host/acp-process.js'
+import { resolveConfig } from '../src/host/config.js'
+import { DiagnosticsService } from '../src/host/diagnostics.js'
+import { NativeAcpSession } from '../src/host/native-session.js'
+
+function createFakeRuntime({
+  supportsAdditionalDirectories = true,
+  supportsSessionClose = true,
+  useSnakeCaseCaps = false,
+  hangClose = false,
+  onNew,
+  onResume,
+  onClose,
+} = {}) {
+  const spawns = []
+  return {
+    spawns,
+    async resolveExecutable(bin) { return bin },
+    spawn() {
+      const clientToAgent = new PassThrough()
+      const agentToClient = new PassThrough()
+      const stderr = new EventEmitter()
+      let resolveDone
+      const done = new Promise(resolve => { resolveDone = resolve })
+      let exited = false
+      const finish = () => {
+        if (exited) return
+        exited = true
+        clientToAgent.end()
+        agentToClient.end()
+        resolveDone({ code: 0, signal: null })
+      }
+      const sessionCaps = {
+        resume: {},
+        load: {},
+        fork: {},
+        ...(supportsAdditionalDirectories ? { additionalDirectories: {} } : {}),
+        ...(supportsSessionClose ? { close: {} } : {}),
+      }
+      const app = agent({ name: 'fake-agy-164' })
+        .onRequest(methods.agent.initialize, async () => ({
+          protocolVersion: 1,
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' },
+          agentCapabilities: useSnakeCaseCaps
+            ? { load_session: true, session_capabilities: sessionCaps, promptCapabilities: { image: true, embeddedContext: true } }
+            : { loadSession: true, sessionCapabilities: sessionCaps, promptCapabilities: { image: true, embeddedContext: true } },
+        }))
+        .onRequest(methods.agent.session.new, async ({ params }) => {
+          onNew?.(params)
+          return {
+            sessionId: 'agy-s1',
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+              { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] },
+            ],
+            models: { availableModels: [{ modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-neon-high' }, { modelId: 'gemini-4-neon-xhigh' }] },
+          }
+        })
+        .onRequest(methods.agent.session.resume, async ({ params }) => {
+          onResume?.(params)
+          return {
+            sessionId: params.sessionId,
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+              { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] },
+            ],
+          }
+        })
+        .onRequest('session/close', async ({ params }) => {
+          onClose?.(params)
+          if (hangClose) {
+            await new Promise(() => {})
+          }
+          return {}
+        })
+        .onRequest(methods.agent.session.prompt, async ({ params }) => {
+          await conn.client.notify(methods.client.session.update, {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+          })
+          return { stopReason: 'end_turn' }
+        })
+      const conn = app.connect(ndJsonStream(Writable.toWeb(agentToClient), Readable.toWeb(clientToAgent)))
+      clientToAgent.once('end', () => {
+        try { conn.close() } catch {}
+        finish()
+      })
+      const child = {
+        stdin: clientToAgent,
+        stdout: agentToClient,
+        stderr,
+        done,
+        terminate() {
+          try { conn.close() } catch {}
+          finish()
+        },
+        async waitForExit() {
+          await done
+          return true
+        },
+      }
+      spawns.push(child)
+      return child
+    },
+  }
+}
+
+test('AcpProcess passes additionalDirectories only when advertised and non-empty (camelCase & snake_case)', async () => {
+  const newCalls = []
+  const runtimeCamel = createFakeRuntime({
+    supportsAdditionalDirectories: true,
+    onNew: params => newCalls.push(params),
+  })
+  const proc1 = await AcpProcess.start({
+    runtime: runtimeCamel,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    onUpdate: () => {},
+    onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+  })
+  assert.equal(proc1.supportsAdditionalDirectories, true)
+  await proc1.newSession('/repo/main', [], undefined, ['/repo/extra-a', '/repo/extra-b'])
+  assert.deepEqual(newCalls[0].additionalDirectories, ['/repo/extra-a', '/repo/extra-b'])
+  await proc1.newSession('/repo/main', [], undefined, [])
+  assert.equal('additionalDirectories' in newCalls[1], false)
+  await proc1.dispose()
+
+  const snakeCalls = []
+  const runtimeSnake = createFakeRuntime({
+    supportsAdditionalDirectories: true,
+    useSnakeCaseCaps: true,
+    onNew: params => snakeCalls.push(params),
+  })
+  const proc2 = await AcpProcess.start({
+    runtime: runtimeSnake,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    onUpdate: () => {},
+    onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+  })
+  assert.equal(proc2.supportsAdditionalDirectories, true)
+  assert.equal(proc2.supportsLoadSession, true)
+  await proc2.newSession('/repo/main', [], undefined, ['/repo/extra-c'])
+  assert.deepEqual(snakeCalls[0].additionalDirectories, ['/repo/extra-c'])
+  await proc2.dispose()
+
+  const unsupportedCalls = []
+  const runtimeOld = createFakeRuntime({
+    supportsAdditionalDirectories: false,
+    onNew: params => unsupportedCalls.push(params),
+  })
+  const proc3 = await AcpProcess.start({
+    runtime: runtimeOld,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    onUpdate: () => {},
+    onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+  })
+  assert.equal(proc3.supportsAdditionalDirectories, false)
+  await proc3.newSession('/repo/main', [], undefined, ['/repo/extra-a'])
+  assert.equal('additionalDirectories' in unsupportedCalls[0], false)
+  await proc3.dispose()
+})
+
+test('Adapter resolves DSH workspaceRegistry extra dirs, reconnects on change keeping agySessionId, and reports count in diagnostics', async () => {
+  const newParams = []
+  const resumeParams = []
+  const closeCalls = []
+  const runtime = createFakeRuntime({
+    supportsAdditionalDirectories: true,
+    supportsSessionClose: true,
+    onNew: params => newParams.push(params),
+    onResume: params => resumeParams.push(params),
+    onClose: params => closeCalls.push(params),
+  })
+
+  let workspaceResources = [
+    { kind: 'dir', path: '/repo/main' },
+    { kind: 'dir', path: '/repo/shared' },
+    { kind: 'dir', path: '/repo/shared' },
+    { kind: 'dir', path: '/repo/docs' },
+  ]
+  const workspaceRegistry = {
+    resolveBySession: id => (id === 's-multi' ? { id: 'ws-1', defaultEnvironmentId: 'env-1' } : undefined),
+    environments: {
+      get: envId => (envId === 'env-1' ? { id: 'env-1', resources: workspaceResources } : undefined),
+    },
+  }
+  const bindings = new Map()
+  const store = {
+    get: id => bindings.get(id),
+    put: async (id, value) => { bindings.set(id, value) },
+    listBindings: () => [...bindings.entries()],
+    getCatalogCache: () => undefined,
+    getContextWindow: () => undefined,
+  }
+  const fakeAgent = {
+    id: 's-multi',
+    session: { id: 's-multi', header: { origin: 'root' } },
+  }
+  const ctx = {
+    subprocess: runtime,
+    workingDirectory: { get: () => '/repo/main' },
+    agents: { get: id => (id === 's-multi' ? fakeAgent : undefined) },
+    get: key => {
+      if (key === 'workspaceRegistry') return workspaceRegistry
+      return undefined
+    },
+  }
+  const adapter = new AntigravityAcpAdapter(resolveConfig(), ctx, store, { sleepCheckIntervalMs: 0 })
+  const diagnostics = new DiagnosticsService(ctx, { store, adapter })
+
+  try {
+    const firstTurn = adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 's-multi',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    })
+    for await (const _chunk of firstTurn) {}
+    assert.equal(newParams.length, 1)
+    assert.deepEqual(newParams[0].additionalDirectories, ['/repo/shared', '/repo/docs'])
+
+    const diag1 = await diagnostics.list()
+    assert.equal(diag1[0].additionalDirectoriesCount, 2)
+
+    workspaceResources = [
+      { kind: 'dir', path: '/repo/main' },
+      { kind: 'dir', path: '/repo/shared' },
+      { kind: 'dir', path: '/repo/infra' },
+      { kind: 'dir', path: '/repo/tools' },
+    ]
+    const secondTurn = adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 's-multi',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'next' }] },
+      ],
+    })
+    for await (const _chunk of secondTurn) {}
+
+    assert.equal(closeCalls.length, 1)
+    assert.equal(closeCalls[0].sessionId, 'agy-s1')
+    assert.equal(resumeParams.length, 1)
+    assert.equal(resumeParams[0].sessionId, 'agy-s1')
+    assert.deepEqual(resumeParams[0].additionalDirectories, ['/repo/shared', '/repo/infra', '/repo/tools'])
+
+    const diag2 = await diagnostics.list()
+    assert.equal(diag2[0].additionalDirectoriesCount, 3)
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+test('NativeAcpSession.close() sends bounded session/close and never hangs; forceClose() skips session/close', async () => {
+  const closedIds = []
+  const runtimeHangingClose = createFakeRuntime({
+    supportsSessionClose: true,
+    hangClose: true,
+    onClose: params => closedIds.push(params.sessionId),
+  })
+  const session = await NativeAcpSession.start({
+    runtime: runtimeHangingClose,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    closeSessionTimeoutMs: 50,
+  })
+  const start = Date.now()
+  await session.close()
+  const elapsed = Date.now() - start
+  assert.deepEqual(closedIds, ['agy-s1'])
+  assert.ok(elapsed < 1500, `expected bounded session/close timeout, got ${elapsed}ms`)
+
+  const forceClosedIds = []
+  const runtimeForce = createFakeRuntime({
+    supportsSessionClose: true,
+    onClose: params => forceClosedIds.push(params.sessionId),
+  })
+  const session2 = await NativeAcpSession.start({
+    runtime: runtimeForce,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+  })
+  await session2.forceClose()
+  assert.deepEqual(forceClosedIds, [])
+})

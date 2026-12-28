@@ -255,6 +255,32 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   /**
+   * Resolve ordered, deduplicated extra workspace directories (DSH 0.4 multi-dir
+   * workspaces) excluding the primary `cwd`. Returns `[]` when unavailable.
+   */
+  #resolveAdditionalDirectories(sessionId, cwd) {
+    try {
+      const registry = this.ctx.get?.('workspaceRegistry')
+      const workspace = registry?.resolveBySession?.(sessionId)
+      const envId = workspace?.defaultEnvironmentId
+      const env = envId ? registry?.environments?.get?.(envId) : undefined
+      const resources = Array.isArray(env?.resources) ? env.resources : []
+      const dirs = []
+      const seen = new Set(typeof cwd === 'string' && cwd ? [cwd] : [])
+      for (const resource of resources) {
+        if (resource?.kind !== 'dir') continue
+        const dir = typeof resource.path === 'string' ? resource.path.trim() : ''
+        if (!dir || seen.has(dir)) continue
+        seen.add(dir)
+        dirs.push(dir)
+      }
+      return dirs
+    } catch {
+      return []
+    }
+  }
+
+  /**
    * Respect explicit DSH `/permission` restrictions (such as `read-only`,
    * `workspace-write`, `auto`, or `approvalPolicy === 'never'`) even when
    * `config.dangerouslySkipPermissions` defaults to `true`.
@@ -991,12 +1017,15 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     })
     const cachedBeforeAcquire = this.sessions.get(sessionId)
     const wantsSubagentBridge = !isOrchestratorModel(options.model)
+    const additionalDirectories = this.#resolveAdditionalDirectories(sessionId, cwd)
+    const additionalDirectoriesKey = JSON.stringify(additionalDirectories)
     let wasReused = Boolean(
       cachedBeforeAcquire?.process
       && !cachedBeforeAcquire?.disconnected
       && !cachedBeforeAcquire?.staleAfterSleep
       && Boolean(cachedBeforeAcquire.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions)
-      && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) === wantsSubagentBridge,
+      && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) === wantsSubagentBridge
+      && (this.sessionMeta.get(sessionId)?.additionalDirectoriesKey ?? '[]') === additionalDirectoriesKey,
     )
     this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
     this.clearIdleTimer(sessionId)
@@ -1245,7 +1274,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const wantsSubagentBridge = !isOrchestratorModel(model)
     const bridgeMismatch = Boolean(session)
       && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) !== wantsSubagentBridge
-    if (!session?.process || session.disconnected || session.staleAfterSleep || configMismatch || bridgeMismatch) {
+    const additionalDirectories = this.#resolveAdditionalDirectories(sessionId, cwd)
+    const additionalDirectoriesKey = JSON.stringify(additionalDirectories)
+    const additionalDirectoriesMismatch = Boolean(session)
+      && (this.sessionMeta.get(sessionId)?.additionalDirectoriesKey ?? '[]') !== additionalDirectoriesKey
+    if (!session?.process || session.disconnected || session.staleAfterSleep || configMismatch || bridgeMismatch || additionalDirectoriesMismatch) {
       if (session) {
         this.sessions.delete(sessionId)
         this.sessionMeta.delete(sessionId)
@@ -1263,6 +1296,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           agent,
           approval: this.ctx.get?.('approval'),
           cwd,
+          additionalDirectories,
           sessionId: forkFromSessionId ? undefined : binding?.agySessionId,
           ...(forkFromSessionId ? { forkFromSessionId } : {}),
           ...(envOverrides ? { envOverrides } : {}),
@@ -1299,7 +1333,12 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           lastSummary: binding?.lastSummary ?? '',
         })
       }
-      this.sessionMeta.set(sessionId, { isSubagent: isSubagentSession(agent, this.ctx), subagentBridgeRequested: wantsSubagentBridge })
+      this.sessionMeta.set(sessionId, {
+        isSubagent: isSubagentSession(agent, this.ctx),
+        subagentBridgeRequested: wantsSubagentBridge,
+        additionalDirectoriesKey,
+        additionalDirectoriesCount: additionalDirectories.length,
+      })
       this.touchSession(sessionId, session)
       this.evictExcessSessions(sessionId)
     } else {

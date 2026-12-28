@@ -2,6 +2,7 @@ import { AcpProcess } from './acp-process.js'
 import { resolveTargetEffort } from './catalog.js'
 import {
   DEFAULT_CANCEL_WAIT_MS,
+  DEFAULT_CLOSE_SESSION_TIMEOUT_MS,
   DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
   DEFAULT_STALL_TIMEOUT_MS,
 } from './config.js'
@@ -57,11 +58,12 @@ export class NativeAcpSession {
   #wakeTurn
 
   constructor({
-    runtime, config, ctx, agent, approval, session, process, cwd,
+    runtime, config, ctx, agent, approval, session, process, cwd, additionalDirectories = [],
     bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
+    closeSessionTimeoutMs = DEFAULT_CLOSE_SESSION_TIMEOUT_MS,
     now = () => Date.now(),
   }) {
     this.runtime = runtime
@@ -71,6 +73,7 @@ export class NativeAcpSession {
     this.approval = approval
     this.sessionId = session.sessionId
     this.cwd = cwd
+    this.additionalDirectories = Array.isArray(additionalDirectories) ? [...additionalDirectories] : []
     this.configOptions = session.configOptions ?? []
     this.availableModels = session.models?.availableModels ?? []
     this.promptCapabilities = process.promptCapabilities
@@ -91,6 +94,7 @@ export class NativeAcpSession {
     this.firstActivityTimeoutMs = firstActivityTimeoutMs
     this.stallTimeoutMs = stallTimeoutMs
     this.cancelWaitMs = cancelWaitMs
+    this.closeSessionTimeoutMs = closeSessionTimeoutMs
     this.now = now
     this.inTurn = false
     this.lastUsage = undefined
@@ -193,9 +197,9 @@ export class NativeAcpSession {
   }
 
   static async start({
-    runtime, config, ctx, agent, approval, cwd, sessionId, forkFromSessionId, envOverrides,
+    runtime, config, ctx, agent, approval, cwd, additionalDirectories = [], sessionId, forkFromSessionId, envOverrides,
     bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
-    firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, now, signal,
+    firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, closeSessionTimeoutMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
     let session
@@ -241,14 +245,14 @@ export class NativeAcpSession {
         if (!proc.supportsSessionFork) {
           throw new AntigravityError('ACP_FORK_UNSUPPORTED', 'This Antigravity CLI version does not advertise ACP session/fork.')
         }
-        const forked = await proc.forkSession(forkFromSessionId, cwd, mcpServers, signal)
+        const forked = await proc.forkSession(forkFromSessionId, cwd, mcpServers, signal, additionalDirectories)
         if (!forked || typeof forked !== 'object' || typeof forked.sessionId !== 'string' || !forked.sessionId) {
           throw new AntigravityError('ACP_FORK_FAILED', 'Antigravity session/fork did not return a new session id.')
         }
         response = forked
       } else if (sessionId) {
         try {
-          const resumed = await proc.resumeSession(sessionId, cwd, mcpServers, signal)
+          const resumed = await proc.resumeSession(sessionId, cwd, mcpServers, signal, additionalDirectories)
           response = {
             ...(resumed && typeof resumed === 'object' ? resumed : {}),
             sessionId: resumed?.sessionId ?? sessionId,
@@ -257,7 +261,7 @@ export class NativeAcpSession {
           if (!isAuthRequired(resumeError) && proc.supportsLoadSession && !signal?.aborted) {
             replaying = true
             try {
-              const loaded = await proc.loadSession(sessionId, cwd, mcpServers, signal)
+              const loaded = await proc.loadSession(sessionId, cwd, mcpServers, signal, additionalDirectories)
               const configOptions = Array.isArray(loaded?.configOptions) && loaded.configOptions.length > 0
                 ? loaded.configOptions
                 : replayedConfigOptions
@@ -274,7 +278,7 @@ export class NativeAcpSession {
           }
         }
       } else {
-        response = await proc.newSession(cwd, mcpServers, signal)
+        response = await proc.newSession(cwd, mcpServers, signal, additionalDirectories)
       }
       session = new NativeAcpSession({
         runtime,
@@ -285,6 +289,7 @@ export class NativeAcpSession {
         session: response,
         process: proc,
         cwd,
+        additionalDirectories,
         bridges: activeBridges,
         onContextWindow,
         onStatusUpdate,
@@ -297,6 +302,7 @@ export class NativeAcpSession {
         firstActivityTimeoutMs,
         stallTimeoutMs,
         cancelWaitMs,
+        closeSessionTimeoutMs,
         now,
       })
       if (earlyCommandsUpdate) session.handleUpdate(earlyCommandsUpdate)
@@ -826,6 +832,12 @@ export class NativeAcpSession {
   async close() {
     const proc = this.process
     this.process = undefined
+    if (proc && !this.disconnected && this.sessionId && proc.supportsSessionClose && typeof proc.closeSession === 'function') {
+      const timeoutMs = Number.isFinite(this.closeSessionTimeoutMs) && this.closeSessionTimeoutMs > 0
+        ? this.closeSessionTimeoutMs
+        : DEFAULT_CLOSE_SESSION_TIMEOUT_MS
+      await proc.closeSession(this.sessionId, AbortSignal.timeout(timeoutMs)).catch(() => {})
+    }
     await Promise.allSettled([proc?.dispose?.(), ...this.bridges.map(bridge => bridge.close())])
   }
 

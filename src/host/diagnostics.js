@@ -42,6 +42,7 @@ export class DiagnosticsService {
         permissionBypassed: status?.permissionBypassed === true,
         permissionAudit,
         commandsCount,
+        additionalDirectoriesCount: this.adapter?.sessionMeta?.get?.(sessionId)?.additionalDirectoriesCount ?? 0,
         legacyTakeover: Boolean(binding?.legacyTakeover),
         forkedFrom: binding?.forkedFrom ? { sessionId: binding.forkedFrom.sessionId ?? null, agySessionId: binding.forkedFrom.agySessionId ?? null } : null,
         updatedAt: binding?.updatedAt ?? null,

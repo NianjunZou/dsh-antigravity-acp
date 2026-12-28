@@ -130,21 +130,38 @@ export class AcpProcess {
     return this.#stderrTailBuffer?.read?.() ?? ''
   }
 
+  #sessionCapabilities() {
+    const caps = this.initializeResult?.agentCapabilities
+    return caps?.sessionCapabilities ?? caps?.session_capabilities
+  }
+
+  #withAdditionalDirectories(params, additionalDirectories) {
+    if (!this.supportsAdditionalDirectories) return params
+    if (!Array.isArray(additionalDirectories) || additionalDirectories.length === 0) return params
+    return { ...params, additionalDirectories }
+  }
+
   get supportsLoadSession() {
-    return this.initializeResult?.agentCapabilities?.loadSession === true
+    const caps = this.initializeResult?.agentCapabilities
+    return caps?.loadSession === true || caps?.load_session === true
   }
 
   get supportsSessionFork() {
-    const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities
+    const capabilities = this.#sessionCapabilities()
     return Boolean(capabilities && typeof capabilities === 'object' && Object.hasOwn(capabilities, 'fork'))
   }
 
   get supportsSessionList() {
-    return Boolean(this.initializeResult?.agentCapabilities?.sessionCapabilities?.list)
+    return Boolean(this.#sessionCapabilities()?.list)
   }
 
   get supportsSessionClose() {
-    return Boolean(this.initializeResult?.agentCapabilities?.sessionCapabilities?.close)
+    return Boolean(this.#sessionCapabilities()?.close)
+  }
+
+  get supportsAdditionalDirectories() {
+    const capabilities = this.#sessionCapabilities()
+    return Boolean(capabilities && typeof capabilities === 'object' && capabilities.additionalDirectories != null)
   }
 
   static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal, envOverrides }) {
@@ -285,32 +302,37 @@ export class AcpProcess {
     }
   }
 
-  newSession(cwd, mcpServers = [], signal) {
-    return this.#request(methods.agent.session.new, { cwd, mcpServers }, DEFAULT_REQUEST_TIMEOUT_MS, signal)
+  newSession(cwd, mcpServers = [], signal, additionalDirectories) {
+    return this.#request(
+      methods.agent.session.new,
+      this.#withAdditionalDirectories({ cwd, mcpServers }, additionalDirectories),
+      DEFAULT_REQUEST_TIMEOUT_MS,
+      signal,
+    )
   }
 
-  resumeSession(sessionId, cwd, mcpServers = [], signal) {
+  resumeSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories) {
     return this.#request(
       methods.agent.session.resume,
-      { sessionId, cwd, mcpServers },
+      this.#withAdditionalDirectories({ sessionId, cwd, mcpServers }, additionalDirectories),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
   }
 
-  loadSession(sessionId, cwd, mcpServers = [], signal) {
+  loadSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories) {
     return this.#request(
       methods.agent.session.load,
-      { sessionId, cwd, mcpServers },
+      this.#withAdditionalDirectories({ sessionId, cwd, mcpServers }, additionalDirectories),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
   }
 
-  forkSession(sessionId, cwd, mcpServers = [], signal) {
+  forkSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories) {
     return this.#request(
       'session/fork',
-      { sessionId, cwd, mcpServers },
+      this.#withAdditionalDirectories({ sessionId, cwd, mcpServers }, additionalDirectories),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
