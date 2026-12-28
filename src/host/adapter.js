@@ -2,20 +2,15 @@ import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import * as sessionStore from '@deepseek-ai/dsh-session-store'
 import { truncateSummary } from './binding-store.js'
 import {
-  buildCatalogFromSession,
-  CACHED_MODEL_BADGE,
-  CATALOG_FRESH_TTL_MS,
-  COLD_START_WAIT_MS,
-  DISCOVERY_TIMEOUT_MS,
   INCOMPLETE_RECONNECT_COOLDOWN_MS,
   isOrchestratorModel,
   withDispatchCompatibleReasoning,
 } from './catalog.js'
+import { CatalogManager } from './catalog-manager.js'
 import {
   CONFIG_KEYS,
   configValueEqual,
   DEFAULT_CANCEL_WAIT_MS,
-  DEFAULT_CONTEXT_WINDOW,
   DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
   DEFAULT_FORCE_EXIT_WAIT_MS,
   DEFAULT_SLEEP_CHECK_INTERVAL_MS,
@@ -42,11 +37,11 @@ import {
 import { COMMANDS_EVENT, PERMISSION_EVENT, PLAN_EVENT } from './acp-snapshots.js'
 import {
   buildRecordedStateEnvOverrides,
-  currentAgyHome,
   hasRecordedStateChanged,
   recordedAgyStateFields,
 } from './agy-state.js'
-import { forkPrefixMatches, forkPromptCursor, inheritedForkCount } from './fork-source.js'
+import { resolveForkSource } from './fork-resolver.js'
+import { inheritedForkCount } from './fork-source.js'
 import { isLegacyAntigravityProvider } from './model-family-guard.js'
 import { NativeAcpSession } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
@@ -128,24 +123,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.idleTimers = new Map()
     this.activePrompts = new Map()
     this.retiring = new Set()
-    this.discoveredContextWindows = new Map()
-    const persistedCatalog = store?.getCatalogCache?.()
-    if (persistedCatalog?.models) {
-      this.catalog = {
-        models: persistedCatalog.models,
-        defaultReasoning: persistedCatalog.defaultReasoning,
-        supportsImage: persistedCatalog.supportsImage === true,
-      }
-      this.catalogFetchedAt = typeof persistedCatalog.fetchedAt === 'number'
-        ? persistedCatalog.fetchedAt
-        : undefined
-    } else {
-      this.catalog = undefined
-      this.catalogFetchedAt = undefined
-    }
-    this.catalogStale = false
     this.incompleteReconnectBySession = new Map()
-    this.discovery = undefined
     this.pendingEnvOverrides = new Map()
     this.recordedHomeActive = new Set()
     this.lastCommandsKeyBySession = new Map()
@@ -157,9 +135,6 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS
     this.subagentIdleTtlMs = options.subagentIdleTtlMs ?? SUBAGENT_SESSION_IDLE_TTL_MS
     this.maxCachedSessions = options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS
-    this.catalogFreshTtlMs = options.catalogFreshTtlMs ?? CATALOG_FRESH_TTL_MS
-    this.coldStartWaitMs = options.coldStartWaitMs ?? COLD_START_WAIT_MS
-    this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? DISCOVERY_TIMEOUT_MS
     this.incompleteReconnectCooldownMs = options.incompleteReconnectCooldownMs ?? INCOMPLETE_RECONNECT_COOLDOWN_MS
     this.onModelsUpdated = options.onModelsUpdated
     this.statusService = options.statusService
@@ -170,6 +145,27 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.disposeController = new AbortController()
     this.disposed = false
     this.tasks = new Set()
+    this.catalogManager = new CatalogManager({
+      config,
+      ctx,
+      store,
+      sessions: this.sessions,
+      now: this.now,
+      catalogFreshTtlMs: options.catalogFreshTtlMs,
+      coldStartWaitMs: options.coldStartWaitMs,
+      discoveryTimeoutMs: options.discoveryTimeoutMs,
+      firstActivityTimeoutMs: this.firstActivityTimeoutMs,
+      stallTimeoutMs: this.stallTimeoutMs,
+      cancelWaitMs: this.cancelWaitMs,
+      onModelsUpdated: this.onModelsUpdated,
+      statusService: this.statusService,
+      disposeSignal: this.disposeController.signal,
+      track: task => this.#track(task),
+      getGeneration: () => this.configGeneration,
+      isDisposed: () => this.disposed,
+      assertDeployment: cfg => this.assertDeployment(cfg),
+      inputModalitiesFor: supportsImage => this.inputModalitiesFor(supportsImage),
+    })
 
     const sleepCheckIntervalMs = options.sleepCheckIntervalMs ?? DEFAULT_SLEEP_CHECK_INTERVAL_MS
     const sleepDriftThresholdMs = options.sleepDriftThresholdMs ?? DEFAULT_SLEEP_DRIFT_THRESHOLD_MS
@@ -304,163 +300,20 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return config
   }
 
-  async #readSessionEvents(session, toSeqExclusive) {
-    try {
-      if (typeof session?.readEvents === 'function') {
-        const events = toSeqExclusive === undefined
-          ? await session.readEvents()
-          : await session.readEvents(0, toSeqExclusive)
-        if (Array.isArray(events)) return events
-      }
-    } catch {
-      // A fork whose history cannot be read is left to the normal new-session gate.
-    }
-    return []
-  }
+  get catalog() { return this.catalogManager.catalog }
+  set catalog(value) { this.catalogManager.catalog = value }
 
-  /**
-   * agy 1.6.1 advertises session/fork but no history cursor (cursor_update is
-   * never sent, and session/fork has no cursorId support we can rely on).
-   * Forking therefore copies the whole parent agy session. Only accept a DSH
-   * fork that cuts at the latest conversation state of the parent; an earlier
-   * cut would silently give the child a different context than DSH shows.
-   */
-  async #forkCutsAtLatestBoundary(parentSessionId, inheritedCount) {
-    const hasLaterTurn = events => {
-      for (const event of events) {
-        const type = event?.type
-        if (type === 'user/message' || type === 'assistant/message') return true
-      }
-      return false
-    }
-    const liveSession = this.ctx.agents.get?.(parentSessionId)?.session
-    if (typeof liveSession?.readEvents === 'function') {
-      try {
-        const tail = await liveSession.readEvents(inheritedCount)
-        if (Array.isArray(tail)) return !hasLaterTurn(tail)
-      } catch {
-        return false
-      }
-    }
-    const query = this.ctx.get?.('sessionQuery')
-    if (!query) return true
-    if (typeof query.readEvent === 'function') {
-      try {
-        const window = await query.readEvent({
-          sessionId: parentSessionId,
-          seq: inheritedCount,
-          before: 0,
-          after: 64,
-        })
-        const windowEvents = Array.isArray(window?.events) && window.events.length > 0
-          ? window.events.filter(event => event && (event.seq === undefined || event.seq >= inheritedCount))
-          : (window?.target ? [window.target] : [])
-        if (windowEvents.length > 0) {
-          if (hasLaterTurn(windowEvents)) return false
-          if (windowEvents.length < 64) return true
-        }
-      } catch (error) {
-        const msg = String(error?.message ?? '')
-        if (/out of range|not found|beyond|no event/i.test(msg)) return true
-        // Fall through to readSession only when available; otherwise fail-closed.
-        if (typeof query.readSession !== 'function') return false
-      }
-    }
-    if (typeof query.readSession === 'function') {
-      try {
-        const snapshot = await query.readSession(parentSessionId)
-        if (!Array.isArray(snapshot?.events)) return false
-        return !hasLaterTurn(snapshot.events.slice(inheritedCount))
-      } catch {
-        return false
-      }
-    }
-    return true
-  }
+  get catalogFetchedAt() { return this.catalogManager.catalogFetchedAt }
+  set catalogFetchedAt(value) { this.catalogManager.catalogFetchedAt = value }
 
-  /**
-   * Resolve the agy parent binding for a DSH fork child. Ordinary DSH forks
-   * do not carry parentSession, so the inherited prefix is matched against the
-   * bound ACP sessions by the last inherited event(s). Side conversations do
-   * carry parentSession and use it directly.
-   */
-  async #resolveForkSource(agent, sessionId, cwd, isPromptMessage) {
-    const session = agent?.session
-    const inheritedCount = inheritedForkCount(session)
-    if (inheritedCount === undefined) return undefined
-    const events = await this.#readSessionEvents(session, inheritedCount)
-    if (events.length < inheritedCount) return undefined
-    const inherited = events.slice(0, inheritedCount)
-    const cursor = forkPromptCursor(inherited, isPromptMessage)
-    const parentSessionId = typeof session.header?.parentSession === 'string' ? session.header.parentSession : undefined
-    const candidates = []
-    if (parentSessionId) {
-      const binding = await this.store.get(parentSessionId)
-      if (binding?.agySessionId) candidates.push([parentSessionId, binding])
-    } else {
-      const entries = typeof this.store.listBindings === 'function' ? this.store.listBindings() : []
-      for (const [candidateId, binding] of entries) {
-        if (candidateId === sessionId || !binding?.agySessionId) continue
-        // A worktree fork legitimately starts the child in a different cwd
-        // than the parent binding; the inherited prefix is the identity check.
-        candidates.push([candidateId, binding])
-      }
-    }
-    if (!candidates.length) return undefined
-    const query = this.ctx.get?.('sessionQuery')
-    const matchedCandidates = []
-    for (const [candidateId, binding] of candidates) {
-      if (parentSessionId) {
-        const latest = await this.#forkCutsAtLatestBoundary(candidateId, inheritedCount)
-        return { parentSessionId: candidateId, binding, ...cursor, ...(latest ? {} : { forkPointUnsupported: true }) }
-      }
-      let matched = false
-      try {
-        if (query?.readEvent) {
-          const window = await query.readEvent({
-            sessionId: candidateId,
-            seq: inheritedCount - 1,
-            before: inheritedCount > 1 ? 1 : 0,
-            after: 0,
-          })
-          matched = forkPrefixMatches(inherited, window.events?.length ? window.events : [window.target], inheritedCount)
-        } else {
-          const liveSession = this.ctx.agents.get?.(candidateId)?.session
-          const candidateEvents = typeof liveSession?.readEvents === 'function'
-            ? await liveSession.readEvents(0, inheritedCount)
-            : []
-          matched = forkPrefixMatches(inherited, candidateEvents, inheritedCount)
-        }
-      } catch {
-        matched = false
-      }
-      if (matched) {
-        const latest = await this.#forkCutsAtLatestBoundary(candidateId, inheritedCount)
-        matchedCandidates.push({
-          parentSessionId: candidateId,
-          binding,
-          latest,
-          exactCount: binding.forwardedUserCount === cursor.promptCount,
-        })
-      }
-    }
-    if (!matchedCandidates.length) return undefined
-    matchedCandidates.sort((a, b) => {
-      if (a.latest !== b.latest) return a.latest ? -1 : 1
-      if (a.exactCount !== b.exactCount) return a.exactCount ? -1 : 1
-      const aRoot = !a.binding.forkedFrom
-      const bRoot = !b.binding.forkedFrom
-      if (aRoot !== bRoot) return aRoot ? -1 : 1
-      return (a.binding.updatedAt ?? Number.MAX_SAFE_INTEGER) - (b.binding.updatedAt ?? Number.MAX_SAFE_INTEGER)
-    })
-    const best = matchedCandidates[0]
-    return {
-      parentSessionId: best.parentSessionId,
-      binding: best.binding,
-      ...cursor,
-      ...(best.latest ? {} : { forkPointUnsupported: true }),
-    }
-  }
+  get catalogStale() { return this.catalogManager.catalogStale }
+  set catalogStale(value) { this.catalogManager.catalogStale = value }
+
+  get discoveredContextWindows() { return this.catalogManager.discoveredContextWindows }
+  set discoveredContextWindows(value) { this.catalogManager.discoveredContextWindows = value }
+
+  get discovery() { return this.catalogManager.discovery }
+  set discovery(value) { this.catalogManager.discovery = value }
 
   /** Diagnostics: close the live ACP process for one session but keep its binding. */
   async reconnectSession(sessionId, { force = false } = {}) {
@@ -610,39 +463,15 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   clearDiscoveredContextWindows() {
-    this.discoveredContextWindows.clear()
-    void this.store?.clearContextWindows?.()?.catch?.(error => {
-      this.ctx.logger?.warn?.(`antigravity-acp: failed to clear cached model context windows: ${String(error)}`)
-    })
+    this.catalogManager.clearDiscoveredContextWindows()
   }
 
   effectiveContextWindow(model) {
-    return this.discoveredContextWindows.get(model)
-      ?? this.store?.getContextWindow?.(model)
-      ?? DEFAULT_CONTEXT_WINDOW
+    return this.catalogManager.effectiveContextWindow(model)
   }
 
   recordContextWindow(model, size, agent) {
-    if (!model || !Number.isSafeInteger(size) || size <= 0) return
-    const current = this.discoveredContextWindows.get(model) ?? this.store?.getContextWindow?.(model)
-    this.discoveredContextWindows.set(model, size)
-    if (agent?.session && typeof agent.session.requestContext === 'function' && typeof agent.session.append === 'function') {
-      try {
-        const previous = agent.session.requestContext()
-        if (previous && previous.provider === PROVIDER && previous.model === model && previous.contextWindow !== size) {
-          agent.session.append('request/context', { ...previous, contextWindow: size })
-        }
-      } catch (error) {
-        this.ctx.logger?.warn?.(`antigravity-acp: failed to update session request/context window: ${String(error)}`)
-      }
-    }
-    if (current === size) return
-    const writeTask = this.store?.putContextWindow?.(model, size)?.catch?.(error => {
-      this.ctx.logger?.warn?.(`antigravity-acp: failed to persist model context window: ${String(error)}`)
-    })
-    this.#track(writeTask)
-    if (this.disposed) return
-    this.onModelsUpdated?.()
+    this.catalogManager.recordContextWindow(model, size, agent)
   }
 
   /** Apply only the invalidations required by changed configuration fields. */
@@ -656,11 +485,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.configGeneration += 1
     const restartAll = RESTART_CONFIG_KEYS.some(key => !configValueEqual(next[key], prev[key]))
     if (restartAll) {
-      this.catalog = undefined
-      this.catalogFetchedAt = undefined
-      this.catalogStale = false
-      this.discovery = undefined
-      this.clearDiscoveredContextWindows()
+      this.catalogManager.reset()
       this.retireAllSessions()
     } else {
       for (const session of this.sessions.values()) session.config = next
@@ -702,213 +527,19 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   reusableDiscoverySession(config) {
-    for (const session of this.sessions.values()) {
-      if (!session?.process || session.disconnected || session.staleAfterSleep) continue
-      if (session.config?.sandbox !== config.sandbox
-        || session.config?.stripHostProxyEnv !== config.stripHostProxyEnv
-        || Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)) continue
-      if (Array.isArray(session.configOptions) && session.configOptions.some(option => option.id === 'model')) {
-        return session
-      }
-    }
-    return undefined
+    return this.catalogManager.reusableDiscoverySession(config)
   }
 
-  #isCatalogFresh() {
-    return typeof this.catalogFetchedAt === 'number'
-      && (this.now() - this.catalogFetchedAt) <= this.catalogFreshTtlMs
+  discover(config = snapshotConfig(this.config), options = {}) {
+    return this.catalogManager.discover(config, options)
   }
 
-  #formatListedModels(provider, catalog, stale) {
-    const inputModalities = this.inputModalitiesFor(catalog.supportsImage)
-    return catalog.models.map(model => ({
-      ...model,
-      provider,
-      inputModalities,
-      ...(stale ? { badge: CACHED_MODEL_BADGE } : {}),
-    }))
+  listModels(provider) {
+    return this.catalogManager.listModels(provider)
   }
 
-  #commitCatalog(catalog, { notify = true } = {}) {
-    const prev = this.catalog
-    const wasEmpty = !prev
-    const wasStale = this.catalogStale
-    const wasExpired = !wasEmpty && !this.#isCatalogFresh()
-    const changed = wasEmpty
-      || prev.supportsImage !== catalog.supportsImage
-      || JSON.stringify(prev.models) !== JSON.stringify(catalog.models)
-      || JSON.stringify(prev.defaultReasoning) !== JSON.stringify(catalog.defaultReasoning)
-    const fetchedAt = this.now()
-    this.catalog = catalog
-    this.catalogFetchedAt = fetchedAt
-    this.catalogStale = false
-    this.statusService?.setCatalogStale?.(false)
-    if (this.store?.putCatalogCache) {
-      const cacheRecord = {
-        fetchedAt: Math.max(0, Math.trunc(fetchedAt)),
-        supportsImage: catalog.supportsImage,
-        models: catalog.models,
-        ...(catalog.defaultReasoning ? { defaultReasoning: catalog.defaultReasoning } : {}),
-      }
-      const writeTask = Promise.resolve()
-        .then(() => this.store.putCatalogCache(cacheRecord))
-        .catch(error => {
-          this.ctx.logger?.warn?.(`antigravity-acp: failed to persist model catalog cache: ${String(error)}`)
-        })
-      this.#track(writeTask)
-    }
-    if (notify && (changed || wasStale || wasExpired) && !this.disposed) {
-      this.onModelsUpdated?.()
-    }
-  }
-
-  #startBackgroundDiscovery(config) {
-    if (this.discovery) return this.discovery
-    const generation = this.configGeneration
-    const discoverySignal = AbortSignal.any([
-      this.disposeController.signal,
-      AbortSignal.timeout(this.discoveryTimeoutMs),
-    ])
-    let discovery
-    discovery = this.#track((async () => {
-      try {
-        const session = await NativeAcpSession.start({
-          runtime: this.ctx.subprocess,
-          config,
-          ctx: this.ctx,
-          agent: undefined,
-          approval: undefined,
-          cwd: process.cwd(),
-          firstActivityTimeoutMs: this.firstActivityTimeoutMs,
-          stallTimeoutMs: this.stallTimeoutMs,
-          cancelWaitMs: this.cancelWaitMs,
-          now: this.now,
-          signal: discoverySignal,
-          logger: this.ctx.logger,
-        })
-        try {
-          const catalog = buildCatalogFromSession(session)
-          if (generation === this.configGeneration && this.discovery === discovery && !this.disposed) {
-            this.#commitCatalog(catalog, { notify: true })
-          }
-          return catalog
-        } finally {
-          await (discoverySignal.aborted ? session.forceClose() : session.close())
-        }
-      } catch (error) {
-        throw classify(error, { stderrTail: error?.stderrTail ?? '' })
-      } finally {
-        if (this.discovery === discovery) this.discovery = undefined
-      }
-    })())
-    this.discovery = discovery
-    return discovery
-  }
-
-  async #waitBoundedDiscovery(config, signal) {
-    if (signal?.aborted) throw failure('Antigravity operation was cancelled.', 'ACP_CANCELLED')
-    const discovery = this.#startBackgroundDiscovery(config)
-    let timer
-    let onAbort
-    try {
-      await Promise.race([
-        discovery.catch(() => undefined),
-        new Promise(resolve => {
-          timer = setTimeout(resolve, this.coldStartWaitMs)
-          timer.unref?.()
-        }),
-        ...(signal ? [new Promise((_, reject) => {
-          onAbort = () => reject(failure('Antigravity operation was cancelled.', 'ACP_CANCELLED'))
-          signal.addEventListener('abort', onAbort, { once: true })
-        })] : []),
-      ])
-    } finally {
-      clearTimeout(timer)
-      if (onAbort) signal?.removeEventListener('abort', onAbort)
-    }
-    return this.catalog
-  }
-
-  async discover(config = snapshotConfig(this.config), { allowStale = false } = {}) {
-    this.assertDeployment(config)
-    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
-    const liveSession = this.reusableDiscoverySession(config)
-    if (liveSession) {
-      const generation = this.configGeneration
-      const catalog = buildCatalogFromSession(liveSession)
-      if (generation === this.configGeneration) {
-        this.#commitCatalog(catalog, { notify: false })
-      }
-      return catalog
-    }
-    if (this.catalog && (this.#isCatalogFresh() || allowStale)) {
-      return this.catalog
-    }
-    return this.#startBackgroundDiscovery(config)
-  }
-
-  async listModels(provider) {
-    const config = snapshotConfig(this.config)
-    this.assertDeployment(config)
-    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
-    const liveSession = this.reusableDiscoverySession(config)
-    if (liveSession) {
-      const generation = this.configGeneration
-      const catalog = buildCatalogFromSession(liveSession)
-      if (generation === this.configGeneration) {
-        this.#commitCatalog(catalog, { notify: false })
-      }
-      return this.#formatListedModels(provider, catalog, false)
-    }
-    if (this.catalog) {
-      if (this.#isCatalogFresh()) {
-        this.catalogStale = false
-        this.statusService?.setCatalogStale?.(false)
-        return this.#formatListedModels(provider, this.catalog, false)
-      }
-      this.catalogStale = true
-      this.statusService?.setCatalogStale?.(true)
-      void this.#startBackgroundDiscovery(config).catch(() => {})
-      return this.#formatListedModels(provider, this.catalog, true)
-    }
-    const catalog = await this.#waitBoundedDiscovery(config)
-    if (!catalog) return []
-    const stale = !this.#isCatalogFresh()
-    return this.#formatListedModels(provider, catalog, stale)
-  }
-
-  async resolveModel(provider, model, signal) {
-    const config = snapshotConfig(this.config)
-    this.assertDeployment(config)
-    if (this.disposed) throw failure('Antigravity adapter has been disposed.', 'ACP_DISPOSED')
-    let catalog
-    const liveSession = this.reusableDiscoverySession(config)
-    if (liveSession) {
-      const generation = this.configGeneration
-      catalog = buildCatalogFromSession(liveSession)
-      if (generation === this.configGeneration) {
-        this.#commitCatalog(catalog, { notify: false })
-      }
-    } else if (this.catalog) {
-      catalog = this.catalog
-    } else {
-      catalog = await this.#waitBoundedDiscovery(config, signal)
-    }
-    const { models, defaultReasoning, supportsImage } = catalog ?? {
-      models: [],
-      defaultReasoning: undefined,
-      supportsImage: false,
-    }
-    const selected = models.find(candidate => candidate.id === model)
-    const reasoning = selected === undefined ? defaultReasoning : selected.reasoning
-    return {
-      provider,
-      id: model,
-      name: selected?.name ?? model,
-      inputModalities: this.inputModalitiesFor(supportsImage),
-      context: { contextWindow: this.effectiveContextWindow(model) },
-      ...(reasoning === undefined ? {} : { reasoning }),
-    }
+  resolveModel(provider, model, signal) {
+    return this.catalogManager.resolveModel(provider, model, signal)
   }
 
   async prepareCall(provider, model, signal) {
@@ -931,11 +562,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return this.streamWithConfig(options, snapshotConfig(this.config), this.configGeneration)
   }
 
-  async *streamWithConfig(options, config, generation) {
-    this.assertGeneration(generation)
-    this.assertDeployment(config)
-    const endTask = this.beginTask()
-    try {
+  #resolveStreamContext(options) {
     if (options.purpose !== undefined || options.sessionId === undefined) {
       throw failure(
         'Antigravity ACP only serves main conversations and subagents, not host background utility requests.',
@@ -949,12 +576,15 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const subagentSession = isSubagentSession(agent, this.ctx)
     const isPromptMessage = message => isHumanMessage(message) || (subagentSession && isAgentMessage(message))
     const userMessages = options.messages.filter(isPromptMessage)
+    return { sessionId, agent, cwd, subagentSession, isPromptMessage, userMessages }
+  }
+
+  async #resolveBindingAndFork({ options, agent, sessionId, cwd, subagentSession, isPromptMessage, userMessages, generation }) {
     let binding = await this.store.get(sessionId)
     this.assertGeneration(generation)
-    let session = this.sessions.get(sessionId)
     let forkSource
     if (!binding && inheritedForkCount(agent.session) !== undefined) {
-      forkSource = await this.#resolveForkSource(agent, sessionId, cwd, isPromptMessage)
+      forkSource = await resolveForkSource({ ctx: this.ctx, store: this.store, agent, sessionId, isPromptMessage })
       if (forkSource?.forkPointUnsupported) {
         throw failure('agy session/fork has no history cursor and forks the whole parent session; this DSH fork cuts at an earlier point. Fork from the latest turn or start a new Session.', 'ACP_FORK_POINT_UNSUPPORTED')
       }
@@ -983,19 +613,24 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (binding && binding.cwd !== cwd) {
       throw failure('The workspace of an Antigravity-bound Session cannot change. Start a new Session in the other directory.', 'ACP_WORKSPACE_CHANGED')
     }
-    let previousCount = binding?.forwardedUserCount ?? 0
-    if (binding?.legacyTakeover) {
-      binding = adoptLegacyTakeoverBinding(options.messages, binding, isPromptMessage)
-      previousCount = binding.forwardedUserCount
+    return { binding, forkSource }
+  }
+
+  #resolvePendingTurn({ options, sessionId, binding, isPromptMessage }) {
+    let currentBinding = binding
+    let previousCount = currentBinding?.forwardedUserCount ?? 0
+    if (currentBinding?.legacyTakeover) {
+      currentBinding = adoptLegacyTakeoverBinding(options.messages, currentBinding, isPromptMessage)
+      previousCount = currentBinding.forwardedUserCount
     }
-    let resolved = resolvePendingMessages(options.messages, binding, isPromptMessage)
+    let resolved = resolvePendingMessages(options.messages, currentBinding, isPromptMessage)
     let rewindRebased = false
     if (resolved.diverged && hasDshRewindMarker(options.messages)) {
-      const rebased = rebaseBindingAfterRewind(options.messages, binding, isPromptMessage)
+      const rebased = rebaseBindingAfterRewind(options.messages, currentBinding, isPromptMessage)
       if (rebased) {
-        binding = rebased
-        previousCount = binding.forwardedUserCount
-        resolved = resolvePendingMessages(options.messages, binding, isPromptMessage)
+        currentBinding = rebased
+        previousCount = currentBinding.forwardedUserCount
+        resolved = resolvePendingMessages(options.messages, currentBinding, isPromptMessage)
         rewindRebased = !resolved.diverged
       }
     }
@@ -1011,226 +646,275 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (!pending.length) {
       throw failure('This message was already sent to Antigravity. Retry is disabled to prevent duplicate tool execution.', 'ACP_DUPLICATE_PROMPT')
     }
-    if (!pendingHumanMessages.length) {
-      yield { type: 'finish', reason: { kind: 'stop' } }
-      return
-    }
-    if ((this.activePrompts.get(sessionId) ?? 0) > 0) {
-      throw failure('An Antigravity turn is already running in this Session.', 'ACP_TURN_IN_PROGRESS')
-    }
-    const effectiveConfig = this.#effectiveSessionConfig(config, agent)
-    this.statusService?.update?.(sessionId, {
-      permissionBypassed: effectiveConfig.dangerouslySkipPermissions === true,
-    })
-    const cachedBeforeAcquire = this.sessions.get(sessionId)
-    const wantsSubagentBridge = !isOrchestratorModel(options.model)
-    const additionalDirectories = this.#resolveAdditionalDirectories(sessionId, cwd)
-    const additionalDirectoriesKey = JSON.stringify(additionalDirectories)
-    let wasReused = Boolean(
-      cachedBeforeAcquire?.process
-      && !cachedBeforeAcquire?.disconnected
-      && !cachedBeforeAcquire?.staleAfterSleep
-      && Boolean(cachedBeforeAcquire.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions)
+    return { binding: currentBinding, previousCount, pendingHumanMessages }
+  }
+
+  #isSessionReusable(sessionId, effectiveConfig, model, cwd) {
+    const cached = this.sessions.get(sessionId)
+    const wantsSubagentBridge = !isOrchestratorModel(model)
+    const additionalDirectoriesKey = JSON.stringify(this.#resolveAdditionalDirectories(sessionId, cwd))
+    return Boolean(
+      cached?.process
+      && !cached?.disconnected
+      && !cached?.staleAfterSleep
+      && Boolean(cached.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions)
       && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) === wantsSubagentBridge
       && (this.sessionMeta.get(sessionId)?.additionalDirectoriesKey ?? '[]') === additionalDirectoriesKey,
     )
-    this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
-    this.clearIdleTimer(sessionId)
-    let commitPromise
-    try {
-      session = await this.acquireSession({
-        sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal,
-        model: options.model,
-        ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
-      })
-      this.assertGeneration(generation)
-      if (wasReused && options.model) {
-        const modelOption = session.configOptions?.find(option => option.id === 'model')
-        const hasRequestedModel = Boolean(modelOption && optionValues(modelOption).includes(options.model))
-        const lastReconnectAt = this.incompleteReconnectBySession.get(sessionId)
-        const cooldownElapsed = lastReconnectAt === undefined
-          || (this.now() - lastReconnectAt) >= this.incompleteReconnectCooldownMs
-        if (!hasRequestedModel && cooldownElapsed) {
-          this.incompleteReconnectBySession.set(sessionId, this.now())
-          await (session.forceClose?.() ?? session.close?.())
-          if (this.sessions.get(sessionId) === session) {
-            this.sessions.delete(sessionId)
-            this.sessionMeta.delete(sessionId)
-          }
-          session = undefined
-          wasReused = false
-          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal, model: options.model })
-          this.assertGeneration(generation)
-        }
-      }
-      if (forkSource) {
-        const forkedAt = this.now()
-        const parentState = forkSource.binding.agyHome
-          ? {
-              agyHome: forkSource.binding.agyHome,
-              ...(forkSource.binding.agyXdgDataHome ? { agyXdgDataHome: forkSource.binding.agyXdgDataHome } : {}),
-              ...(forkSource.binding.agyXdgConfigHome ? { agyXdgConfigHome: forkSource.binding.agyXdgConfigHome } : {}),
-              ...(forkSource.binding.useRecordedAgyHome ? { useRecordedAgyHome: true } : {}),
-            }
-          : recordedAgyStateFields()
-        binding = {
-          ...binding,
-          ...parentState,
-          agySessionId: session.sessionId,
-          forkedFrom: {
-            ...(forkSource.parentSessionId ? { sessionId: forkSource.parentSessionId } : {}),
-            agySessionId: forkSource.binding.agySessionId,
-            at: forkedAt,
-          },
-          updatedAt: forkedAt,
-        }
-        forkSource = undefined
-        await this.store.put(sessionId, binding)
-        this.assertGeneration(generation)
-      } else if (!binding) {
-        binding = {
-          agySessionId: session.sessionId,
-          cwd,
-          forwardedUserCount: 0,
-          ...recordedAgyStateFields(),
-          updatedAt: this.now(),
-        }
-        await this.store.put(sessionId, binding)
-        this.assertGeneration(generation)
-      }
-      if (hasActiveImages(pendingHumanMessages) && !session.promptCapabilities?.image) {
-        throw failure('This Antigravity CLI version does not support image attachments.', 'ACP_IMAGE_UNSUPPORTED')
-      }
-      let promptBlocks
-      try {
-        promptBlocks = await buildPromptBlocks(pendingHumanMessages, {
-          attachments: this.ctx.get?.('attachments'),
-          imageTarget: ref => this.imageRequestTarget(options.provider, options.model, ref),
-          signal: options.signal,
-        })
-      } catch (error) {
-        if (error instanceof LlmError) throw error
-        if (options.signal?.aborted) throw failure('Antigravity generation was cancelled.', 'ABORTED')
-        throw failure('Could not read an attached image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
-      }
-      this.assertGeneration(generation)
-      if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
+  }
 
-      this.statusService?.update?.(sessionId, { delivery: 'sending' })
-      let completed = false
-      let hadSubstantiveActivity = false
-      let latestSummary
-      const commitCursor = (summary, { markDelivered = false } = {}) => {
-        if (summary) {
-          latestSummary = truncateSummary(summary)
-        }
-        if (commitPromise && !summary && !markDelivered) return commitPromise
-        const lastForwardedMessageId = pendingHumanMessages.at(-1)?.id
-        const effectiveSummary = latestSummary ?? binding?.lastSummary
-        const nextBinding = {
-          ...binding,
-          agySessionId: session.sessionId,
-          cwd,
-          forwardedUserCount: previousCount + pendingHumanMessages.length,
-          ...(lastForwardedMessageId ? { lastForwardedMessageId } : {}),
-          ...(options.model ? { lastAgyModel: options.model } : {}),
-          ...(options.reasoningEffort ? { lastReasoningEffort: options.reasoningEffort } : {}),
-          ...(effectiveSummary ? { lastSummary: effectiveSummary } : {}),
-          ...(this.recordedHomeActive.has(sessionId) ? { useRecordedAgyHome: true } : {}),
-          updatedAt: this.now(),
-        }
-        if (!options.reasoningEffort) delete nextBinding.lastReasoningEffort
-        binding = nextBinding
-        const prevCommit = commitPromise ?? Promise.resolve()
-        commitPromise = this.#track(
-          prevCommit
-            .then(() => this.store.put(sessionId, nextBinding))
-            .then(() => {
-              if (markDelivered) {
-                completed = true
-                this.statusService?.update?.(sessionId, { delivery: 'delivered' })
-              }
-            })
-            .catch(error => {
-              this.ctx.logger?.warn?.(`antigravity-acp: failed to commit prompt cursor: ${String(error)}`)
-            }),
-        )
-        return commitPromise
-      }
-
-      const runTurn = async function* () {
-        await session.applySelection(options.model, options.reasoningEffort)
-        this.assertGeneration(generation)
-        yield* session.prompt(promptBlocks, options.signal, {
-          onFirstActivity: () => {
-            hadSubstantiveActivity = true
-            this.statusService?.update?.(sessionId, { delivery: 'in-flight' })
-            commitCursor(undefined, { markDelivered: false })
-          },
-          onTurnSummary: summary => { void commitCursor(summary, { markDelivered: false }) },
-        })
-        await commitCursor(undefined, { markDelivered: true })
-      }.bind(this)
-
-      try {
-        yield* runTurn()
-      } catch (error) {
-        const canAutoHeal = wasReused
-          && !hadSubstantiveActivity
-          && error?.zeroActivity !== false
-          && !(error instanceof LlmError)
-          && !isAuthRequired(error)
-          && !options.signal?.aborted
-          && !this.disposed
-          && generation === this.configGeneration
-        if (!canAutoHeal) {
-          const classified = classify(error, {
-            stderrTail: error?.stderrTail ?? session?.process?.stderrTail ?? '',
-            lastSummary: binding?.lastSummary ?? '',
-          })
-          this.statusService?.update?.(sessionId, {
-            phase: 'idle',
-            activeTool: null,
-            startedAt: null,
-            lastErrorCode: classified.code,
-            ...(completed ? {} : { delivery: (hadSubstantiveActivity || error?.zeroActivity === false) ? 'uncertain' : 'not-delivered' }),
-          })
-          throw classified
-        }
-        this.statusService?.update?.(sessionId, {
-          phase: 'reconnecting',
-          activeTool: null,
-          lastErrorCode: null,
-        })
+  async #acquirePromptSession({ sessionId, agent, cwd, binding, effectiveConfig, generation, signal, model, forkSource, wasReused }) {
+    let reused = wasReused
+    let session = await this.acquireSession({
+      sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal,
+      model,
+      ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
+    })
+    this.assertGeneration(generation)
+    if (reused && model) {
+      const modelOption = session.configOptions?.find(option => option.id === 'model')
+      const hasRequestedModel = Boolean(modelOption && optionValues(modelOption).includes(model))
+      const lastReconnectAt = this.incompleteReconnectBySession.get(sessionId)
+      const cooldownElapsed = lastReconnectAt === undefined
+        || (this.now() - lastReconnectAt) >= this.incompleteReconnectCooldownMs
+      if (!hasRequestedModel && cooldownElapsed) {
+        this.incompleteReconnectBySession.set(sessionId, this.now())
         await (session.forceClose?.() ?? session.close?.())
         if (this.sessions.get(sessionId) === session) {
           this.sessions.delete(sessionId)
           this.sessionMeta.delete(sessionId)
         }
         session = undefined
-        try {
-          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal, model: options.model })
-          this.assertGeneration(generation)
-          yield* runTurn()
-        } catch (retryError) {
-          const classified = classify(retryError, {
-            stderrTail: retryError?.stderrTail ?? session?.process?.stderrTail ?? '',
-            lastSummary: binding?.lastSummary ?? '',
-          })
-          this.statusService?.update?.(sessionId, {
-            phase: 'idle',
-            activeTool: null,
-            startedAt: null,
-            lastErrorCode: classified.code,
-            ...(completed ? {} : { delivery: (hadSubstantiveActivity || retryError?.zeroActivity === false) ? 'uncertain' : 'not-delivered' }),
-          })
-          throw classified
-        }
+        reused = false
+        session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal, model })
+        this.assertGeneration(generation)
       }
-    } finally {
-      if (commitPromise) await commitPromise
-      this.releaseSessionPrompt(sessionId, session)
     }
+    return { session, wasReused: reused }
+  }
+
+  async #persistForkOrNewBinding({ sessionId, session, cwd, binding, forkSource, generation }) {
+    if (forkSource) {
+      const forkedAt = this.now()
+      const parentState = forkSource.binding.agyHome
+        ? {
+            agyHome: forkSource.binding.agyHome,
+            ...(forkSource.binding.agyXdgDataHome ? { agyXdgDataHome: forkSource.binding.agyXdgDataHome } : {}),
+            ...(forkSource.binding.agyXdgConfigHome ? { agyXdgConfigHome: forkSource.binding.agyXdgConfigHome } : {}),
+            ...(forkSource.binding.useRecordedAgyHome ? { useRecordedAgyHome: true } : {}),
+          }
+        : recordedAgyStateFields()
+      const nextBinding = {
+        ...binding,
+        ...parentState,
+        agySessionId: session.sessionId,
+        forkedFrom: {
+          ...(forkSource.parentSessionId ? { sessionId: forkSource.parentSessionId } : {}),
+          agySessionId: forkSource.binding.agySessionId,
+          at: forkedAt,
+        },
+        updatedAt: forkedAt,
+      }
+      await this.store.put(sessionId, nextBinding)
+      this.assertGeneration(generation)
+      return { binding: nextBinding, forkSource: undefined }
+    }
+    if (!binding) {
+      const nextBinding = {
+        agySessionId: session.sessionId,
+        cwd,
+        forwardedUserCount: 0,
+        ...recordedAgyStateFields(),
+        updatedAt: this.now(),
+      }
+      await this.store.put(sessionId, nextBinding)
+      this.assertGeneration(generation)
+      return { binding: nextBinding, forkSource }
+    }
+    return { binding, forkSource }
+  }
+
+  async #preparePromptBlocks({ options, session, pendingHumanMessages, generation }) {
+    if (hasActiveImages(pendingHumanMessages) && !session.promptCapabilities?.image) {
+      throw failure('This Antigravity CLI version does not support image attachments.', 'ACP_IMAGE_UNSUPPORTED')
+    }
+    let promptBlocks
+    try {
+      promptBlocks = await buildPromptBlocks(pendingHumanMessages, {
+        attachments: this.ctx.get?.('attachments'),
+        imageTarget: ref => this.imageRequestTarget(options.provider, options.model, ref),
+        signal: options.signal,
+      })
+    } catch (error) {
+      if (error instanceof LlmError) throw error
+      if (options.signal?.aborted) throw failure('Antigravity generation was cancelled.', 'ABORTED')
+      throw failure('Could not read an attached image from DSH storage.', 'ACP_ATTACHMENT_READ_FAILED')
+    }
+    this.assertGeneration(generation)
+    if (!promptBlocks.length) throw failure('Enter a text message or attach an image before using Antigravity.', 'ACP_EMPTY_PROMPT')
+    return promptBlocks
+  }
+
+  async *#runTurnWithAutoHeal({
+    turnState, options, sessionId, agent, cwd, binding: initialBinding,
+    effectiveConfig, generation, previousCount, pendingHumanMessages, promptBlocks, wasReused,
+  }) {
+    let binding = initialBinding
+    this.statusService?.update?.(sessionId, { delivery: 'sending' })
+    let completed = false
+    let hadSubstantiveActivity = false
+    let latestSummary
+    const commitCursor = (summary, { markDelivered = false } = {}) => {
+      if (summary) {
+        latestSummary = truncateSummary(summary)
+      }
+      if (turnState.commitPromise && !summary && !markDelivered) return turnState.commitPromise
+      const lastForwardedMessageId = pendingHumanMessages.at(-1)?.id
+      const effectiveSummary = latestSummary ?? binding?.lastSummary
+      const nextBinding = {
+        ...binding,
+        agySessionId: turnState.session.sessionId,
+        cwd,
+        forwardedUserCount: previousCount + pendingHumanMessages.length,
+        ...(lastForwardedMessageId ? { lastForwardedMessageId } : {}),
+        ...(options.model ? { lastAgyModel: options.model } : {}),
+        ...(options.reasoningEffort ? { lastReasoningEffort: options.reasoningEffort } : {}),
+        ...(effectiveSummary ? { lastSummary: effectiveSummary } : {}),
+        ...(this.recordedHomeActive.has(sessionId) ? { useRecordedAgyHome: true } : {}),
+        updatedAt: this.now(),
+      }
+      if (!options.reasoningEffort) delete nextBinding.lastReasoningEffort
+      binding = nextBinding
+      const prevCommit = turnState.commitPromise ?? Promise.resolve()
+      turnState.commitPromise = this.#track(
+        prevCommit
+          .then(() => this.store.put(sessionId, nextBinding))
+          .then(() => {
+            if (markDelivered) {
+              completed = true
+              this.statusService?.update?.(sessionId, { delivery: 'delivered' })
+            }
+          })
+          .catch(error => {
+            this.ctx.logger?.warn?.(`antigravity-acp: failed to commit prompt cursor: ${String(error)}`)
+          }),
+      )
+      return turnState.commitPromise
+    }
+
+    const reportFailure = error => {
+      const classified = classify(error, {
+        stderrTail: error?.stderrTail ?? turnState.session?.process?.stderrTail ?? '',
+        lastSummary: binding?.lastSummary ?? '',
+      })
+      this.statusService?.update?.(sessionId, {
+        phase: 'idle',
+        activeTool: null,
+        startedAt: null,
+        lastErrorCode: classified.code,
+        ...(completed ? {} : { delivery: (hadSubstantiveActivity || error?.zeroActivity === false) ? 'uncertain' : 'not-delivered' }),
+      })
+      return classified
+    }
+
+    const runTurn = async function* () {
+      await turnState.session.applySelection(options.model, options.reasoningEffort)
+      this.assertGeneration(generation)
+      yield* turnState.session.prompt(promptBlocks, options.signal, {
+        onFirstActivity: () => {
+          hadSubstantiveActivity = true
+          this.statusService?.update?.(sessionId, { delivery: 'in-flight' })
+          commitCursor(undefined, { markDelivered: false })
+        },
+        onTurnSummary: summary => { void commitCursor(summary, { markDelivered: false }) },
+      })
+      await commitCursor(undefined, { markDelivered: true })
+    }.bind(this)
+
+    try {
+      yield* runTurn()
+    } catch (error) {
+      const canAutoHeal = wasReused
+        && !hadSubstantiveActivity
+        && error?.zeroActivity !== false
+        && !(error instanceof LlmError)
+        && !isAuthRequired(error)
+        && !options.signal?.aborted
+        && !this.disposed
+        && generation === this.configGeneration
+      if (!canAutoHeal) throw reportFailure(error)
+
+      this.statusService?.update?.(sessionId, {
+        phase: 'reconnecting',
+        activeTool: null,
+        lastErrorCode: null,
+      })
+      await (turnState.session.forceClose?.() ?? turnState.session.close?.())
+      if (this.sessions.get(sessionId) === turnState.session) {
+        this.sessions.delete(sessionId)
+        this.sessionMeta.delete(sessionId)
+      }
+      turnState.session = undefined
+      try {
+        turnState.session = await this.acquireSession({
+          sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal: options.signal, model: options.model,
+        })
+        this.assertGeneration(generation)
+        yield* runTurn()
+      } catch (retryError) {
+        throw reportFailure(retryError)
+      }
+    }
+  }
+
+  async *streamWithConfig(options, config, generation) {
+    this.assertGeneration(generation)
+    this.assertDeployment(config)
+    const endTask = this.beginTask()
+    try {
+      const { sessionId, agent, cwd, subagentSession, isPromptMessage, userMessages } = this.#resolveStreamContext(options)
+      let { binding, forkSource } = await this.#resolveBindingAndFork({
+        options, agent, sessionId, cwd, subagentSession, isPromptMessage, userMessages, generation,
+      })
+      const pendingTurn = this.#resolvePendingTurn({ options, sessionId, binding, isPromptMessage })
+      binding = pendingTurn.binding
+      const { previousCount, pendingHumanMessages } = pendingTurn
+      if (!pendingHumanMessages.length) {
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      if ((this.activePrompts.get(sessionId) ?? 0) > 0) {
+        throw failure('An Antigravity turn is already running in this Session.', 'ACP_TURN_IN_PROGRESS')
+      }
+      const effectiveConfig = this.#effectiveSessionConfig(config, agent)
+      this.statusService?.update?.(sessionId, {
+        permissionBypassed: effectiveConfig.dangerouslySkipPermissions === true,
+      })
+      let wasReused = this.#isSessionReusable(sessionId, effectiveConfig, options.model, cwd)
+      this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
+      this.clearIdleTimer(sessionId)
+      const turnState = { session: this.sessions.get(sessionId), commitPromise: undefined }
+      try {
+        const acquired = await this.#acquirePromptSession({
+          sessionId, agent, cwd, binding, effectiveConfig, generation,
+          signal: options.signal, model: options.model, forkSource, wasReused,
+        })
+        turnState.session = acquired.session
+        wasReused = acquired.wasReused
+        ;({ binding, forkSource } = await this.#persistForkOrNewBinding({
+          sessionId, session: turnState.session, cwd, binding, forkSource, generation,
+        }))
+        const promptBlocks = await this.#preparePromptBlocks({
+          options, session: turnState.session, pendingHumanMessages, generation,
+        })
+        yield* this.#runTurnWithAutoHeal({
+          turnState, options, sessionId, agent, cwd, binding,
+          effectiveConfig, generation, previousCount, pendingHumanMessages, promptBlocks, wasReused,
+        })
+      } finally {
+        if (turnState.commitPromise) await turnState.commitPromise
+        this.releaseSessionPrompt(sessionId, turnState.session)
+      }
     } finally {
       endTask()
     }
