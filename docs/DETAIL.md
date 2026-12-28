@@ -20,8 +20,8 @@ Use your existing local Google Antigravity CLI (`agy`) login directly inside Dee
 
 ## Limitations
 
-- Requires DSH `0.3.0-rc.4`, Node.js `>=22.19`, and a pre-authenticated `agy` CLI (`>=1.5.28`).
-- **Version policy** (mirrors `@zaimokuza/dsh-acp-adapter`): the plugin version is the exact DSH version (including the `rc.N` suffix) plus a plugin iteration number — e.g. DSH `0.3.0-rc.4` → plugin `0.3.0-rc.4.1`. `engines.dsh` and the DSH peerDependencies pin that exact host version; plugin fixes on the same host version bump the last segment (`0.3.0-rc.4.2`). `0.1.x`/`0.2.x` are legacy independent numbers.
+- Requires DSH `0.4.0-rc.1`, Node.js `>=22.19`, and a pre-authenticated `agy` CLI (`>=1.5.28`).
+- **Version policy** (mirrors `@zaimokuza/dsh-acp-adapter`): the plugin version is the exact DSH version (including the `rc.N` suffix) plus a plugin iteration number — e.g. DSH `0.4.0-rc.1` → plugin `0.4.0-rc.1.1`. `engines.dsh` and the DSH peerDependencies pin that exact host version; plugin fixes on the same host version bump the last segment (`0.4.0-rc.1.2`). `0.1.x`/`0.2.x` are legacy independent numbers.
 - Cross-provider model switching inside a committed session is locked at `agent/pre-step` (restoring only the current session's selection without mutating global defaults); use `dsh_subagents` or start a new Session to switch families.
 - Runs strictly on localhost DSH deployments and never manages OAuth tokens or proxies Google APIs directly.
 - DSH rewind is **not supported** for Antigravity-bound sessions: it only masks the DSH transcript and cannot reverse the agy context. The plugin re-anchors the binding cursor to keep the same agy session usable and shows an "Antigravity ACP does not support rewind" notice in the composer status pill; the agy context itself is not rewound.

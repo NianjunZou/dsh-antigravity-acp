@@ -1,20 +1,20 @@
 ---
 id: dsh-antigravity-acp-host-contracts
-title: '03 — DSH 0.3.0-rc.4 与 ACP SDK 2.9.1 宿主契约真源'
+title: '03 — DSH 0.4.0-rc.1 与 ACP SDK 2.9.1 宿主契约真源'
 status: final
 version: 0.2.0
-target_host: 'dsh-v0.3.0-rc.4'
+target_host: 'dsh-v0.4.0-rc.1'
 audience: [agent, human]
 source_of_truth: true
 depends_on: [README.md]
 updated: 2026-12-24
 ---
 
-# 03 — DSH `0.3.0-rc.4` 与 ACP SDK `2.9.1` 宿主契约真源
+# 03 — DSH `0.4.0-rc.1` 与 ACP SDK `2.9.1` 宿主契约真源
 
 > 上一篇：[02 — 生态竞品调研与架构决策记录](02-ECOSYSTEM-AND-ADR.md) ｜ 返回 [文档集总索引](README.md) ｜ 下一篇：[04 — `v0.2` 系统架构与详细模块设计](04-ARCHITECTURE-v0.2.md)
 
-本文档汇总 `@pianner/dsh-antigravity-acp` 直接依赖的 DeepSeek Harness（核验标签：`dsh-v0.3.0-rc.4`）与 `@agentclientprotocol/sdk@2.9.1` 核心接口契约、已弃用项与高危陷阱。所有结论均经宿主源码逐行核验，作为编码与评审的唯一契约真源。
+本文档汇总 `@pianner/dsh-antigravity-acp` 直接依赖的 DeepSeek Harness（核验标签：`dsh-v0.4.0-rc.1`）与 `@agentclientprotocol/sdk@2.9.1` 核心接口契约、已弃用项与高危陷阱。所有结论均经宿主源码逐行核验，作为编码与评审的唯一契约真源。
 
 ---
 
@@ -143,3 +143,15 @@ updated: 2026-12-24
 - **Orchestrator 模型不挂 `dsh_subagents` 桥**：`catalog.isOrchestratorModel()` 按 `/orchestrator/i` 识别；`adapter.#openBridges` 对 Orchestrator 只挂 `dsh_tools`，不启动/不传给 `session/new` 的 MCP server 列表 `dsh_subagents`。`sessionMeta.subagentBridgeRequested` 记录当前桥模式；模型在 Orchestrator ↔ 普通之间切换时 `acquireSession` 判定 `bridgeMismatch`，关闭旧 ACP 进程后以同一个 `agySessionId` 重开（保留 binding、历史与上下文），不新建 agy 会话。agy 原生 `invoke_subagent` 子代理不继承主会话 MCP 桥，故没有 DSH Timeline / `render_ui` 等工具（符合预期）。
 - **旧同源 provider 的家族识别**：`ModelFamilyGuard` 把旧 `acp-antigravity-acp` 也视为 Antigravity 同源家族；未确认旧会话接管时返回 `ACP_LEGACY_TAKEOVER_REQUIRED` 而不是笼统的 `ACP_MODEL_FAMILY_LOCKED`。`dsh_tools` 永久屏蔽 `enter_worktree` / `exit_worktree` 及 `list_agents` / `send_message` / `wait_agent`（避免双通道与不可换工作区）。
 - **并发与恢复边界**：同一 Session 同时只允许一个 `activePrompt`（重复进入抛 `ACP_TURN_IN_PROGRESS`）；自动重建只在重连后无实质活动时触发（最多一次，冷却按 session 记录）；用户主动取消且服务端正常 settle 时保留健康 ACP 进程不强制重启。`RuntimeStatusService` 最多保留 200 个状态条目，优先回收非活跃、无订阅者的旧条目。
+
+## 9. v0.4.0-rc.1 宿主迁移（2026-12-28）
+
+- **版本 cohort**：DSH `0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`；`@deepseek-ai/dsh-llm`、`dsh-session-store`、`dsh-storage-domain`、`dsh-session`、`dsh-session-data` 等均为 `0.4.0-rc.1`。插件 `peerDependencies` / `engines.dsh` 已改为精确 `0.4.0-rc.1`，lockfile 中无旧 `0.3.0-rc.4` cohort。
+- **Cordis 事件监听**：`ctx.on()` / `ctx.once()` 第三参数改为 `EventOptions` 对象（不再接受 boolean `prepend`）；本插件没有传 boolean 第三参数的监听器。`ctx.effect`、`registerAdapter`、`sessionProjections.register` 的调用形态保持不变。
+- **关联服务键**：Cordis 关联服务键从 `remote.<ns>` / `connection.authentication` 改为冒号形式；本插件仅使用 `ctx.get?.('permissionPresets')`、`ctx.get?.('subagents')` 等顶层服务与属性访问，无受影响键。
+- **DSH 0.4 重构但本插件未使用**：`AgentFactory.start` / `agents.create` 取代 `agentLoop.create`、移除 `agentCarrier` / `parentAgentOptionsForDelegation`、移除 workflow/Ralph 工具与子代理结构化输出、`MessageSourceMap` 合并声明改到 `@deepseek-ai/dsh-llm/types`（JS 插件无类型声明影响）。本插件只调用 `ctx.agents.get/list`、`agent.model.current/select`、`ctx.subagents.startActivation/sendMessage/getProvider/resolveMaxDepth/rootOf`、`ctx.tools.getAll/execute` 等仍然存在的公开接口。
+- **Session fork 行为**：0.4 统一了 fork 创建流程，子 Session 仍带 `isSeeded` / `inheritedEventCount`，且可以继承首个完成轮之前的未完成事件（例如排队输入）。我们的 `fork-source.js` 只依赖这两个 header 字段与继承前缀事件摘要匹配父 binding，不依赖 fork 的内部实现；ACP `session/fork` 仍在最新边界校验后调用。
+- **Compaction checkpoint 的真实 source kind 是 `compact-checkpoint`**（`@deepseek-ai/dsh-compaction` 的 `CompactionCheckpointSource`）；本插件 `resolvePendingMessages` 已修正为同时接受 `compact-checkpoint` 与历史拼写 `compaction-checkpoint`，并更新回归测试。
+- **`settings.section` 与插件页归属**：0.4 插件管理器的 row 详情按 `section.module === row.moduleName` 关联设置页；我们的 `settings.section` 注册显式带 `module: '@pianner/dsh-antigravity-acp'`，因此主设置对话框与插件页「配置 Antigravity ACP」两处都能渲染。注册仍使用自有 id `antigravity-acp`，不 shadow 任何原生 section。
+- **Client 0.4 契约核验**：`uiConversation.events.register` 的 `ConversationNodeDefinition`（`kind` / `target: 'chat'` / `match` / `start` / `update` / `buildViewNode`）形态未变；`conversation.chat.node` 仍为 keyed/session 槽位；`conversation.composer.dock`、`conversation.input.right`、`conversation.chat.assistant-actions`、`shell.overlay`、`settings.section` 仍在 slot catalog 中；`configForms.get` 与 `hooks: { settings }` 注入仍有效；`__ModuleLoader__.load` 与 `dsh.client` manifest 仍被 `dsh-client-modules` 接受。0.4 的 transcript 宽度变量调整不影响我们（未使用 `--dsh-chat-content-width`）。
+- **0.4 新能力（本插件暂未接入）**：多本地目录工作区、会话全文搜索、辅助模型（auxiliary-model）、workspace 身份按 id 等；是否使用 `additionalDirectories` / 多目录由后续需求决定。

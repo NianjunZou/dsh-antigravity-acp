@@ -6,16 +6,16 @@ version: 0.2.0
 audience: [human, agent]
 source_of_truth: true
 depends_on: [01-REQUIREMENTS.md, 02-ECOSYSTEM-AND-ADR.md, 03-DSH-CONTRACTS.md]
-updated: 2026-12-24
+updated: 2026-12-28
 ---
 
 # 04 — `v0.2` 系统架构与详细模块设计
 
-> 上一篇：[03 — DSH `0.3.0-rc.4` 与 ACP 宿主契约真源](03-DSH-CONTRACTS.md) ｜ 返回 [文档集总索引](README.md) ｜ 下一篇：[05 — `v0.1 → v0.2` 代码审计与闭环档案](05-AUDIT-v0.1-TO-v0.2.md)
+> 上一篇：[03 — DSH `0.4.0-rc.1` 与 ACP 宿主契约真源](03-DSH-CONTRACTS.md) ｜ 返回 [文档集总索引](README.md) ｜ 下一篇：[05 — `v0.1 → v0.2` 代码审计与闭环档案](05-AUDIT-v0.1-TO-v0.2.md)
 
 本章给出 `@pianner/dsh-antigravity-acp` `v0.2` 的完整系统架构、文件拓扑、六大核心子系统设计以及确定性边界行为矩阵。本设计完整吸收 [05 — 审计档案](05-AUDIT-v0.1-TO-v0.2.md) 中的全部 P0/P1/P2 修正，并严格遵循 [03 — 宿主契约真源](03-DSH-CONTRACTS.md)。
 
-> 更新说明（2026-12-24）：§1–§8 为 `v0.2` 基线设计；§9–§13 为 `v0.3.0-rc.4.1` 的增量设计，涵盖只读工具活动、DSH rewind、旧会话接管、session/fork、派生快照、诊断恢复、并发保护与 Orchestrator 门控。与基线正文冲突之处，以 §9–§13 为准。
+> 更新说明（2026-12-28）：§1–§8 为 `v0.2` 基线设计；§9–§13 为 `v0.3.0-rc.4.1` 的增量设计；§13.8 为 `v0.4.0-rc.1` 宿主迁移。当前宿主为 DSH `0.4.0-rc.1`、插件 `0.4.0-rc.1.1`。与基线正文冲突之处，以 §9–§13 为准。
 
 ---
 
@@ -25,7 +25,7 @@ updated: 2026-12-24
 
 ```mermaid
 flowchart LR
-  subgraph DSH["DeepSeek Harness Host (0.3.0-rc.4)"]
+  subgraph DSH["DeepSeek Harness Host (0.4.0-rc.1)"]
     LLM["LlmRuntime / models.catalog()"]
     LOOP["dsh-agent-loop + agent/pre-step"]
     PERM["permissionPresets (opt) + approval"]
@@ -246,7 +246,7 @@ const bindingSchema = z.object({
 | **3** | `preset === 'read-only'` | `kind` 严格属于 `read` / `search` → `allow_once`；其余（含空/未知 `kind`）→ **`reject_once`** | 严守只读边界，防止写/命令操作越权 |
 | **4** | `preset === 'workspace-write'` / `'auto'` / `'custom'` / 无预设 | 若 `policy === 'never'` → **`reject_once`**；否则调 `ctx.approval.request(...)`（携带合并信号 `AbortSignal.any([promptSignal, rpcSignal])` 与含命令/路径摘要的 `reason`），仅 `outcome === 'allowed-once'` 返回 `allow_once` | 严格遵守 DSH `never -> rejected` fail-closed 语义；不绕过 `auto-review`；支持 `$/cancel_request` 即时撤回审批弹窗 |
 
-### 6.2 会话内 `/permission` 生效与配置精简（v0.3.0-rc.4.1 更新）
+### 6.2 会话内 `/permission` 生效与配置精简（v0.4.0-rc.1.1 现状）
 - **移除插件侧 `autoApproveTools` 开关**，保留 3 项配置开关：`sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`（默认开启；Schemastery 解析时自动忽略旧配置残留的 `autoApproveTools` 字段）。
 - 默认开启 `dangerouslySkipPermissions` 时向 `agy acp` 传递 `--dangerously-skip-permissions`，并在状态胶囊与诊断面板标记「免审批」；**当会话显式切换到受限的 DSH `/permission` 预设（如 `read-only`、`workspace-write`、`auto`、`custom`）或 `approvalPolicy === 'never'` 时，`#effectiveSessionConfig` 自动剥离 `--dangerously-skip-permissions` 并平滑重建会话，交由 `onPermission` 裁决与 `plugin:antigravity-acp/permission` 审计兜底**。关闭该设置后始终经 `onPermission` 裁决。
 - `onPermission` 的对外结果仍只映射 `allow_once` / `reject_once`；仅当显式 `danger-full-access` 且 agy 只提供 `allow_always`（无 `allow_once`）时采用后者，不用于普通 `/permission` 询问。每次决策经 `onPermissionDecision` 写 `plugin:antigravity-acp/permission` 并累计到诊断区。
@@ -440,3 +440,11 @@ v0.2 的 `EventMapper` 只输出 reasoning/text；ACP `tool_call` / `tool_call_u
 - `npm run check` 通过：`scripts/check.mjs` 静态边界 + 117 个 `node:test` 用例全绿（Node 26.5.0，本地）；GitHub Actions 的 Node 22 / 24 矩阵对 `ed0862e` + `ee630b0` 通过。
 - 近期提交：`ed0862e`（生命周期/权限/fork/恢复等 P0–P2 收口）、`ee630b0`（Orchestrator 不挂 `dsh_subagents` 桥）。
 - 尚未在本次自动化中执行：`scripts/e2e-live.mjs`（opt-in，需 `AGY_LIVE_E2E=1` 与本机登录的 agy；默认跳过）；真实桌面 DSH 端到端验收仍属于发布前事项。
+
+### 13.8 DSH 0.4.0-rc.1 迁移（2026-12-28）
+
+- **依赖 cohort**：`package.json` 的 `engines.dsh` / `peerDependencies` / `@deepseek-ai/dsh-storage-domain` 精确到 `0.4.0-rc.1`，`@deepseek-ai/cordis` `4.3.0`，`@deepseek-ai/schemastery` `3.21.0`；重新生成 `package-lock.json`，无旧 `0.3.0-rc.4` 残留。插件版本按规则变为 `0.4.0-rc.1.1`。
+- **compaction checkpoint 修复**：DSH `CompactionCheckpointSource.kind` 实际为 `compact-checkpoint`；`model-utils.js#resolvePendingMessages` 现同时接受 `compact-checkpoint` 与旧拼写 `compaction-checkpoint`，`matchedBy` 返回 `compact-checkpoint`，`tests/binding-and-recovery.test.js` 更新为真实 source shape（带 `compactionId`）。
+- **插件页设置归属**：`src/client/index.js` 的 `settings.section` 注册增加 `module: '@pianner/dsh-antigravity-acp'`；0.4 插件页 row 详情按 `section.module === row.moduleName` 匹配。`tests/client-cleanup.test.js` 增加 module 断言。
+- **兼容性核验**：按 0.4 升级指南核对了 Cordis EventOptions、关联服务冒号键、Agent/SubAgent 重构、LLM 类型声明、Session fork 行为、Client 槽位/事件注册与 manifest 契约；本插件只使用仍保留的公开接口（详见 [03 §9](03-DSH-CONTRACTS.md)）。
+- **验证**：`npm run check` 在 0.4.0-rc.1 依赖下 117/117 通过；另在隔离 worktree `~/dsh-build/harness-0.4.0-rc.1`（tag `dsh-v0.4.0-rc.1`）构建并在独立 `DSH_HOME` 启动 Web 实例：插件页显示 `Antigravity ACP v0.4.0-rc.1.1` 运行中，主设置对话框与插件行「配置 Antigravity ACP」均渲染插件设置区（三个开关、配额、旧会话接管、诊断），`/api/antigravity-acp/status` 与 `/diagnostics` 返回 200；浏览器控制台无本插件相关报错。未执行真实 agy 对话 E2E（仍按既定范围暂缓）。

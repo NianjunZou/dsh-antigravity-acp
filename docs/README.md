@@ -3,7 +3,7 @@ id: dsh-antigravity-acp-docs-index
 title: '@pianner/dsh-antigravity-acp 技术文档集总索引'
 status: final
 version: 0.2.0
-target_host: 'DeepSeek Harness 0.3.0-rc.4'
+target_host: 'DeepSeek Harness 0.4.0-rc.1'
 upstream_protocol: 'Official agy acp >=1.5.28 (@agentclientprotocol/sdk@2.9.1)'
 audience: [human, agent]
 updated: 2026-12-24
@@ -22,7 +22,7 @@ updated: 2026-12-24
 | **入口** | [AGENTS.md](../AGENTS.md) | AI Agent 工程协作指令、命令速查、架构边界与硬性红线 | **权威规范** | AI Agent / 协作者 |
 | **01** | [01-REQUIREMENTS.md](01-REQUIREMENTS.md) | 产品定位、`v0.1 → v0.2` 痛点演进、8 条不可违背红线与非目标边界 | **产品真源** | 产品 / 研发 / 审稿人 |
 | **02** | [02-ECOSYSTEM-AND-ADR.md](02-ECOSYSTEM-AND-ADR.md) | DSH 生态四大 ACP 范式横向调研、类反代风控剖析、IDE 实践借鉴与 ADR-0001 / ADR-0002 | **选型依据** | 架构师 / 审稿人 |
-| **03** | [03-DSH-CONTRACTS.md](03-DSH-CONTRACTS.md) | 经源码核验的 DSH `0.3.0-rc.4` 宿主 API 契约、陷阱清单与 ACP SDK `2.9.1` 协议细节 | **契约真源** | 研发 / AI Agent |
+| **03** | [03-DSH-CONTRACTS.md](03-DSH-CONTRACTS.md) | 经源码核验的 DSH `0.4.0-rc.1` 宿主 API 契约、陷阱清单与 ACP SDK `2.9.1` 协议细节 | **契约真源** | 研发 / AI Agent |
 | **04** | [04-ARCHITECTURE-v0.2.md](04-ARCHITECTURE-v0.2.md) | `v0.2` 系统全景架构、六大核心模块详细设计、状态机与完整边界行为矩阵 | **设计真源** | 研发 / 架构师 / AI Agent |
 | **05** | [05-AUDIT-v0.1-TO-v0.2.md](05-AUDIT-v0.1-TO-v0.2.md) | `v0.1.0` 历史四轮终审演进脉络、`v0.2` 审计 P0/P1/P2 问题清单与闭环追踪表 | **审计档案** | 审稿人 / 维护者 |
 | **06** | [06-IMPLEMENTATION-AND-VERIFICATION.md](06-IMPLEMENTATION-AND-VERIFICATION.md) | `v0.2` 分阶段里程碑（M1–M5）、文件级改动映射、单测矩阵与真机联调验收剧本 | **执行手册** | 研发 / QA / AI Agent |
@@ -47,7 +47,7 @@ updated: 2026-12-24
 ## 3. 版本与基线事实速览
 
 - **包名与分发**：`@pianner/dsh-antigravity-acp`（公开包，`"type": "module"`，零构建步骤，`src/` 直接运行）
-- **运行环境**：Node.js `>=22.19`；DeepSeek Harness `0.3.0-rc.4`（精确版本）；官方 `agy` CLI `>=1.5.28`
+- **运行环境**：Node.js `>=22.19`；DeepSeek Harness `0.4.0-rc.1`（精确版本）；官方 `agy` CLI `>=1.5.28`
 - **核心执行切面**：`LlmAdapter`（主干）+ 极薄 `agent/pre-step`（跨家族门禁）+ `ctx.connection.fetch`（运行态与配额只读路由）+ 单一精选回环 MCP 桥（`dsh_tools` / `dsh_subagents`）
 - **验证入口**：全量静态守卫与单元测试统一执行 `npm run check`
 - **v0.3 增量（2026-12-18，后续持续更新至 2026-12-24）**：ACP 工具活动只读可见性（`plugin:antigravity-acp/tool-activity` + 自有 `antigravity-tool-activity` 节点）；DSH 回退仅提示并重锚游标；旧会话接管。后续添加：`session/fork` 与切点保护、原生 `available_commands_update` / plan 只读快照与节点、默认开启可关闭的 `dangerouslySkipPermissions`（受限 `/permission` 自动撤销）、无启动指纹门禁与 `agyHome`/XDG 数据目录恢复、诊断路由与设置页、送达状态与权限审计、并发保护、以及 Orchestrator 不挂 `dsh_subagents` 桥。详见 [04 §13](04-ARCHITECTURE-v0.2.md) 与 [CHANGELOG](../CHANGELOG.md)。

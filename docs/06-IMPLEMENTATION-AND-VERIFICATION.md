@@ -5,7 +5,7 @@ status: final
 version: 0.2.0
 audience: [human, agent]
 depends_on: [../AGENTS.md, 03-DSH-CONTRACTS.md, 04-ARCHITECTURE-v0.2.md, 05-AUDIT-v0.1-TO-v0.2.md]
-updated: 2026-12-24
+updated: 2026-12-28
 ---
 
 # 06 — `v0.2` 实施路线图、测试矩阵与实机验收剧本
@@ -93,3 +93,17 @@ updated: 2026-12-24
 3. 设置页诊断：运行中 `reconnect` 返回 409、`force` 才关闭；`probeSessions` 在真实 agy 会话上可发现会话；`recoverState` / `clearRecoverState` 跨重启生效。
 4. DSH fork（最新切点、侧聊、worktree）与旧会话接管确认弹窗的真实交互。
 5. real E2E 脚本默认不跑：只有显式 `AGY_LIVE_E2E=1 node scripts/e2e-live.mjs` 才连接本机 agy（建会话、模型目录、fork、session/list）。
+
+---
+
+## 6. v0.4.0-rc.1 宿主迁移验证（2026-12-28）
+
+- **基线（迁移前）**：在旧依赖（DSH `0.3.0-rc.4`）下运行 `npm run check`，117/117 通过。
+- **依赖迁移**：将插件版本升至 `0.4.0-rc.1.1`，`engines.dsh` / peerDeps / `@deepseek-ai/dsh-storage-domain` 对齐 `0.4.0-rc.1`，`@deepseek-ai/cordis` `4.3.0`，`@deepseek-ai/schemastery` `3.21.0`，重新生成 `package-lock.json`；`npm install` 干净解析无旧 cohort。
+- **源码适配**：
+  1. `src/host/model-utils.js`：compaction checkpoint 接受真实 `compact-checkpoint`（同时兼容旧拼写）；
+  2. `src/client/index.js`：`settings.section` 注册增加 `module` 归属，兼容 0.4 插件页的 section 关联；
+  3. 其余接口经 0.4 升级指南与安装版源码逐项核对，无需改动（详见 [03 §9](03-DSH-CONTRACTS.md)）。
+- **自动验证**：`npm run check`（0.4.0-rc.1 依赖）117/117 通过；新增 client module 断言。
+- **隔离运行时验证**：在独立 worktree `~/dsh-build/harness-0.4.0-rc.1`（tag `dsh-v0.4.0-rc.1`，`pnpm install` + `pnpm run build`，唯一失败是未构建 native CUA helper，与插件无关）上，用独立 `DSH_HOME=~/dsh-build/home-web-0.4.0-rc.1` 链接本插件并启动 Web（IPv6 loopback 临时端口）；通过浏览器确认插件页显示 `Antigravity ACP v0.4.0-rc.1.1` 运行中，主设置对话框「Antigravity ACP」区与插件行「配置 Antigravity ACP」区均可渲染（开关、配额、旧会话接管、诊断），`/api/antigravity-acp/status` 与 `/api/antigravity-acp/diagnostics` 返回 200，控制台无插件报错。该验证使用隔离环境，未动桌面版 DSH。
+- **未验证**：真实 agy 会话对话/委派 E2E 仍按此前约定暂缓；`scripts/e2e-live.mjs` 未执行。

@@ -2,7 +2,22 @@
 
 All notable changes to `@pianner/dsh-antigravity-acp` are documented in this file.
 
-> **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.3.0-rc.4` → 本插件 `0.3.0-rc.4.1`；同一 DSH 版本上的改动递增最后一段。`engines.dsh` 固定为其对应 DSH 的精确版本；升级 DSH 后请安装对应版本的插件。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
+> **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.4.0-rc.1` → 本插件 `0.4.0-rc.1.1`；同一 DSH 版本上的改动递增最后一段。`engines.dsh` 固定为其对应 DSH 的精确版本；升级 DSH 后请安装对应版本的插件。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
+
+## [0.4.0-rc.1.1] — 2026-12-28
+
+**DSH 兼容**：仅 `0.4.0-rc.1`（`engines.dsh = 0.4.0-rc.1`）。
+
+### Changed
+- 对齐 DSH `0.4.0-rc.1` 依赖 cohort：`@deepseek-ai/cordis` `4.3.0`、`@deepseek-ai/schemastery` `3.21.0`，其余 DSH 包精确到 `0.4.0-rc.1`；重新生成 lockfile。
+- **compaction checkpoint 修复**：DSH `CompactionCheckpointSource.kind` 为 `compact-checkpoint`，`resolvePendingMessages` 现接受该值（并兼容旧拼写 `compaction-checkpoint`），避免压缩后历史匹配失败。
+- **DSH 0.4 插件页设置归属**：`settings.section` 注册带 `module: '@pianner/dsh-antigravity-acp'`，插件行「配置 Antigravity ACP」可正确渲染设置区；主设置对话框不受影响。
+- 按 DSH 0.4 升级指南核验 Cordis EventOptions/关联服务键、Agent/SubAgent 重构、Session fork、Client 槽位与事件注册、manifest 契约；插件未使用被移除的 API，无其他源码改动。
+
+### Verification
+- `npm run check`（0.4.0-rc.1 依赖）117/117 通过。
+- 在隔离 DSH 0.4.0-rc.1 worktree + 独立 `DSH_HOME` 启动 Web：插件显示运行中，主设置与插件行设置区均可渲染，`/api/antigravity-acp/status`、`/api/antigravity-acp/diagnostics` 返回 200。
+- 未执行真实 agy 对话 E2E（按既定范围暂缓）。
 
 ## [0.3.0-rc.4.1] — 2026-12-18
 

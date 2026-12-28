@@ -5,7 +5,7 @@ status: final
 version: 0.2.0
 audience: [human, agent]
 depends_on: [README.md]
-updated: 2026-12-24
+updated: 2026-12-28
 ---
 
 # 01 — 产品需求梳理、演进脉络与核心约束
@@ -96,3 +96,5 @@ updated: 2026-12-24
 - **诊断与会话级数据目录恢复**：设置页提供「Antigravity 会话诊断」，可查看 binding 摘要/在线状态/最近错误/`agyHome`，在运行中安全保护下 `reconnect`（409 除非显式 force）、用 binding 记录的 `agyHome`（含 XDG 覆盖）持久化恢复（`useRecordedAgyHome`，直到 `clearRecoverState`）、以及用 `session/list` 探活远端会话。
 - **Orchestrator 原生编排优先**：选中 agy Orchestrator 模型时不挂 `dsh_subagents` MCP 桥，委派只走 agy 原生 `invoke_subagent`，避免被 DSH Agent Teams 接管；agy 原生子代理不继承 DSH 的 MCP 工具（无 Timeline 等）属预期取舍。普通模型保留 `dsh_subagents` 跨家族/多模型委派。模型切换（Orchestrator ↔ 普通）关闭并重开同一 agy 会话以更新桥，不新建会话。
 - **并发与状态边界**：同一 Session 同时只允许一个运行中 prompt；`reconnect` 默认保护活跃轮次；自动重连冷却按 session 记录；`RuntimeStatusService` 状态表有界（200 条，优先回收空闲无订阅条目）。
+
+- **DSH 0.4.0-rc.1 兼容（2026-12-28）**：版本对齐 DSH `0.4.0-rc.1`（插件 `0.4.0-rc.1.1`），依赖 cohort 同步 Cordis `4.3.0` / Schemastery `3.21.0`；compaction checkpoint 识别真实 `compact-checkpoint`；`settings.section` 带 module 归属以在 0.4 插件页显示；不引入 0.4 新增的多目录工作区/辅助模型等能力。

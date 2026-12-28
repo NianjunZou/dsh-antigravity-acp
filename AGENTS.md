@@ -17,8 +17,8 @@ updated: 2026-12-24
 ## 1. 运行环境与常用命令
 
 - **技术栈**：Pure ESM（`"type": "module"`），Node.js `>=22.19`，零构建直跑（`src/` 直接执行）。
-- **目标宿主**：DeepSeek Harness `0.3.0-rc.4`（精确版本，`engines.dsh = 0.3.0-rc.4`）+ 官方 `agy acp >=1.5.28`（`@agentclientprotocol/sdk@2.9.1`）。
-- **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例：DSH `0.3.0-rc.4` → 插件 `0.3.0-rc.4.1`。`engines.dsh` 与 DSH peerDependencies 固定为对应 DSH 的精确版本；同一 DSH 版本上的改动递增最后一段。`0.1/0.2` 为旧独立编号。
+- **目标宿主**：DeepSeek Harness `0.4.0-rc.1`（精确版本，`engines.dsh = 0.4.0-rc.1`）+ 官方 `agy acp >=1.5.28`（`@agentclientprotocol/sdk@2.9.1`）。
+- **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例：DSH `0.4.0-rc.1` → 插件 `0.4.0-rc.1.1`。`engines.dsh` 与 DSH peerDependencies 固定为对应 DSH 的精确版本；同一 DSH 版本上的改动递增最后一段。`0.1/0.2` 为旧独立编号。
 - **常用命令**：
   - 安装依赖：`npm ci`
   - 完整检查（manifest、patch、Client 边界、语法与全部单测）：`npm run check`
@@ -35,7 +35,7 @@ updated: 2026-12-24
 
 ---
 
-## 3. 代码架构拓扑（`v0.2` 基线 + `v0.3.0-rc.4.1` 增补）
+## 3. 代码架构拓扑（`v0.2` 基线 + `v0.4.0-rc.1.1` 增补）
 
 - `src/host/index.js` — Cordis 命名导出入口（`name`、`inject`、`apply`）、路由注册与串行有界 teardown。
 - `src/host/adapter.js` & `catalog.js` — `LlmAdapter` 主干、SWR 非阻塞模型目录、每会话进程池、两阶段游标与零副作用透明重连。

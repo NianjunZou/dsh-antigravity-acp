@@ -20,8 +20,8 @@
 
 ## 限制
 
-- 需要 DSH `0.3.0-rc.4`、Node.js `>=22.19`，以及已预先登录的 `agy` CLI（`>=1.5.28`）。
-- **版本规则**（与 `@zaimokuza/dsh-acp-adapter` 一致）：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.3.0-rc.4` → 插件 `0.3.0-rc.4.1`。`engines.dsh` 与 DSH peerDependencies 固定到该精确宿主版本；同一宿主版本上的插件修复递增最后一段（`0.3.0-rc.4.2`）。`0.1.x` / `0.2.x` 是旧的独立编号。
+- 需要 DSH `0.4.0-rc.1`、Node.js `>=22.19`，以及已预先登录的 `agy` CLI（`>=1.5.28`）。
+- **版本规则**（与 `@zaimokuza/dsh-acp-adapter` 一致）：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.4.0-rc.1` → 插件 `0.4.0-rc.1.1`。`engines.dsh` 与 DSH peerDependencies 固定到该精确宿主版本；同一宿主版本上的插件修复递增最后一段（`0.4.0-rc.1.2`）。`0.1.x` / `0.2.x` 是旧的独立编号。
 - 在已提交的会话内跨供应商切换模型会被 `agent/pre-step` 锁定（只恢复当前会话的模型选择，不修改全局默认值）；请使用 `dsh_subagents`，或新建 Session 再切换模型家族。
 - 只在 localhost 的 DSH 部署中运行，从不管理 OAuth token，也不直接代理 Google API。
 - DSH 回退（rewind）**不支持** Antigravity 绑定的会话：它只会遮蔽 DSH 的对话记录，无法回退 agy 上下文。插件会重新锚定 binding 游标，让同一个 agy 会话可继续使用，并在输入框状态胶囊提示「Antigravity ACP 模式不支持回退」；agy 的上下文本身没有回退。
