@@ -6,8 +6,10 @@ import { agent, methods, ndJsonStream } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { AntigravityAcpAdapter } from '../src/host/adapter.js'
 import { AcpProcess } from '../src/host/acp-process.js'
+import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
 import { resolveConfig } from '../src/host/config.js'
 import { DiagnosticsService } from '../src/host/diagnostics.js'
+import { buildPromptBlocks } from '../src/host/model-utils.js'
 import { NativeAcpSession } from '../src/host/native-session.js'
 
 function createFakeRuntime({
@@ -293,4 +295,96 @@ test('NativeAcpSession.close() sends bounded session/close and never hangs; forc
   })
   await session2.forceClose()
   assert.deepEqual(forceClosedIds, [])
+})
+
+test('buildPromptBlocks converts DSH FileBlock to ACP resource_link and degrades gracefully without host path', async () => {
+  const blocksWithPath = await buildPromptBlocks([
+    {
+      id: 'm1',
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Please inspect this PDF' },
+        { type: 'file', attachment: { attachmentId: 'att-1', name: 'Q4 Report.pdf', bytes: 4200 } },
+      ],
+    },
+  ], {
+    attachments: {
+      fileHostPath: ref => `/var/data/attachments/${ref.attachmentId}/Q4 Report.pdf`,
+    },
+  })
+  assert.deepEqual(blocksWithPath, [
+    { type: 'text', text: 'Please inspect this PDF' },
+    {
+      type: 'resource_link',
+      uri: 'file:///var/data/attachments/att-1/Q4%20Report.pdf',
+      name: 'Q4 Report.pdf',
+      size: 4200,
+    },
+  ])
+
+  const blocksFallback = await buildPromptBlocks([
+    {
+      id: 'm2',
+      role: 'user',
+      content: [
+        { type: 'file', attachment: { attachmentId: 'att-2', name: 'spec.md', bytes: 128 } },
+      ],
+    },
+  ], {
+    attachments: {
+      fileHostPath: () => undefined,
+    },
+  })
+  assert.deepEqual(blocksFallback, [
+    { type: 'text', text: '[attached file: spec.md (128 bytes); host path unavailable]' },
+  ])
+})
+
+test('catalog recognizes none/max thought levels and degrades cleanly without polluting models that lack them', () => {
+  const catalog = buildCatalogFromSession({
+    configOptions: [
+      {
+        id: 'model',
+        options: [
+          { value: 'gemini-5-pro', name: 'Gemini 5 Pro' },
+          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        currentValue: 'high',
+        options: [
+          { value: 'none', name: 'None' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    ],
+    availableModels: [
+      { modelId: 'gemini-5-pro-none' },
+      { modelId: 'gemini-5-pro-low' },
+      { modelId: 'gemini-5-pro-high' },
+      { modelId: 'gemini-5-pro-max' },
+      { modelId: 'claude-opus-5-5-low' },
+      { modelId: 'claude-opus-5-5-high' },
+    ],
+    promptCapabilities: { image: true },
+  })
+
+  const gemini = catalog.models.find(m => m.id === 'gemini-5-pro')
+  const claude = catalog.models.find(m => m.id === 'claude-opus-5-5')
+  assert.deepEqual(gemini.reasoning.efforts.map(e => e.id), ['none', 'low', 'high', 'max'])
+  assert.deepEqual(claude.reasoning.efforts.map(e => e.id), ['low', 'high'])
+
+  const withNoneAndMax = { options: [{ value: 'none' }, { value: 'low' }, { value: 'high' }, { value: 'max' }] }
+  assert.equal(resolveTargetEffort(withNoneAndMax, 'max'), 'max')
+  assert.equal(resolveTargetEffort(withNoneAndMax, 'off'), 'none')
+  assert.equal(resolveTargetEffort(withNoneAndMax, 'none'), 'none')
+  assert.equal(resolveTargetEffort(withNoneAndMax, 'xhigh'), 'max')
+
+  const legacyOnly = { options: [{ value: 'low' }, { value: 'high' }] }
+  assert.equal(resolveTargetEffort(legacyOnly, 'max'), 'high')
+  assert.equal(resolveTargetEffort(legacyOnly, 'none'), 'low')
 })

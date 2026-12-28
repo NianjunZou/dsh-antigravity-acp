@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url'
 import { LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 
 export const MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024
@@ -313,6 +314,34 @@ export async function buildPromptBlocks(messages, {
           )
         }
         blocks.push({ type: 'image', mimeType: image.mimeType, data: image.data })
+        continue
+      }
+      if (block.type === 'file' && block.attachment) {
+        const ref = block.attachment
+        const name = typeof ref.name === 'string' && ref.name.trim()
+          ? ref.name.trim()
+          : String(ref.attachmentId ?? 'attachment')
+        const bytes = typeof ref.bytes === 'number' && Number.isSafeInteger(ref.bytes) && ref.bytes >= 0
+          ? ref.bytes
+          : undefined
+        let hostPath
+        try {
+          hostPath = typeof attachments?.fileHostPath === 'function' ? attachments.fileHostPath(ref) : undefined
+        } catch {
+          hostPath = undefined
+        }
+        if (typeof hostPath === 'string' && hostPath.trim()) {
+          flushText()
+          blocks.push({
+            type: 'resource_link',
+            uri: pathToFileURL(hostPath.trim()).href,
+            name,
+            ...(bytes !== undefined ? { size: bytes } : {}),
+          })
+        } else {
+          const sizeSuffix = bytes !== undefined ? ` (${bytes} bytes)` : ''
+          pendingText.push(`[attached file: ${name}${sizeSuffix}; host path unavailable]`)
+        }
       }
     }
   }

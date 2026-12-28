@@ -7,24 +7,27 @@ export const DISCOVERY_TIMEOUT_MS = 15_000
 export const INCOMPLETE_RECONNECT_COOLDOWN_MS = 60_000
 export const CACHED_MODEL_BADGE = { text: { en: 'Cached', zh: '缓存' }, tone: 'warning' }
 
-const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh']
+const EFFORT_ORDER = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 const EFFORT_LABELS = {
+  none: 'None',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
   xhigh: 'Extra',
+  max: 'Max',
 }
 const EFFORT_FALLBACK_LADDER = {
-  xhigh: ['xhigh', 'high', 'medium', 'low'],
-  high: ['high', 'medium', 'low', 'xhigh'],
-  medium: ['medium', 'high', 'low', 'xhigh'],
-  low: ['low', 'medium', 'high', 'xhigh'],
+  max: ['max', 'xhigh', 'high', 'medium', 'low', 'none'],
+  xhigh: ['xhigh', 'max', 'high', 'medium', 'low', 'none'],
+  high: ['high', 'medium', 'low', 'xhigh', 'max', 'none'],
+  medium: ['medium', 'high', 'low', 'xhigh', 'max', 'none'],
+  low: ['low', 'medium', 'high', 'none', 'xhigh', 'max'],
+  none: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
   // DSH's own vocabulary (used by other providers) can end up in a persisted
   // Session selection. Map it onto the agy thought_level ladder instead of
   // letting DSH reject the call before the adapter can adjust the level.
-  max: ['xhigh', 'high', 'medium', 'low'],
-  minimal: ['low', 'medium', 'high', 'xhigh'],
-  off: ['low', 'medium', 'high', 'xhigh'],
+  minimal: ['low', 'none', 'medium', 'high', 'xhigh', 'max'],
+  off: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
 }
 
 /**
@@ -52,7 +55,7 @@ export function withDispatchCompatibleReasoning(reasoning) {
   for (const effort of Array.isArray(reasoning?.efforts) ? reasoning.efforts : []) {
     if (effort && typeof effort.id === 'string' && effort.id.length > 0) byId.set(effort.id, effort)
   }
-  for (const id of [...EFFORT_ORDER, 'max', 'minimal', 'off']) {
+  for (const id of [...EFFORT_ORDER, 'minimal', 'off']) {
     if (!byId.has(id)) byId.set(id, { id: ReasoningEffortId(id), name: DISPATCH_EFFORT_NAMES[id] })
   }
   const efforts = [...byId.values()]
