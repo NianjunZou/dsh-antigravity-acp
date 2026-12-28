@@ -15,6 +15,18 @@ Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harnes
 - 同一基准线上的插件修复/改进递增最后一段：`0.4.0-rc.1.2`、`0.4.0-rc.1.3` …
 - 跨 DSH minor 线（如 `0.5.0`）时须按升级规范核验契约后再发布对应新版本。
 
+## 安装与预发布版本更新（npm）
+
+- **首次安装**：在 DSH 中打开 **插件 → 添加插件**，输入 `@pianner/dsh-antigravity-acp`（或显式指定版本 `@pianner/dsh-antigravity-acp@0.4.0-rc.1.2`），点击 **安装** 并启用。
+- **在 DSH 中查看并更新预发布版本（RC / Alpha）**：
+  1. 通过 npm 安装后，打开 **插件 → 已安装 → Antigravity ACP → 版本信息**；
+  2. 点击 **重新检查**；当 npm 存在比当前已装版本更新的预发布版本时，列表会自动显示 **显示预发布版本** 勾选框；
+  3. 勾选后即可查看所有兼容当前 DSH 的 RC / Alpha 版本并一键更新（注：本地目录、`.tgz` 或 Git 安装不会展示 npm 版本列表）。
+- **npm 频道约定（`dist-tags`）**：
+  - `latest`：当前推荐安装版本（首发指向 `0.4.0-rc.1.2`）；
+  - `next`：RC 预发布通道（`*-rc.*`）；
+  - `alpha`：Alpha 尝鲜通道（`*-alpha.*`）。
+
 ## Documentation
 
 - Developer & AI Agent Guide: [AGENTS.md](AGENTS.md)

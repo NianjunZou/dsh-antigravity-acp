@@ -79,3 +79,12 @@ updated: 2026-12-29
 1. 运行只读协议探活脚本（`initialize` → `session/new` → `session/close`），对比 `agentInfo.version`、`agentCapabilities`、`configOptions`、`models.availableModels`。
 2. 检查关键协议变动点：`thought_level` 档位增删、`session/fork` 是否开放历史 cursor、`usage_update` 字段形态、`interaction_<hex8>` 占位格式。
 3. 先更新 [CONTRACTS.md](CONTRACTS.md) 与本文件 §2，再实施适配并补充回归用例。
+
+### 4.3 npm 发布与预发布频道（`dist-tags`）规范
+为使 DSH 插件管理器的「版本信息 → 显示预发布版本」原生列表准确识别并一键升级本插件：
+1. **发布源与权限**：`package.json` 已声明 `publishConfig.access = "public"`、`icon`、`keywords`、`repository`、`homepage`、`bugs`；发布前 **MUST** 通过 `npm run check` 与 `npm pack --dry-run`，并显式指定 `--registry=https://registry.npmjs.org/`（禁止误推至只读镜像源）。
+2. **`dist-tags` 频道分层**：
+   - **首次发布**：同时挂 `latest` 与 `next`（`npm publish --registry=https://registry.npmjs.org/ --tag latest && npm dist-tag add @pianner/dsh-antigravity-acp@<ver> next --registry=https://registry.npmjs.org/`），确保按包名直接安装可命中；
+   - **常规 RC 预发布（`*-rc.*`）**：使用 `--tag next` 发布，供用户在 DSH 勾选「显示预发布版本」后一键升级，稳定后再经 `npm dist-tag add ... latest` 晋级；
+   - **Alpha 尝鲜版（`*-alpha.*`）**：使用 `--tag alpha` 发布，不污染 `latest` 与 `next`。
+3. **版本标签同步**：每次 npm 发布成功后，按 `v<version>` 打 Git Tag（如 `v0.4.0-rc.1.2`）并推送远端。

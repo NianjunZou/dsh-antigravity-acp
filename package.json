@@ -3,6 +3,26 @@
   "version": "0.4.0-rc.1.2",
   "private": false,
   "description": "把本机 Google Antigravity CLI（agy acp）接入 DeepSeek Harness：原生工具与全模型热切、SWR 非阻塞目录、合盖自愈与双段看门狗、DSH 权限预设动态裁决、单一 Subagent 桥、零侵入状态胶囊与真实用量统计。",
+  "icon": "./icon.svg",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "agent-client-protocol",
+    "acp",
+    "antigravity"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NianjunZou/dsh-antigravity-acp.git"
+  },
+  "homepage": "https://github.com/NianjunZou/dsh-antigravity-acp#readme",
+  "bugs": {
+    "url": "https://github.com/NianjunZou/dsh-antigravity-acp/issues"
+  },
   "type": "module",
   "main": "./src/host/index.js",
   "exports": {
