@@ -1,5 +1,5 @@
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import * as sessionStore from '@deepseek-ai/dsh-session-store'
 import { truncateSummary } from './binding-store.js'
 import {
   buildCatalogFromSession,
@@ -54,6 +54,13 @@ import { TOOL_ACTIVITY_EVENT } from './tool-activity.js'
 import { PROVIDER } from './usage-projection.js'
 
 export { PROVIDER }
+
+// Resolved defensively via namespace import so a future 0.4.x DSH release
+// removing or renaming this experimental helper degrades log-only cards
+// cleanly instead of failing ESM module evaluation.
+const appendPluginRecord = typeof sessionStore?.appendPluginRecord === 'function'
+  ? sessionStore.appendPluginRecord
+  : undefined
 
 const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const SUBAGENT_SESSION_IDLE_TTL_MS = 3 * 60 * 1000

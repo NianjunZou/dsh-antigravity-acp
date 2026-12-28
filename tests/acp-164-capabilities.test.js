@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { agent, methods, ndJsonStream } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { AntigravityAcpAdapter } from '../src/host/adapter.js'
@@ -9,8 +12,11 @@ import { AcpProcess } from '../src/host/acp-process.js'
 import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
 import { resolveConfig } from '../src/host/config.js'
 import { DiagnosticsService } from '../src/host/diagnostics.js'
+import { isLegacyAntigravityProvider } from '../src/host/model-family-guard.js'
 import { buildPromptBlocks } from '../src/host/model-utils.js'
 import { NativeAcpSession } from '../src/host/native-session.js'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 function createFakeRuntime({
   supportsAdditionalDirectories = true,
@@ -387,4 +393,34 @@ test('catalog recognizes none/max thought levels and degrades cleanly without po
   const legacyOnly = { options: [{ value: 'low' }, { value: 'high' }] }
   assert.equal(resolveTargetEffort(legacyOnly, 'max'), 'high')
   assert.equal(resolveTargetEffort(legacyOnly, 'none'), 'low')
+})
+
+test('manifest keeps 0.4.x SemVer tolerance, externalizes dsh-storage-domain peer, and guards experimental session-store import', () => {
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  assert.equal(pkg.engines.dsh, '^0.4.0-rc.1')
+  assert.equal(pkg.dependencies['@deepseek-ai/dsh-storage-domain'], undefined)
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-storage-domain'], '^0.4.0-rc.1')
+  for (const [dep, range] of Object.entries(pkg.peerDependencies)) {
+    if (dep.startsWith('@deepseek-ai/dsh-')) {
+      assert.equal(range, '^0.4.0-rc.1', `expected ^0.4.0-rc.1 peer range for ${dep}`)
+    }
+  }
+
+  const adapterSource = readFileSync(join(root, 'src/host/adapter.js'), 'utf8')
+  assert.equal(
+    /import\s*\{[^}]*\bappendPluginRecord\b[^}]*\}\s*from\s*['"]@deepseek-ai\/dsh-session-store['"]/.test(adapterSource),
+    false,
+    'adapter.js must not statically named-import experimental appendPluginRecord',
+  )
+  assert.equal(
+    /import\s+\*\s+as\s+sessionStore\s+from\s+['"]@deepseek-ai\/dsh-session-store['"]/.test(adapterSource),
+    true,
+  )
+
+  assert.equal(isLegacyAntigravityProvider('acp-antigravity'), true)
+  assert.equal(isLegacyAntigravityProvider('acp-antigravity-acp'), true)
+  assert.equal(isLegacyAntigravityProvider('acp-custom-antigravity-work'), true)
+  assert.equal(isLegacyAntigravityProvider('antigravity-native'), true)
+  assert.equal(isLegacyAntigravityProvider('antigravity-acp'), false)
+  assert.equal(isLegacyAntigravityProvider('deepseek'), false)
 })

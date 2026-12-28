@@ -11,7 +11,9 @@ const LEGACY_ANTIGRAVITY_PROVIDERS = new Set([
 ])
 
 export function isLegacyAntigravityProvider(provider) {
-  return typeof provider === 'string' && LEGACY_ANTIGRAVITY_PROVIDERS.has(provider)
+  if (typeof provider !== 'string' || !provider || provider === PROVIDER) return false
+  if (LEGACY_ANTIGRAVITY_PROVIDERS.has(provider)) return true
+  return /^acp-.*antigravity/i.test(provider)
 }
 
 function familyOf(provider) {
