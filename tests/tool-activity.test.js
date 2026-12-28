@@ -3,6 +3,7 @@ import test from 'node:test'
 import { buildSessionHeader, checkSessionLog } from '@deepseek-ai/dsh-session'
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { Session, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { EventMapper } from '../src/host/event-mapper.js'
 import { NativeAcpSession } from '../src/host/native-session.js'
 import {
   TOOL_ACTIVITY_EVENT,
@@ -148,6 +149,77 @@ test('tool activity snapshot: update with no prior tool_call and unknown status 
   assert.equal(snapshot.toolCallId, 'orphan')
   assert.equal(snapshot.status, 'some-future-status')
   assert.equal(snapshot.startedAt, 77)
+
+  const extraSnap = tracker.observe(toolCall({
+    toolCallId: 'tc-extra-keys',
+    rawInput: { CommandLine: 'git status --short', Path: '/repo/a.js' },
+  }), { contentIndex: 2 })
+  assert.equal(extraSnap.inputSummary, 'git status --short')
+  assert.equal(extraSnap.contentIndex, 2)
+  const updated = tracker.observe({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-extra-keys',
+    status: 'completed',
+  }, { contentIndex: 99 })
+  assert.equal(updated.contentIndex, 2, 'initial contentIndex must stay pinned across tool_call_update')
+})
+
+test('EventMapper splits reasoning/text segments on new tool calls and tracks monotonic contentIndex', () => {
+  const mapper = new EventMapper()
+  const tracker = new ToolActivityTracker({ now: () => 100 })
+  const emitted = []
+
+  // Tool before any reasoning gets contentIndex 0.
+  assert.deepEqual(mapper.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-0',
+    name: 'mcp_agy-fast_fast_batch_search',
+    rawInput: { cwd: '/repo/work' },
+    status: 'in_progress',
+  }), [])
+  const snap0 = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-0',
+    name: 'mcp_agy-fast_fast_batch_search',
+    rawInput: { cwd: '/repo/work' },
+    status: 'in_progress',
+  }, { contentIndex: mapper.contentIndex })
+  assert.equal(snap0.contentIndex, 0)
+  assert.equal(snap0.inputSummary, '/repo/work')
+
+  // First thought opens block 0; contentIndex becomes 1.
+  emitted.push(...mapper.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'First thought.' } }))
+  assert.equal(mapper.contentIndex, 1)
+
+  // Parallel tool calls after block 0 both get contentIndex 1; later update must NOT split block 1.
+  mapper.update({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', name: 'read_file', kind: 'read', rawInput: { Path: '/repo/a.js' }, status: 'in_progress' })
+  const snap1 = tracker.observe({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', name: 'read_file', kind: 'read', rawInput: { Path: '/repo/a.js' }, status: 'in_progress' }, { contentIndex: mapper.contentIndex })
+  mapper.update({ sessionUpdate: 'tool_call', toolCallId: 'tc-2', name: 'read_file', kind: 'read', rawInput: { Path: '/repo/b.js' }, status: 'in_progress' })
+  const snap2 = tracker.observe({ sessionUpdate: 'tool_call', toolCallId: 'tc-2', name: 'read_file', kind: 'read', rawInput: { Path: '/repo/b.js' }, status: 'in_progress' }, { contentIndex: mapper.contentIndex })
+  assert.equal(snap1.contentIndex, 1)
+  assert.equal(snap2.contentIndex, 1)
+
+  // Second thought closes block 0 and opens block 1.
+  emitted.push(...mapper.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Second thought.' } }))
+  // Update for already-seen tc-1 must NOT split the active second thought.
+  mapper.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' })
+  emitted.push(...mapper.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' Still second.' } }))
+  assert.equal(mapper.contentIndex, 2)
+
+  // Final answer opens block 2.
+  emitted.push(...mapper.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done!' } }))
+  emitted.push(...mapper.end())
+
+  const blockEnds = emitted.filter(chunk => chunk.type === 'block-end')
+  assert.deepEqual(
+    blockEnds.map(chunk => ({ index: chunk.index, type: chunk.block.type, text: chunk.block.text })),
+    [
+      { index: 0, type: 'reasoning', text: 'First thought.' },
+      { index: 1, type: 'reasoning', text: 'Second thought. Still second.' },
+      { index: 2, type: 'text', text: 'Done!' },
+    ],
+  )
+  assert.equal(mapper.hasText, true)
 })
 
 test('rc.4 Session accepts the plugin activity record as an ignorable, non-surface event', () => {

@@ -1,16 +1,24 @@
 import { MarkdownFileLinkRewriter } from './file-links.js'
-import { ProcessTracker } from './process-updates.js'
+import { isInteractionPlaceholder, ProcessTracker } from './process-updates.js'
 
 export class EventMapper {
   constructor({ onProcessUpdate } = {}) {
-    this.blocks = new Map()
+    this.activeSegment = null
+    this.nextIndex = 0
+    this.segmentBroken = false
+    this.hasEmittedText = false
+    this.seenToolCallIds = new Set()
     this.onProcessUpdate = onProcessUpdate
     this.process = new ProcessTracker()
   }
 
+  get contentIndex() {
+    return this.nextIndex
+  }
+
   get hasText() {
-    const block = this.blocks.get('text')
-    return Boolean(block && (block.text || block.rewriter.hasPending))
+    if (this.hasEmittedText) return true
+    return Boolean(this.activeSegment?.type === 'text' && (this.activeSegment.text || this.activeSegment.rewriter.hasPending))
   }
 
   update(update) {
@@ -26,6 +34,16 @@ export class EventMapper {
       || update.sessionUpdate === 'plan'
       || update.sessionUpdate === 'plan_update'
     ) {
+      if (
+        (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+        && typeof update.toolCallId === 'string'
+        && update.toolCallId
+        && !isInteractionPlaceholder(update)
+        && !this.seenToolCallIds.has(update.toolCallId)
+      ) {
+        this.seenToolCallIds.add(update.toolCallId)
+        if (this.activeSegment) this.segmentBroken = true
+      }
       const result = this.process.consume(update)
       if (result) this.onProcessUpdate?.(result)
       return []
@@ -37,40 +55,52 @@ export class EventMapper {
     return this.process.buildLastSummary(maxBytes)
   }
 
+  #closeActiveSegment(chunks) {
+    const segment = this.activeSegment
+    if (!segment) return
+    this.activeSegment = null
+    this.segmentBroken = false
+    const tail = segment.rewriter.flush()
+    if (tail) {
+      segment.text += tail
+      if (segment.type === 'text') this.hasEmittedText = true
+      chunks.push(segment.type === 'text'
+        ? { type: 'text-delta', index: segment.index, text: tail }
+        : { type: 'reasoning-delta', index: segment.index, text: tail })
+    }
+    chunks.push({
+      type: 'block-end',
+      index: segment.index,
+      block: { type: segment.type, text: segment.text },
+    })
+  }
+
   #appendChunk(type, rawText) {
     const chunks = []
-    let block = this.blocks.get(type)
-    if (!block) {
-      block = { index: this.blocks.size, text: '', rewriter: new MarkdownFileLinkRewriter() }
-      this.blocks.set(type, block)
-      chunks.push({ type: 'block-start', index: block.index, blockType: type })
+    if (this.activeSegment && (this.segmentBroken || this.activeSegment.type !== type)) {
+      this.#closeActiveSegment(chunks)
     }
-    const text = block.rewriter.push(rawText)
+    let segment = this.activeSegment
+    if (!segment) {
+      segment = { type, index: this.nextIndex++, text: '', rewriter: new MarkdownFileLinkRewriter() }
+      this.activeSegment = segment
+      this.segmentBroken = false
+      chunks.push({ type: 'block-start', index: segment.index, blockType: type })
+    }
+    const text = segment.rewriter.push(rawText)
     if (text) {
-      block.text += text
+      segment.text += text
+      if (type === 'text') this.hasEmittedText = true
       chunks.push(type === 'text'
-        ? { type: 'text-delta', index: block.index, text }
-        : { type: 'reasoning-delta', index: block.index, text })
+        ? { type: 'text-delta', index: segment.index, text }
+        : { type: 'reasoning-delta', index: segment.index, text })
     }
     return chunks
   }
 
   end() {
     const chunks = []
-    for (const [type, block] of this.blocks) {
-      const tail = block.rewriter.flush()
-      if (tail) {
-        block.text += tail
-        chunks.push(type === 'text'
-          ? { type: 'text-delta', index: block.index, text: tail }
-          : { type: 'reasoning-delta', index: block.index, text: tail })
-      }
-      chunks.push({
-        type: 'block-end',
-        index: block.index,
-        block: { type, text: block.text },
-      })
-    }
+    this.#closeActiveSegment(chunks)
     return chunks
   }
 }

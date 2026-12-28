@@ -23,7 +23,12 @@ const MAX_PATH_CHARS = 300
 const MAX_EVENT_BYTES = 4096
 const MAX_DIFF_TEXT_BYTES = 512
 
-const INPUT_KEYS = ['command', 'cmd', 'path', 'file_path', 'filePath', 'file', 'pattern', 'query', 'url']
+const INPUT_KEYS = [
+  'command', 'CommandLine', 'cmd',
+  'path', 'Path', 'file_path', 'filePath', 'file',
+  'cwd', 'dir', 'directory', 'target',
+  'pattern', 'query', 'url', 'toolSummary',
+]
 const OUTPUT_KEYS = ['error', 'message', 'stderr', 'output', 'stdout', 'text', 'result']
 
 function isTerminalStatus(status) {
@@ -191,7 +196,7 @@ export class ToolActivityTracker {
    * the merge produces a visible change; duplicate/irrelevant updates return
    * undefined.
    */
-  observe(update) {
+  observe(update, { contentIndex } = {}) {
     if (!update || typeof update !== 'object') return undefined
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return undefined
     if (typeof update.toolCallId !== 'string' || !update.toolCallId) return undefined
@@ -201,6 +206,9 @@ export class ToolActivityTracker {
     const now = this.now()
     const prev = this.states.get(toolCallId)
     const state = { ...(prev ?? { toolCallId, startedAt: now }), toolCallId }
+    if (state.contentIndex === undefined && Number.isSafeInteger(contentIndex) && contentIndex >= 0) {
+      state.contentIndex = contentIndex
+    }
 
     if ('name' in update) setString(state, 'name', update.name, MAX_NAME_CHARS)
     if ('title' in update) setString(state, 'title', update.title, MAX_TITLE_CHARS)
@@ -277,6 +285,7 @@ export class ToolActivityTracker {
     if (state.kind) snapshot.kind = state.kind
     if (state.title) snapshot.title = state.title
     if (state.status) snapshot.status = state.status
+    if (Number.isSafeInteger(state.contentIndex) && state.contentIndex >= 0) snapshot.contentIndex = state.contentIndex
     if (state.inputSummary) snapshot.inputSummary = state.inputSummary
     if (state.outputSummary) snapshot.outputSummary = state.outputSummary
     if (state.content) snapshot.content = state.content

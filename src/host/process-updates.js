@@ -6,7 +6,12 @@ const MAX_LOCATIONS = 5
 const MAX_SUMMARY_LENGTH = 200
 const MAX_PLAN_ENTRIES = 20
 const MAX_PLAN_MARKDOWN_LENGTH = 600
-const RAW_INPUT_KEYS = ['command', 'cmd', 'path', 'file_path', 'filePath', 'file', 'pattern', 'query', 'url']
+const RAW_INPUT_KEYS = [
+  'command', 'CommandLine', 'cmd',
+  'path', 'Path', 'file_path', 'filePath', 'file',
+  'cwd', 'dir', 'directory', 'target',
+  'pattern', 'query', 'url',
+]
 
 export function isInteractionPlaceholder(item) {
   if (!item || typeof item !== 'object') return false

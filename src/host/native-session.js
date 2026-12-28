@@ -606,9 +606,9 @@ export class NativeAcpSession {
         if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
           this.hasSideEffects = true
         }
-        const activitySnapshot = activity.observe(update)
-        if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
         queue.push(...mapper.update(update))
+        const activitySnapshot = activity.observe(update, { contentIndex: mapper.contentIndex })
+        if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
         turn.wakeUp()
       },
     })
