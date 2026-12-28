@@ -181,11 +181,17 @@ export class NativeAcpSession {
   }
 
   static async start({
-    runtime, config, ctx, agent, approval, cwd, additionalDirectories = [], sessionId, forkFromSessionId, envOverrides,
+    runtime, config, ctx, agent, approval, cwd, additionalDirectories = [], systemPromptAppend, sessionId, forkFromSessionId, envOverrides,
     bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, closeSessionTimeoutMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
+    const bridgePromptAppends = activeBridges
+      .map(bridge => (typeof bridge.systemPromptAppend === 'string' ? bridge.systemPromptAppend.trim() : ''))
+      .filter(Boolean)
+    const explicitAppend = typeof systemPromptAppend === 'string' ? systemPromptAppend.trim() : ''
+    const effectiveSystemPromptAppend = [explicitAppend, ...bridgePromptAppends].filter(Boolean).join('\n\n') || undefined
+    const sessionOptions = effectiveSystemPromptAppend ? { systemPromptAppend: effectiveSystemPromptAppend } : undefined
     let session
     let proc
     let replaying = false
@@ -229,14 +235,14 @@ export class NativeAcpSession {
         if (!proc.supportsSessionFork) {
           throw new AntigravityError('ACP_FORK_UNSUPPORTED', 'This Antigravity CLI version does not advertise ACP session/fork.')
         }
-        const forked = await proc.forkSession(forkFromSessionId, cwd, mcpServers, signal, additionalDirectories)
+        const forked = await proc.forkSession(forkFromSessionId, cwd, mcpServers, signal, additionalDirectories, sessionOptions)
         if (!forked || typeof forked !== 'object' || typeof forked.sessionId !== 'string' || !forked.sessionId) {
           throw new AntigravityError('ACP_FORK_FAILED', 'Antigravity session/fork did not return a new session id.')
         }
         response = forked
       } else if (sessionId) {
         try {
-          const resumed = await proc.resumeSession(sessionId, cwd, mcpServers, signal, additionalDirectories)
+          const resumed = await proc.resumeSession(sessionId, cwd, mcpServers, signal, additionalDirectories, sessionOptions)
           response = {
             ...(resumed && typeof resumed === 'object' ? resumed : {}),
             sessionId: resumed?.sessionId ?? sessionId,
@@ -245,7 +251,7 @@ export class NativeAcpSession {
           if (!isAuthRequired(resumeError) && proc.supportsLoadSession && !signal?.aborted) {
             replaying = true
             try {
-              const loaded = await proc.loadSession(sessionId, cwd, mcpServers, signal, additionalDirectories)
+              const loaded = await proc.loadSession(sessionId, cwd, mcpServers, signal, additionalDirectories, sessionOptions)
               const configOptions = Array.isArray(loaded?.configOptions) && loaded.configOptions.length > 0
                 ? loaded.configOptions
                 : replayedConfigOptions
@@ -262,7 +268,7 @@ export class NativeAcpSession {
           }
         }
       } else {
-        response = await proc.newSession(cwd, mcpServers, signal, additionalDirectories)
+        response = await proc.newSession(cwd, mcpServers, signal, additionalDirectories, sessionOptions)
       }
       session = new NativeAcpSession({
         runtime,

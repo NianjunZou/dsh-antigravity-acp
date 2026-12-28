@@ -135,10 +135,24 @@ export class AcpProcess {
     return caps?.sessionCapabilities ?? caps?.session_capabilities
   }
 
-  #withAdditionalDirectories(params, additionalDirectories) {
-    if (!this.supportsAdditionalDirectories) return params
-    if (!Array.isArray(additionalDirectories) || additionalDirectories.length === 0) return params
-    return { ...params, additionalDirectories }
+  #withSessionOptions(params, { additionalDirectories, systemPromptAppend } = {}) {
+    let out = params
+    if (this.supportsAdditionalDirectories && Array.isArray(additionalDirectories) && additionalDirectories.length > 0) {
+      out = { ...out, additionalDirectories }
+    }
+    if (this.supportsSystemPromptAppend && typeof systemPromptAppend === 'string' && systemPromptAppend.trim().length > 0) {
+      out = {
+        ...out,
+        _meta: {
+          ...(out._meta && typeof out._meta === 'object' ? out._meta : {}),
+          antigravity: {
+            ...(out._meta?.antigravity && typeof out._meta.antigravity === 'object' ? out._meta.antigravity : {}),
+            systemPrompt: { append: systemPromptAppend },
+          },
+        },
+      }
+    }
+    return out
   }
 
   get supportsLoadSession() {
@@ -162,6 +176,11 @@ export class AcpProcess {
   get supportsAdditionalDirectories() {
     const capabilities = this.#sessionCapabilities()
     return Boolean(capabilities && typeof capabilities === 'object' && capabilities.additionalDirectories != null)
+  }
+
+  get supportsSystemPromptAppend() {
+    const caps = this.initializeResult?.agentCapabilities
+    return caps?._meta?.antigravity?.systemPrompt?.append === true
   }
 
   static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal, envOverrides }) {
@@ -302,37 +321,37 @@ export class AcpProcess {
     }
   }
 
-  newSession(cwd, mcpServers = [], signal, additionalDirectories) {
+  newSession(cwd, mcpServers = [], signal, additionalDirectories, options) {
     return this.#request(
       methods.agent.session.new,
-      this.#withAdditionalDirectories({ cwd, mcpServers }, additionalDirectories),
+      this.#withSessionOptions({ cwd, mcpServers }, { additionalDirectories, ...options }),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
   }
 
-  resumeSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories) {
+  resumeSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories, options) {
     return this.#request(
       methods.agent.session.resume,
-      this.#withAdditionalDirectories({ sessionId, cwd, mcpServers }, additionalDirectories),
+      this.#withSessionOptions({ sessionId, cwd, mcpServers }, { additionalDirectories, ...options }),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
   }
 
-  loadSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories) {
+  loadSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories, options) {
     return this.#request(
       methods.agent.session.load,
-      this.#withAdditionalDirectories({ sessionId, cwd, mcpServers }, additionalDirectories),
+      this.#withSessionOptions({ sessionId, cwd, mcpServers }, { additionalDirectories, ...options }),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
   }
 
-  forkSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories) {
+  forkSession(sessionId, cwd, mcpServers = [], signal, additionalDirectories, options) {
     return this.#request(
       'session/fork',
-      this.#withAdditionalDirectories({ sessionId, cwd, mcpServers }, additionalDirectories),
+      this.#withSessionOptions({ sessionId, cwd, mcpServers }, { additionalDirectories, ...options }),
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )

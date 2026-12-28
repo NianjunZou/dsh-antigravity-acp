@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openSubagentBridge } from '../src/host/subagent-bridge.js'
+import { DSH_SUBAGENT_SYSTEM_PROMPT_APPEND, openSubagentBridge } from '../src/host/subagent-bridge.js'
 
 test('openSubagentBridge lists all DSH models including Antigravity, tracks activeCallCount, and attaches executionSummary', async () => {
   const activations = []
@@ -61,6 +61,9 @@ test('openSubagentBridge lists all DSH models including Antigravity, tracks acti
   bridge = await openSubagentBridge({ ctx, agent, store, defaultRouteString: undefined })
   assert.ok(bridge)
   assert.equal(bridge.activeCallCount, 0)
+  assert.equal(bridge.systemPromptAppend, DSH_SUBAGENT_SYSTEM_PROMPT_APPEND)
+  assert.match(bridge.systemPromptAppend, /mcp_dsh_subagents_start_subagent/)
+  assert.match(bridge.systemPromptAppend, /Do NOT call Antigravity built-in `invoke_subagent`/)
   const authHeader = bridge.mcpServer.headers[0].value
   const endPrompt = bridge.beginPrompt(new AbortController().signal)
   try {
@@ -72,6 +75,17 @@ test('openSubagentBridge lists all DSH models including Antigravity, tracks acti
     const initBody = await initRes.json()
     assert.match(initBody.result.instructions, /start_subagent/)
     assert.match(initBody.result.instructions, /Do NOT call Antigravity built-in invoke_subagent/)
+
+    const listRes = await fetch(bridge.mcpServer.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list', params: {} }),
+    })
+    const listBody = await listRes.json()
+    assert.equal(listBody.result.tools.length, 4)
+    for (const tool of listBody.result.tools) {
+      assert.deepEqual(tool._meta, { 'antigravity/alwaysLoad': true }, `expected eager alwaysLoad hint on ${tool.name}`)
+    }
 
     const modelsRes = await fetch(bridge.mcpServer.url, {
       method: 'POST',

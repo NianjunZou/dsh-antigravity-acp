@@ -12,6 +12,13 @@ const MAX_WAIT_MS = 10_000
 const MAX_BRIDGE_DEPTH = 2
 const NATIVE_BACKEND = 'spawn'
 
+export const DSH_SUBAGENT_SYSTEM_PROMPT_APPEND = [
+  'DSH One-Context Subagent Policy:',
+  '- When delegating work to a subagent, ALWAYS use the DSH MCP tools (`mcp_dsh_subagents_list_dsh_models`, `mcp_dsh_subagents_start_subagent`, `mcp_dsh_subagents_send_subagent_message`, `mcp_dsh_subagents_subagent_status`) so every child runs as a visible DSH Session in the unified context tree — whether targeting another provider (e.g. DeepSeek Flash / dsf-1214) or another Antigravity model (e.g. antigravity-acp/gemini-4-hydrogen).',
+  '- Do NOT call Antigravity built-in `invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, or `swarm` unless the user explicitly asks for an internal Antigravity-only subagent; internal subagents are hidden from DSH and consume extra Antigravity quota.',
+  '- For small direct reads, searches, or edits that fit cleanly in this turn, execute them directly instead of spawning a subagent.',
+].join('\n')
+
 const text = max => z.string().min(1).max(max).refine(value => value.trim().length > 0)
 const childId = z.uuid()
 
@@ -45,7 +52,12 @@ const tools = {
 
 const toolList = Object.entries(tools).map(([name, { description, input }]) => {
   const { $schema: _dialect, ...inputSchema } = z.toJSONSchema(input, { io: 'input' })
-  return { name, description, inputSchema }
+  return {
+    name,
+    description,
+    inputSchema,
+    _meta: { 'antigravity/alwaysLoad': true },
+  }
 })
 
 class BridgeError extends Error {}
@@ -330,6 +342,7 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
 
   return {
     mcpServer: mcp.mcpServer,
+    systemPromptAppend: DSH_SUBAGENT_SYSTEM_PROMPT_APPEND,
     ownsChild: id => records.has(id),
     get activeCallCount() { return mcp.activeCallCount },
     beginPrompt: mcp.beginPrompt,

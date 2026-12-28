@@ -56,8 +56,9 @@ updated: 2026-12-28
 - **边界保护**：检测到 PTC 根（仅含 `run_code`）自动返回空工具集；工具目录总字节上限 `16 KiB`；单结果截断 `32 KiB`；单调用软超时 `165 s`；暴露 `activeCallCount` 供看门狗暂停保护；所有工具执行仍经过 DSH 自身 `ctx.tools.execute` 审批与沙箱管线。
 
 ### 2.2 `dsh_subagents`：单一 DSH One-Context 子代理桥（`subagent-bridge.js`）
-- 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`。
-- **One Context 优先引导**：在非 Orchestrator 模型下，`dsh_subagents` 的 MCP `instructions` 与工具描述明确要求所有子代理委派一律优先使用 `start_subagent`——无论是跨家族派发（如主 Gemini Neon + 子 `DeepSeek-V4.1-Flash-1214` 省额度），还是同家族派发（如主 Gemini Neon + 子 `antigravity-acp/gemini-4-hydrogen`）——确保子代理作为可见的 DSH 子 Session 保留在统一会话树中，避免误调黑盒且高额度消耗的 `agy` 内置 `invoke_subagent`。
+- 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`；4 个工具在 `tools/list` 中统一携带 `_meta: { 'antigravity/alwaysLoad': true }`（总 schema ~2 KiB），使 `mcp_dsh_subagents_*` 直接进入 `agy` 顶层工具声明，与内置 `invoke_subagent` 平级可见并省去每轮额外 `read_file` 读 schema 的往返消耗（`dsh_tools` 仍保持默认 Lazy 加载以避免大目录常驻上下文消耗额度）。
+- **ACP 系统提示词级 One-Context 约束**：当 `agy acp` 在 `initialize` 中声明 `agentCapabilities._meta.antigravity.systemPrompt.append === true` 且本会话已挂载 `dsh_subagents`（仅非 Orchestrator 模型）时，`NativeAcpSession.start()` 自动将 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` 经 `session/new` / `session/resume` / `session/load` / `session/fork` 的 `_meta.antigravity.systemPrompt.append` 注入系统提示词，并配合 MCP `instructions` 明确要求所有子代理委派一律使用 `mcp_dsh_subagents_start_subagent`（无论派发给 `dsf-1214` 等跨家族模型还是 `antigravity-acp/gemini-4-hydrogen` 等同家族低成本模型），禁止误调黑盒且高额度消耗的 `agy` 内置 `invoke_subagent` / `define_subagent` / `manage_subagents` / `run_workflow` / `swarm`，且不盲目为简单单轮读写拆分 subagent。
+- **物理拦截边界**：`agy` 官方权限模型（`session/request_permission`）不覆盖 `invoke_subagent`。若用户在极端场景需要物理级硬阻断，可自行在用户级 `~/.gemini/config/hooks.json` 或仓库级 `.agents/hooks.json` 配置 `PreToolUse` hook；插件遵循零侵入原则，不静默修改外部 `hooks.json`（避免影响 Orchestrator 与独立终端 `agy`）。
 - `subagentRecordsBySession` 在 Adapter 级别跨进程重连保留，重连不丢失子代理句柄；`settle()` 自动读取子代理绑定中的 `lastSummary` 作为 `executionSummary` 回传给主代理；同样暴露 `activeCallCount` 保护看门狗。
 
 ---
@@ -68,7 +69,7 @@ updated: 2026-12-28
 
 | 模型类型 | `dsh_tools` | `dsh_subagents` | 委派路径与语义 |
 |---|---|---|---|
-| **Orchestrator 模型** | 挂载 | **不挂载** | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥（无 Timeline / `render_ui`，属刻意取舍以保持原汁原味的 Orchestrator 编排） |
-| **普通模型（Gemini / Claude 等）** | 挂载 | **挂载** | **统一走 `dsh_subagents.start_subagent`**（支持 DeepSeek 等跨家族模型及 `antigravity-acp/gemini-4-hydrogen` 等同家族模型），全部落为 DSH 可见子会话（One Context）；避免误调不可见且高额度消耗的 `agy` 原生 `invoke_subagent` |
+| **Orchestrator 模型** | 挂载（Lazy） | **不挂载**（不注入 `systemPrompt.append`） | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥（无 Timeline / `render_ui`，属刻意取舍以保持原汁原味的 Orchestrator 编排） |
+| **普通模型（Gemini / Claude 等）** | 挂载（Lazy） | **挂载（Eager `alwaysLoad`）+ 注入 `_meta.antigravity.systemPrompt.append`** | **统一走 `mcp_dsh_subagents_start_subagent`**（支持 DeepSeek 等跨家族模型及 `antigravity-acp/gemini-4-hydrogen` 等同家族模型），全部落为 DSH 可见子会话（One Context）；避免误调不可见且高额度消耗的 `agy` 原生 `invoke_subagent` |
 
 - **模型切换桥同步**：`sessionMeta.subagentBridgeRequested` 记录当前模式；在 Orchestrator ↔ 普通模型之间切换时，`acquireSession` 判定 `bridgeMismatch`，优雅关闭旧进程（调用 `session/close`）并以**同一 `agySessionId`** 重开 ACP 进程增删 `dsh_subagents` 桥，对话历史与上下文完全连续；`/compact` 前同步传入当前模型 ID 避免误触发反向重建。

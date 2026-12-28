@@ -21,10 +21,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 function createFakeRuntime({
   supportsAdditionalDirectories = true,
   supportsSessionClose = true,
+  supportsSystemPromptAppend = true,
   useSnakeCaseCaps = false,
   hangClose = false,
   onNew,
   onResume,
+  onLoad,
+  onFork,
   onClose,
 } = {}) {
   const spawns = []
@@ -52,23 +55,44 @@ function createFakeRuntime({
         ...(supportsAdditionalDirectories ? { additionalDirectories: {} } : {}),
         ...(supportsSessionClose ? { close: {} } : {}),
       }
+      const antigravityMeta = supportsSystemPromptAppend
+        ? { antigravity: { tier: true, systemPrompt: { append: true }, autoReview: true, turnUsage: true } }
+        : undefined
       const app = agent({ name: 'fake-agy-164' })
         .onRequest(methods.agent.initialize, async () => ({
           protocolVersion: 1,
           agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' },
           agentCapabilities: useSnakeCaseCaps
-            ? { load_session: true, session_capabilities: sessionCaps, promptCapabilities: { image: true, embeddedContext: true } }
-            : { loadSession: true, sessionCapabilities: sessionCaps, promptCapabilities: { image: true, embeddedContext: true } },
+            ? {
+                load_session: true,
+                session_capabilities: sessionCaps,
+                promptCapabilities: { image: true, embeddedContext: true },
+                ...(antigravityMeta ? { _meta: antigravityMeta } : {}),
+              }
+            : {
+                loadSession: true,
+                sessionCapabilities: sessionCaps,
+                promptCapabilities: { image: true, embeddedContext: true },
+                ...(antigravityMeta ? { _meta: antigravityMeta } : {}),
+              },
         }))
         .onRequest(methods.agent.session.new, async ({ params }) => {
           onNew?.(params)
           return {
             sessionId: 'agy-s1',
             configOptions: [
-              { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+              {
+                id: 'model',
+                category: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                  { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+                ],
+              },
               { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] },
             ],
-            models: { availableModels: [{ modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-neon-high' }, { modelId: 'gemini-4-neon-xhigh' }] },
+            models: { availableModels: [{ modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-neon-high' }, { modelId: 'gemini-4-neon-xhigh' }, { modelId: 'gemini-pro-orchestrator-neon' }] },
           }
         })
         .onRequest(methods.agent.session.resume, async ({ params }) => {
@@ -76,11 +100,42 @@ function createFakeRuntime({
           return {
             sessionId: params.sessionId,
             configOptions: [
-              { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+              {
+                id: 'model',
+                category: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                  { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+                ],
+              },
               { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] },
             ],
           }
         })
+        .onRequest(methods.agent.session.load, async ({ params }) => {
+          onLoad?.(params)
+          return {
+            sessionId: params.sessionId,
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+            ],
+          }
+        })
+        .onRequest(methods.agent.session.setConfigOption, async ({ params }) => ({
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: params.configId === 'model' ? params.value : 'gemini-4-neon',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+              ],
+            },
+            { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] },
+          ],
+        }))
         .onRequest('session/close', async ({ params }) => {
           onClose?.(params)
           if (hangClose) {
@@ -95,6 +150,15 @@ function createFakeRuntime({
           })
           return { stopReason: 'end_turn' }
         })
+      app.request({ method: 'session/fork' }, async ({ params }) => {
+        onFork?.(params)
+        return {
+          sessionId: 'agy-fork-1',
+          configOptions: [
+            { id: 'model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+          ],
+        }
+      })
       const conn = app.connect(ndJsonStream(Writable.toWeb(agentToClient), Readable.toWeb(clientToAgent)))
       clientToAgent.once('end', () => {
         try { conn.close() } catch {}
@@ -423,4 +487,236 @@ test('manifest keeps 0.4.x SemVer tolerance, externalizes dsh-storage-domain pee
   assert.equal(isLegacyAntigravityProvider('antigravity-native'), true)
   assert.equal(isLegacyAntigravityProvider('antigravity-acp'), false)
   assert.equal(isLegacyAntigravityProvider('deepseek'), false)
+})
+
+test('AcpProcess forwards _meta.antigravity.systemPrompt.append on new/resume/load/fork only when advertised and non-empty', async () => {
+  const calls = { new: [], resume: [], load: [], fork: [] }
+  const runtimeSupported = createFakeRuntime({
+    supportsSystemPromptAppend: true,
+    onNew: p => calls.new.push(p),
+    onResume: p => calls.resume.push(p),
+    onLoad: p => calls.load.push(p),
+    onFork: p => calls.fork.push(p),
+  })
+  const proc = await AcpProcess.start({
+    runtime: runtimeSupported,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    onUpdate: () => {},
+    onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+  })
+  assert.equal(proc.supportsSystemPromptAppend, true)
+  const directive = 'Use dsh_subagents instead of invoke_subagent.'
+  await proc.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  await proc.resumeSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  await proc.loadSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  await proc.forkSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  await proc.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: '   ' })
+
+  assert.equal(calls.new[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.equal(calls.resume[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.equal(calls.load[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.equal(calls.fork[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.equal('_meta' in calls.new[1], false)
+  await proc.dispose()
+
+  const unsupportedCalls = []
+  const runtimeOld = createFakeRuntime({
+    supportsSystemPromptAppend: false,
+    onNew: p => unsupportedCalls.push(p),
+  })
+  const procOld = await AcpProcess.start({
+    runtime: runtimeOld,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    onUpdate: () => {},
+    onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+  })
+  assert.equal(procOld.supportsSystemPromptAppend, false)
+  await procOld.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  assert.equal('_meta' in unsupportedCalls[0], false)
+  await procOld.dispose()
+})
+
+test('Adapter injects _meta.antigravity.systemPrompt.append for non-Orchestrator with dsh_subagents, omits it for Orchestrator, and re-applies on switch back', async () => {
+  const newParams = []
+  const resumeParams = []
+  const runtime = createFakeRuntime({
+    supportsSystemPromptAppend: true,
+    onNew: p => newParams.push(p),
+    onResume: p => resumeParams.push(p),
+  })
+  const bindings = new Map()
+  const store = {
+    get: id => bindings.get(id),
+    put: async (id, value) => { bindings.set(id, value) },
+    listBindings: () => [...bindings.entries()],
+    getCatalogCache: () => undefined,
+    getContextWindow: () => undefined,
+  }
+  const fakeAgent = {
+    id: 's-one-context',
+    ctx: { on: () => () => {} },
+    session: { id: 's-one-context', header: { origin: 'root', delegationDepth: 0 } },
+    model: { current: () => ({ provider: 'antigravity-acp', model: 'gemini-4-neon' }) },
+  }
+  const ctx = {
+    subprocess: runtime,
+    workingDirectory: { get: () => '/repo/main' },
+    agents: { get: id => (id === 's-one-context' ? fakeAgent : undefined) },
+    get: key => {
+      if (key === 'agents') return { get: id => (id === 's-one-context' ? fakeAgent : undefined) }
+      if (key === 'sessionPersistence' || key === 'sessionQuery') return {}
+      if (key === 'llm') return { listProviders: () => [], listModels: async () => [] }
+      if (key === 'subagents') {
+        return {
+          getProvider: name => (name === 'spawn' ? { continuable: true } : undefined),
+          resolveMaxDepth: () => 2,
+        }
+      }
+      return undefined
+    },
+  }
+  const adapter = new AntigravityAcpAdapter(resolveConfig(), ctx, store, { sleepCheckIntervalMs: 0 })
+
+  try {
+    // Turn 1: non-Orchestrator mounts dsh_subagents and injects systemPrompt.append
+    for await (const _chunk of adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 's-one-context',
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    })) {}
+    assert.equal(newParams.length, 1)
+    assert.ok(newParams[0].mcpServers.some(s => s.name === 'dsh_subagents'))
+    assert.match(newParams[0]._meta?.antigravity?.systemPrompt?.append ?? '', /mcp_dsh_subagents_start_subagent/)
+    assert.match(newParams[0]._meta?.antigravity?.systemPrompt?.append ?? '', /invoke_subagent/)
+
+    // Turn 2: switching to Orchestrator drops dsh_subagents and omits systemPrompt.append
+    const history1 = [
+      { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    ]
+    for await (const _chunk of adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-pro-orchestrator-neon',
+      sessionId: 's-one-context',
+      messages: [...history1, { id: 'u2', role: 'user', content: [{ type: 'text', text: 'orchestrate' }] }],
+    })) {}
+    assert.equal(resumeParams.length, 1)
+    assert.equal(resumeParams[0].mcpServers.some(s => s.name === 'dsh_subagents'), false)
+    assert.equal(resumeParams[0]._meta?.antigravity?.systemPrompt, undefined)
+
+    // Turn 3: switching back to non-Orchestrator re-mounts dsh_subagents and re-injects systemPrompt.append
+    for await (const _chunk of adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 's-one-context',
+      messages: [
+        ...history1,
+        { id: 'u2', role: 'user', content: [{ type: 'text', text: 'orchestrate' }] },
+        { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        { id: 'u3', role: 'user', content: [{ type: 'text', text: 'back to neon' }] },
+      ],
+    })) {}
+    assert.equal(resumeParams.length, 2)
+    assert.ok(resumeParams[1].mcpServers.some(s => s.name === 'dsh_subagents'))
+    assert.match(resumeParams[1]._meta?.antigravity?.systemPrompt?.append ?? '', /mcp_dsh_subagents_start_subagent/)
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+test('NativeAcpSession forwards bridge systemPromptAppend on fork and resume->load fallback, and omits it when subagent bridge is unavailable', async () => {
+  const forkParams = []
+  const loadParams = []
+  let failResume = false
+  const runtime = createFakeRuntime({
+    supportsSystemPromptAppend: true,
+    onFork: p => forkParams.push(p),
+    onLoad: p => loadParams.push(p),
+    onResume: () => {
+      if (failResume) throw new Error('resume unavailable')
+    },
+  })
+  const fakeBridge = {
+    mcpServer: { name: 'dsh_subagents', type: 'http', url: 'http://127.0.0.1:1/mcp', headers: [] },
+    systemPromptAppend: 'DSH One-Context directive',
+    close: async () => {},
+  }
+
+  const forked = await NativeAcpSession.start({
+    runtime,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    forkFromSessionId: 'agy-parent',
+    bridges: [fakeBridge],
+  })
+  assert.equal(forkParams.length, 1)
+  assert.equal(forkParams[0]._meta?.antigravity?.systemPrompt?.append, 'DSH One-Context directive')
+  await forked.close()
+
+  failResume = true
+  const loaded = await NativeAcpSession.start({
+    runtime,
+    config: resolveConfig(),
+    cwd: '/repo/main',
+    sessionId: 'agy-parent',
+    bridges: [fakeBridge],
+  })
+  assert.equal(loadParams.length, 1)
+  assert.equal(loadParams[0]._meta?.antigravity?.systemPrompt?.append, 'DSH One-Context directive')
+  await loaded.close()
+
+  // When host disables subagents (maxDepth = 0), Adapter mounts no subagent bridge and omits systemPrompt.append.
+  const newParams = []
+  const runtimeNoSub = createFakeRuntime({
+    supportsSystemPromptAppend: true,
+    onNew: p => newParams.push(p),
+  })
+  const bindings = new Map()
+  const store = {
+    get: id => bindings.get(id),
+    put: async (id, value) => { bindings.set(id, value) },
+    listBindings: () => [...bindings.entries()],
+    getCatalogCache: () => undefined,
+    getContextWindow: () => undefined,
+  }
+  const fakeAgent = {
+    id: 's-depth-zero',
+    ctx: { on: () => () => {} },
+    session: { id: 's-depth-zero', header: { origin: 'subagent', delegationDepth: 2 } },
+    model: { current: () => ({ provider: 'antigravity-acp', model: 'gemini-4-neon' }) },
+  }
+  const ctx = {
+    subprocess: runtimeNoSub,
+    workingDirectory: { get: () => '/repo/main' },
+    agents: { get: id => (id === 's-depth-zero' ? fakeAgent : undefined) },
+    get: key => {
+      if (key === 'agents') return { get: id => (id === 's-depth-zero' ? fakeAgent : undefined) }
+      if (key === 'sessionPersistence' || key === 'sessionQuery') return {}
+      if (key === 'llm') return { listProviders: () => [], listModels: async () => [] }
+      if (key === 'subagents') {
+        return {
+          getProvider: name => (name === 'spawn' ? { continuable: true } : undefined),
+          resolveMaxDepth: () => 0,
+        }
+      }
+      return undefined
+    },
+  }
+  const adapter = new AntigravityAcpAdapter(resolveConfig(), ctx, store, { sleepCheckIntervalMs: 0 })
+  try {
+    for await (const _chunk of adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 's-depth-zero',
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'leaf work' }] }],
+    })) {}
+    assert.equal(newParams.length, 1)
+    assert.equal(newParams[0].mcpServers.some(s => s.name === 'dsh_subagents'), false)
+    assert.equal(newParams[0]._meta?.antigravity?.systemPrompt, undefined)
+  } finally {
+    await adapter.dispose()
+  }
 })

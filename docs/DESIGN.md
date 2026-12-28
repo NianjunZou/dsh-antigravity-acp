@@ -166,7 +166,7 @@ flowchart LR
 |---|---|---|
 | **ADR-001** | 锚定公开 `LlmAdapter` + 保留 `agy` 原生工具 | 否决 **MCP 工具停泊续轮**（架空 `agy` 原生工具/插件、跨步停泊遇休眠/长审批极易失步、具类反代风控信号）；否决 **替换全局 `AgentFactory`**（独占全局插槽、破坏生态共存）；否决 **已弃用 `agent/request`**（随 DSH 升级断裂） |
 | **ADR-002** | `dsh-storage-domain` 轻量存储 + 有界只读日志卡片 | 否决 **自建独立 SQLite 旁路全量日志库**（如 `@zaimokuza/dsh-acp-adapter` 的 `activity_journal` 可膨胀至 500+ MB，且重复存储 `agy` 自身已有历史，引入空间回收与独立数据库运维负担） |
-| **ADR-003** | 双轨委派：Orchestrator 走原生编排（不挂 `dsh_subagents`）；普通模型统一走 DSH `dsh_subagents` 保持 One Context | 否决 **全模型无条件挂载 DSH 委派/Teams 工具**（会抢占 Orchestrator 原生 `invoke_subagent` 编排语义）；同时在普通模型下通过强约束 MCP `instructions` 阻止误调隐藏的 `agy` 原生 `invoke_subagent`（避免脱离 DSH 可见上下文树及额外 Antigravity 额度消耗），无论子代理选用 DeepSeek（如 `dsf-1214`）还是同家族 Antigravity 模型（如 `gemini-4-hydrogen`）均统一落为 DSH 可见子会话 |
+| **ADR-003** | 双轨委派：Orchestrator 走原生编排（不挂 `dsh_subagents`）；普通模型通过 `dsh_subagents` Eager 预加载 + ACP `_meta.antigravity.systemPrompt.append` 统一保持 DSH One Context | 否决 **全模型无条件挂载 DSH 委派/Teams 工具**（会抢占 Orchestrator 原生 `invoke_subagent` 编排语义）；否决 **静默改写用户 `~/.gemini/config/hooks.json`**（侵入全局环境并误伤 Orchestrator/终端 `agy`）。在普通模型下利用 `agy` 原生能力探测到的 `_meta.antigravity.systemPrompt.append` 与工具 `_meta['antigravity/alwaysLoad'] = true` 组合引导，无论子代理选用 DeepSeek（如 `dsf-1214`）还是同家族 Antigravity 模型（如 `gemini-4-hydrogen`）均统一落为 DSH 可见子会话并消除 schema 懒加载往返消耗 |
 | **ADR-004** | 同家族自由热切，跨家族在 `agent/pre-step` 锁定 | 否决 **同会话跨 provider 强切**（`agy` 内部工具轨迹未写入 DSH 原生 `tool/call`，跨家族切换必致上下文残缺与分叉）；同家族内通过 `setConfigOption` 原地热切，跨家族经 `dsh_subagents` 委派或新开 Session |
 | **ADR-005** | 保留 `<基准 DSH 版本>.<迭代号>` 版本规则，但 `engines.dsh` 放宽为 `^0.4.0-rc.1` | 否决 **精确钉死单一小版本**（避免每个 `0.4.x` patch/rc 都被 `incompatible-version` 拒载强制重发）；配合 `appendPluginRecord` 命名空间防御性导入与 `@deepseek-ai/dsh-storage-domain` peer 外部化实现 `0.4.x` 线平滑容错 |
 
@@ -185,7 +185,7 @@ flowchart LR
 ### 8.1 自动化门禁（`npm run check`）
 每次改动 **MUST** 通过 `npm run check`（`node scripts/check.mjs && npm test`）：
 1. **静态守卫（`scripts/check.mjs`）**：校验 `package.json`、`cordis.patch.yml`、Client 模块 ID 与零原生槽位覆盖、禁止 `dsh-client-*` 内部依赖、`appendPluginRecord` 单点限定、文档完整与本地链接有效性、本机绝对路径防泄漏及全量 JS 语法检查。
-2. **单元测试矩阵（`tests/*.test.js`，123+ 用例）**：覆盖存储与游标恢复、休眠/看门狗/热重载生命周期、SWR 目录与冷却、权限矩阵与 Orchestrator 桥门控、`session/fork` 与切点保护、多目录 `additionalDirectories` 与 `session/close`、`FileBlock` `resource_link` 与 `none/max` 档位、只读活动/计划/命令快照、旧会话接管、诊断恢复与 Client 卸载清理。
+2. **单元测试矩阵（`tests/*.test.js`，128+ 用例）**：覆盖存储与游标恢复、休眠/看门狗/热重载生命周期、SWR 目录与冷却、权限矩阵与 Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` 与 `dsh_subagents` Eager 预加载、`session/fork` 与切点保护、多目录 `additionalDirectories` 与 `session/close`、`FileBlock` `resource_link` 与 `none/max` 档位、只读活动/计划/命令快照、旧会话接管、诊断恢复与 Client 卸载清理。
 
 ### 8.2 实机与集成验收
 - **真机协议 E2E（opt-in）**：`AGY_LIVE_E2E=1 node scripts/e2e-live.mjs`（连接本机真实 `agy acp` 验证建会话、目录发现、fork、`session/list`、`session/close`）。
