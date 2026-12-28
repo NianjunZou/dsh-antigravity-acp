@@ -2122,6 +2122,9 @@ window.__ModuleLoader__.load({
           id: configNamespace,
           order: 62,
           label: () => t('nav'),
+          // DSH 0.4's plugin page associates a settings section with its
+          // owning bundle by this package name.
+          module: '@pianner/dsh-antigravity-acp',
           inject: () => ({
             hooks: { settings: form },
             save: (ops, revision) => form.mutate(ops, revision),

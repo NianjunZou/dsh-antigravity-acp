@@ -93,6 +93,7 @@ test('client module registers expected slots/locale and cleans up completely on 
   assert.equal(activeSlots.get('conversation.input.right:antigravity-acp-quota')?.order, 3)
   assert.equal(activeSlots.get('conversation.chat.assistant-actions:antigravity-acp-turn-usage')?.order, 25)
   assert.equal(activeSlots.get('settings.section:antigravity-acp')?.order, 62)
+  assert.equal(activeSlots.get('settings.section:antigravity-acp')?.module, '@pianner/dsh-antigravity-acp', 'DSH 0.4 plugin page associates sections by module')
   assert.equal(activeSlots.has('conversation.composer.dock:antigravity-acp-usage'), false)
   assert.equal(activeSlots.has('conversation.hero.options:antigravity-acp-hero-quota'), false)
 
