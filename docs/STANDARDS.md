@@ -5,7 +5,7 @@ status: active
 version: 0.4.0-rc.1.2
 target_host: 'DeepSeek Harness ^0.4.0-rc.1'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4)'
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 # 研发合规基线与迭代升级规范
@@ -30,6 +30,7 @@ updated: 2026-12-28
 | **实验性 `appendPluginRecord()`** | 仅 `src/host/adapter.js` 经命名空间 `import * as sessionStore` 防御性读取，写入 4 类 `ignorable` 仅日志记录 | `scripts/check.mjs` 禁止其他文件引用；导出缺失时自动降级不影响主流程；若未来 DSH 提供公开稳定的只读活动存储接口则优先迁移 |
 | **`settings.section` 的 `module` 字段** | 用于关联 DSH 0.4 插件详情页设置入口 | 附加元数据字段，旧/新宿主忽略不报错；每次跨 minor 升级核验插件页渲染 |
 | **旧插件 `sidecar.sqlite` 只读接管** | `legacy-takeover.js` 以 `readOnly: true` 读取 `@zaimokuza/dsh-acp-adapter` 的 `bindings` 表 | 仅只读、零写入、有完整 `existsSync` 与 `try/catch` 兜底；未来迁移窗口结束后可评估归档 |
+| **`conversation.view` (`chat`) & `conversation.chat.flow` 时间线交错投影** | 条件检测 `slots.entriesOfSlot` 与 `uiConversation.views`，仅当会话含带 `contentIndex` 的 `antigravity-tool-activity` 时按时间穿插 `assistant-step` 与工具行 | 绝不 shadow 原生 `conversation.chat.node` key；非 Antigravity 会话零开销直通；全程 `try/catch` + 接口守卫 fail-open 回退至非穿插模式；停用全量注销 |
 | **`meta.detail` 纯文字 Markdown** | `locale/*.json` 指向 `docs/DETAIL.md` / `docs/DETAIL.zh.md` | 符合 `host-plugin.md` 市场指南；如后续上架需要可视化首屏，可补充单张 16:9 矢量预览图 |
 
 ---
@@ -45,7 +46,8 @@ updated: 2026-12-28
 | `session/fork` | 支持（无历史 cursor） | **已接入最新切点** | 较早切点 fail-closed 抛 `ACP_FORK_POINT_UNSUPPORTED`，待 `agy` 开放历史 cursor 后再放开 |
 | `model` / `thought_level`（`none..max`） | 支持 | **已完整接入** | 逐模型精确建档 + `prepareCall` 宽容集防吞消息 + `applySelection` 实况降级 |
 | 附件（图片 + `FileBlock`） | `image`/`audio`/`resource_link`/`embeddedContext` | **已接入图片与 `resource_link`** | 音频/视频待 DSH `ContentBlock` 支持后扩展 |
-| Streamable HTTP MCP 注入 | `mcpCapabilities.http: true` | **已完整接入** | `127.0.0.1` + Bearer Token，按模型门控 `dsh_subagents` |
+| Streamable HTTP MCP 注入 | `mcpCapabilities.http: true` + 工具 `_meta['antigravity/alwaysLoad']` | **已完整接入** | `127.0.0.1` + Bearer Token；`dsh_subagents` 4 工具 Eager 预加载省往返，`dsh_tools` 保持 Lazy 省 token，按模型门控 |
+| `_meta.antigravity.systemPrompt.append` | `agentCapabilities._meta.antigravity.systemPrompt.append: true` | **已完整接入** | 仅非 Orchestrator 且 `dsh_subagents` 已挂载时注入 One-Context 委派约束，避免误调黑盒 `invoke_subagent`；Orchestrator 与 `maxDepth=0` 不注入 |
 | 安全默认护栏（`--dangerously-skip-permissions`） | 官方建议默认 `false` | **默认 `true` + 受限 `/permission` 自动剥离** | 保留个人开发效率偏好；公开发布前应评审是否改默认 `false` |
 | `authenticate` / `elicitation` / `steering` / `mode` | 支持 | **有意留白** | 认证复用本地 CLI；`mode` 让位 DSH `/permission`；`steering` 受 `LlmAdapter` 单步边界制约；`elicitation` 回退纯文本 |
 

@@ -5,7 +5,7 @@ status: active
 version: 0.4.0-rc.1.2
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4, @agentclientprotocol/sdk@2.9.1)'
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 # `@pianner/dsh-antigravity-acp` 设计文档体系
@@ -24,7 +24,7 @@ updated: 2026-12-28
 | [design/02-session-cursor-and-recovery.md](design/02-session-cursor-and-recovery.md) | **核心专题二**：去指纹持久化、两阶段游标、多目录/附件、Fork/Rewind 与旧会话接管 | 研发 / 存储评审 |
 | [design/03-catalog-and-model-routing.md](design/03-catalog-and-model-routing.md) | **核心专题三**：SWR 非阻塞模型目录、思考档位容错与跨家族守卫 | 研发 / 路由评审 |
 | [design/04-permissions-and-mcp-bridges.md](design/04-permissions-and-mcp-bridges.md) | **核心专题四**：DSH 权限裁决矩阵、回环 MCP 桥与 Orchestrator 原生编排 | 研发 / 安全评审 |
-| [design/05-observability-and-client-ui.md](design/05-observability-and-client-ui.md) | **核心专题五**：真实计费解耦、有界工具活动快照、流式状态胶囊与零侵入 UI | 前端 / 体验评审 |
+| [design/05-observability-and-client-ui.md](design/05-observability-and-client-ui.md) | **核心专题五**：真实计费解耦、分段思考与时间线交错投影、原生质感只读卡片、流式状态胶囊与 Client UI | 前端 / 体验评审 |
 | [CONTRACTS.md](CONTRACTS.md) | **外部契约真源**：经实测核验的 DSH `^0.4.0-rc.1` 宿主 API 与 `agy 1.6.4` ACP 协议规范 | 研发 / 升级维护者 |
 | [STANDARDS.md](STANDARDS.md) | **研发与迭代规范**：DSH/ACP 合规基线、变更准入 DoR/DoD 及宿主/CLI 升级 SOP | 维护者 / AI Agent |
 | [DETAIL.md](DETAIL.md) / [DETAIL.zh.md](DETAIL.zh.md) | DSH 插件管理器详情页元信息（由 `locale/en.json` 与 `locale/zh.json` 引用） | 终端用户 |

@@ -5,7 +5,7 @@ status: active
 version: 0.4.0-rc.1.2
 audience: [agent, human]
 source_of_truth: true
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 # AGENTS.md — `@pianner/dsh-antigravity-acp`
@@ -48,8 +48,8 @@ updated: 2026-12-28
 - 游标更新 **MUST** 采用两阶段提交（仅在收到首个实质活动帧或 `prompt` 正常完成时推进；控制帧不推进游标）。
 - 所有 `SubprocessHandle.waitForExit()` 与优雅 `session/close` **MUST** 绑定有限 `AbortSignal` 超时上限，绝不阻塞 `dispose()` 或 `BindingStore.close()`。
 - 保留的 `sessionProjections`（`antigravityAcpTurnUsage`）**MUST** 具备 `stateSchema`、`stateVersion`、纯同步不抛错的 `apply(state, event)`，无变化时复用原引用。
-- ACP 工具活动、命令目录与计划仅经 `plugin:antigravity-acp/*` 仅日志记录与自有 key（`antigravity-tool-activity` / `antigravity-commands` / `antigravity-plan`）的只读节点呈现；`adapter.js` **MUST** 通过命名空间导入 `import * as sessionStore` 防御性读取 `appendPluginRecord`。
-- Orchestrator 模型 **MUST NOT** 挂载 `dsh_subagents` 桥（走 agy 原生 `invoke_subagent`）；普通模型挂载；Orchestrator ↔ 普通切换时重开进程并保留同一 `agySessionId`。
+- ACP 工具活动、命令目录与计划仅经 `plugin:antigravity-acp/*` 仅日志记录与自有 key（`antigravity-tool-activity` / `antigravity-commands` / `antigravity-plan`）的只读节点呈现；`adapter.js` **MUST** 通过命名空间导入 `import * as sessionStore` 防御性读取 `appendPluginRecord`。`EventMapper` 在新非占位 `tool_call` 处切分 `reasoning`/`text` 块并锚定稳定 `contentIndex`；Client 可选时间线交错投影 **MUST** 仅作用于含带 `contentIndex` 活动节点的会话、遇异常 fail-open 回退且停用全量清理。
+- Orchestrator 模型 **MUST NOT** 挂载 `dsh_subagents` 桥也不注入 `_meta.antigravity.systemPrompt.append`（走 agy 原生 `invoke_subagent`）；普通模型挂载 `dsh_subagents`（4 个工具附加 `_meta['antigravity/alwaysLoad'] = true`，`dsh_tools` 保持 Lazy）并按能力探测注入 One-Context 提示词（`maxDepth === 0` 或桥未挂载时不注入）；Orchestrator ↔ 普通切换时重开进程并保留同一 `agySessionId`。
 - DSH fork 仅在父会话最新切点执行 ACP `session/fork`；无父 binding 抛 `ACP_FORK_SOURCE_NOT_FOUND`，较早切点抛 `ACP_FORK_POINT_UNSUPPORTED`。
 - 多目录工作区经可选 `ctx.get?.('workspaceRegistry')` 解析附加目录，仅在 `agy` 公布 `additionalDirectories` 且列表非空时透传；目录变化保留同一 `agySessionId` 重连。
 - DSH `FileBlock` 附件经可选 `attachments.fileHostPath()` 转 ACP `resource_link`（无本地路径时降级只读文本提示），不静默丢弃。

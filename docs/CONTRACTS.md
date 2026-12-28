@@ -5,7 +5,7 @@ status: active
 version: 0.4.0-rc.1.2
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4, @agentclientprotocol/sdk@2.9.1)'
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
 # 外部契约真源（DSH `^0.4.0-rc.1` & Antigravity ACP `1.6.4+`）
@@ -57,6 +57,7 @@ updated: 2026-12-28
 ### 1.6 Client 侧契约
 - 禁止 `require('@deepseek-ai/dsh-client-*')`；禁止将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
 - 公开槽位：`conversation.composer.dock`、`conversation.input.right`、`conversation.chat.assistant-actions`、`conversation.chat.node`（keyed，只允许自有新 key）、`shell.overlay`、`settings.section`（带 `module: '@pianner/dsh-antigravity-acp'` 以关联 0.4 插件详情页）。
+- 可选时间线交错投影：`conversation.view`（`id === 'chat'`）与 `conversation.chat.flow` 仅在宿主提供 `slots.entries` / `entriesOfSlot` / `subscribe` 与 `uiConversation.views` 时条件包装，将自有 `antigravity-tool-activity` 节点按 `contentIndex` 穿插到 `assistant-step` 的分段思考/正文之间；缺失或异常时自动 fail-open 回退到原生渲染。
 - 浮层优先使用槽位标准属性 `useDocumentPortal()`；样式仅使用 `--dsw-alias-*` 主题令牌；文案统一经 `ctx.locale` 注册。
 
 ---
@@ -70,7 +71,9 @@ updated: 2026-12-28
 - `promptCapabilities`: `{ image: true, audio: true, embeddedContext: true }`（ACP v1 基线同时强制支持 `text` 与 `resource_link`）
 - `sessionCapabilities` / `session_capabilities`:
   - `resume: {}`、`load: {}`、`fork: {}`、`list: {}`、`close: {}`、`additionalDirectories: {}`
-- `mcpCapabilities`: `{ http: true }`（editor-configured Streamable HTTP MCP 按会话隔离，不修改 `mcp_config.json`，独立处理 `Authorization` header）
+- `mcpCapabilities`: `{ http: true }`（editor-configured Streamable HTTP MCP 按会话隔离，不修改 `mcp_config.json`，独立处理 `Authorization` header；工具默认 Lazy 加载，单工具定义可附加 `_meta: { 'antigravity/alwaysLoad': true }` 提示 Eager 预加载，本插件仅对 4 个轻量 `dsh_subagents` 工具启用以省去 schema 读取往返，`dsh_tools` 保持 Lazy）
+- `agentCapabilities._meta.antigravity`: `{ tier: true, systemPrompt: { append: true }, autoReview: true, turnUsage: true }`
+  - `systemPrompt.append`：已在本地 `agy 1.6.4` 实测 `session/new` 与 `session/resume` 均生效，通过在会话请求中携带 `_meta: { antigravity: { systemPrompt: { append: "<text>" } } }` 追加系统提示词（会话级运行时参数，切回 Orchestrator 重连时不携带即自动清除）
 - `configOptions`:
   - `model`（如 `gemini-4-neon`、`gemini-4-carbon`、`gemini-helium`、`gemini-4-hydrogen`、`gemini-pro-orchestrator-neon`、`gemini-pro-orchestrator`、`claude-opus-5-5`、`claude-sonnet-5-5`）
   - `thought_level`（实测 `low` / `medium` / `high` / `xhigh`；官方文档亦列 `none` / `max`）
