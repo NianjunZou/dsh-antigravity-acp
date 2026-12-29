@@ -3,6 +3,7 @@ import test from 'node:test'
 import { AntigravityAcpAdapter, PROVIDER } from '../src/host/adapter.js'
 import { resolveConfig } from '../src/host/config.js'
 import { forkEventDigest, forkPrefixMatches, forkPromptCursor, inheritedForkCount } from '../src/host/fork-source.js'
+import { isSubagentSession } from '../src/host/model-utils.js'
 import { NativeAcpSession } from '../src/host/native-session.js'
 
 const humanMsg = (id, text) => ({
@@ -331,6 +332,45 @@ test('a worktree fork with a new cwd still matches its parent binding by inherit
     assert.equal(starts[0].forkFromSessionId, 'agy-parent')
     assert.equal(starts[0].cwd, '/repo/worktree-new')
     assert.equal(h.bindings.get(h.childId).cwd, '/repo/worktree-new')
+  } finally {
+    NativeAcpSession.start = originalStart
+    await adapter.dispose()
+  }
+})
+
+test('DSH 0.4.x origin: "rewind" seeded child is not classified as subagent and rejects historical cuts with ACP_FORK_POINT_UNSUPPORTED', async () => {
+  const h = createForkHarness()
+  h.agent.session.header = { isSeeded: true, origin: 'rewind', parentSession: h.parentId }
+  assert.equal(isSubagentSession(h.agent, h.ctx), false)
+
+  const later = [...h.inheritedEvents,
+    { seq: 4, time: 5, type: 'user/message', data: humanMsg('u4', 'later prompt') },
+    { seq: 5, time: 6, type: 'assistant/message', data: assistantMsg('a4', 'later answer') },
+  ]
+  h.ctx.get = name => (name === 'sessionQuery'
+    ? {
+        async readEvent({ seq }) {
+          const slice = later.slice(Math.max(0, seq), seq + 65)
+          return { target: later[seq], events: slice }
+        },
+        async readSession() { return { events: later } },
+      }
+    : undefined)
+  const originalStart = NativeAcpSession.start
+  let startCalled = 0
+  NativeAcpSession.start = async () => { startCalled += 1; throw new Error('must not start') }
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), h.ctx, h.store, { sessionIdleTtlMs: 0 })
+  try {
+    await assert.rejects(
+      async () => {
+        for await (const _chunk of adapter.stream({
+          provider: PROVIDER, model: 'gemini-4-neon', reasoningEffort: 'medium',
+          sessionId: h.childId, messages: h.messages,
+        })) { /* drain */ }
+      },
+      error => error?.code === 'ACP_FORK_POINT_UNSUPPORTED',
+    )
+    assert.equal(startCalled, 0)
   } finally {
     NativeAcpSession.start = originalStart
     await adapter.dispose()
