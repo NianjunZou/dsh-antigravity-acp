@@ -271,48 +271,16 @@ test('resolvePendingMessages falls back to forwardedUserCount for legacy binding
   assert.equal(shrunk.matchedBy, 'diverged')
 })
 
-test('DSH rewind re-anchors the cursor and continues the same agy session with a reminder notice', async () => {
+test('DSH rewind is refused fail-closed on Antigravity ACP sessions with ACP_REWIND_UNSUPPORTED', async () => {
   const marker = { id: 'rw-1', role: 'user', source: { kind: 'dsh-rewind' }, content: [{ type: 'text', text: '(empty message)' }] }
   const bound = { agySessionId: 'agy-before-rewind', cwd: '/repo/recovery', forwardedUserCount: 2, lastForwardedMessageId: 'u2' }
-  const rebased = rebaseBindingAfterRewind([userMsg('u1', 'one'), assistantMsg('a1', 'ok'), marker], bound, isHumanMessage)
-  assert.equal(rebased.forwardedUserCount, 1)
-  assert.equal(rebased.lastForwardedMessageId, 'u1')
-  assert.equal(rebased.agySessionId, 'agy-before-rewind')
-  const afterRebase = resolvePendingMessages([userMsg('u1', 'one'), assistantMsg('a1', 'ok'), marker, userMsg('u3', 'continue')], rebased, isHumanMessage)
-  assert.equal(afterRebase.diverged, false)
-  assert.deepEqual(afterRebase.pendingPrompts.map(m => m.id), ['u3'])
-  const toFirst = rebaseBindingAfterRewind([marker, userMsg('u3', 'only one retained prompt')], bound, isHumanMessage)
-  assert.equal(toFirst.forwardedUserCount, 0)
-  assert.equal('lastForwardedMessageId' in toFirst, false)
-  assert.deepEqual(
-    resolvePendingMessages([marker, userMsg('u3', 'only one retained prompt')], toFirst, isHumanMessage).pendingPrompts.map(m => m.id),
-    ['u3'],
-  )
-  assert.equal(rebaseBindingAfterRewind([userMsg('u1', 'one')], bound, isHumanMessage), undefined)
 
   const storageDomain = createSchemaValidatingStorageDomain()
   const store = await BindingStore.open({ storageDomain })
   let spawnCount = 0
-  let resumedId
-  const promptedTexts = []
   const { ctx } = makeRecoveryEnv(storageDomain, () => {
     spawnCount += 1
-    return createRecoveryChild((app) => {
-      app
-        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
-        .onRequest(methods.agent.session.resume, ({ params }) => {
-          resumedId = params.sessionId
-          return { configOptions: sampleConfigOptions() }
-        })
-        .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
-          promptedTexts.push(params.prompt.map(block => block.text ?? '').join(''))
-          await client.notify(methods.client.session.update, {
-            sessionId: params.sessionId,
-            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'continued' } },
-          })
-          return { stopReason: 'end_turn' }
-        })
-    })
+    return createRecoveryChild(() => {})
   })
   await store.put('dsh-rec-1', bound)
   const statusService = new RuntimeStatusService({ get: () => undefined })
@@ -325,32 +293,18 @@ test('DSH rewind re-anchors the cursor and continues the same agy session with a
       marker,
       userMsg('u3', 'continue after rewind'),
     ]
-    const chunks = await collect(adapter.stream({
-      provider: 'antigravity-acp',
-      model: 'gemini-4-neon',
-      sessionId: 'dsh-rec-1',
-      messages,
-    }))
-    assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'continued'))
-    assert.equal(spawnCount, 1)
-    assert.equal(resumedId, 'agy-before-rewind')
-    assert.equal(promptedTexts[0], 'continue after rewind')
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages,
+      })),
+      error => error.code === 'ACP_REWIND_UNSUPPORTED',
+    )
+    assert.equal(spawnCount, 0, 'rewound ACP session must fail closed before spawning agy')
     assert.equal(store.get('dsh-rec-1').forwardedUserCount, 2)
-    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u3')
-    assert.equal(statusService.getSnapshot('dsh-rec-1').rewindNotice, true)
-
-    // The marker stays in the transcript, but later turns must NOT re-anchor again.
-    const next = await collect(adapter.stream({
-      provider: 'antigravity-acp',
-      model: 'gemini-4-neon',
-      sessionId: 'dsh-rec-1',
-      messages: [...messages, assistantMsg('a3', 'continued'), userMsg('u4', 'next question')],
-    }))
-    assert.ok(next.some(chunk => chunk.type === 'text-delta' && chunk.text === 'continued'))
-    assert.equal(promptedTexts[1], 'next question')
-    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 3)
-    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u4')
-    assert.equal(statusService.getSnapshot('dsh-rec-1').rewindNotice, false)
+    assert.equal(store.get('dsh-rec-1').lastForwardedMessageId, 'u2')
   } finally {
     await adapter.dispose()
     await statusService.dispose()
@@ -389,8 +343,28 @@ test('errors.js classifies auth, network/proxy, session-not-found, RPC, Antigrav
   assert.equal(classifyAcpError({ code: -32602, message: 'Invalid params' }).code, 'ACP_RPC_ERROR')
   assert.deepEqual(publicError(new Error('disconnected')), {
     code: 'ACP_DISCONNECTED',
-    message: 'Antigravity disconnected. Reopen the Session and retry.',
+    message: 'Antigravity disconnected. Retry or send a message in this Session to resume.',
   })
+
+  // 429 / 5xx / UNAVAILABLE promote to ACP_NETWORK_OR_PROXY and sanitize secrets/paths in stderr.
+  const rateLimit = classifyAcpError(new Error('Antigravity disconnected'), {
+    stderrTail: 'initializing...\n2026-12-29 ERROR 503 UNAVAILABLE at /Users/alice/work/app with Bearer secret_tok_123 and key=AIzaSyDummyKey1234567890',
+    exitCode: 1,
+    exitSignal: 'SIGTERM',
+  })
+  assert.equal(rateLimit.code, 'ACP_NETWORK_OR_PROXY')
+  assert.match(rateLimit.message, /exit 1 \| signal SIGTERM \| stderr: /)
+  assert.match(rateLimit.message, /Bearer \[REDACTED\]/)
+  assert.match(rateLimit.message, /key=\[REDACTED\]/)
+  assert.doesNotMatch(rateLimit.message, /secret_tok_123|AIzaSyDummyKey|\/Users\/alice/)
+
+  const genericExit = classifyAcpError(new Error('Process exited unexpectedly'), {
+    stderrTail: 'fatal: panic in runtime',
+    exitCode: 137,
+    exitSignal: 'SIGKILL',
+  })
+  assert.equal(genericExit.code, 'ACP_DISCONNECTED')
+  assert.match(genericExit.message, /\[exit 137 \| signal SIGKILL \| stderr: fatal: panic in runtime\]/)
 })
 
 function writableFromPassThrough(passThrough) {

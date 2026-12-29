@@ -92,6 +92,7 @@ export class AcpProcess {
   #forcedDisposal
   #fullyDisposed = false
   #exited = false
+  #exitInfo = null
   #onExit
   #stderrTailBuffer
   #cleanupStderr
@@ -105,17 +106,26 @@ export class AcpProcess {
     this.#stderrTailBuffer = stderrTailBuffer
     this.#cleanupStderr = cleanupStderr
     void child.done.then(
-      () => this.#notifyExit(),
-      () => this.#notifyExit(),
+      info => {
+        this.#exitInfo = {
+          exitCode: info?.exitCode ?? null,
+          signal: info?.signal ?? null,
+        }
+        this.#notifyExit(this.#exitInfo)
+      },
+      () => {
+        this.#exitInfo = { exitCode: null, signal: null }
+        this.#notifyExit(this.#exitInfo)
+      },
     )
     void child.done.finally(() => this.#cleanupStderr?.())
     void connection.closed?.then?.(
-      () => this.#notifyExit(),
-      () => this.#notifyExit(),
+      () => this.#notifyExit(this.#exitInfo),
+      () => this.#notifyExit(this.#exitInfo),
     )
   }
 
-  #notifyExit() {
+  #notifyExit(exitInfo = this.#exitInfo) {
     if (this.#exited) return
     this.#exited = true
     try {
@@ -123,7 +133,11 @@ export class AcpProcess {
     } catch {
       // Ignore errors when closing an already-closed connection.
     }
-    this.#onExit?.()
+    this.#onExit?.(exitInfo)
+  }
+
+  get exitInfo() {
+    return this.#exitInfo
   }
 
   get stderrTail() {

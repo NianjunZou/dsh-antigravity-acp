@@ -235,6 +235,57 @@ test('Case 1: listModels() returns in 0ms from persisted lastGoodCatalog without
   }
 })
 
+test('Case 1b: cold-start empty catalog is ignored, not cached, and retried to recovery', async () => {
+  const fakeNow = 30_000_000
+  let spawnCount = 0
+  let refreshUpdates = 0
+  const storageDomain = createMemoryStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  await store.putCatalogCache({
+    fetchedAt: fakeNow,
+    supportsImage: true,
+    models: [],
+  })
+
+  const ctx = createTestCtx({
+    spawnFn: () => {
+      spawnCount += 1
+      const empty = spawnCount === 1
+      return createFakeAcpChild(app => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1 }))
+          .onRequest(methods.agent.session.new, async () =>
+            empty ? createSampleSession([]) : createSampleSession(['gemini-4-neon', 'claude-opus-5-5']))
+      })
+    },
+  })
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    now: () => fakeNow,
+    sleepCheckIntervalMs: 0,
+    onModelsUpdated: () => { refreshUpdates += 1 },
+  })
+
+  try {
+    const first = await adapter.listModels(PROVIDER)
+    assert.deepEqual(first, [])
+    assert.equal(spawnCount, 1)
+    assert.deepEqual(store.getCatalogCache().models, [])
+
+    for (let i = 0; i < 150 && refreshUpdates === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(refreshUpdates, 1)
+    assert.ok(spawnCount >= 2)
+    assert.deepEqual(store.getCatalogCache().models.map(m => m.id), ['gemini-4-neon', 'claude-opus-5-5'])
+
+    const recovered = await adapter.listModels(PROVIDER)
+    assert.deepEqual(recovered.map(m => m.id), ['gemini-4-neon', 'claude-opus-5-5'])
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
 test('Case 2: stale cache returns 0ms with Cached badge, runs single-flight background refresh, and emits llm/models-updated', async () => {
   let fakeNow = 20_000_000
   let spawnCount = 0

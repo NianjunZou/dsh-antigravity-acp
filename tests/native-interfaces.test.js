@@ -314,11 +314,40 @@ test('P3: AntigravityDynamicCommands registers non-conflicting commands, skips r
   onDisposed?.()
   assert.equal(registered.size, 0)
   assert.equal(disposedCount, 2)
+
+  // Leading slash names normalize cleanly and one failing register() never drops siblings.
+  let throwOnBad = true
+  const tolerantAgent = {
+    id: 'tolerant-agent',
+    steer() {},
+    ctx: {
+      on: () => () => {},
+      inject: (_deps, fn) => {
+        fn({
+          commands: {
+            register: def => {
+              if (throwOnBad && def.name === 'bad_one') throw new Error('boom')
+              registered.set(def.name, def)
+            },
+          },
+        })
+        return { dispose() {} }
+      },
+    },
+  }
+  const tolerantOk = dyn.sync(tolerantAgent, {
+    commands: [
+      { name: '/good', description: 'Leading slash' },
+      { name: 'bad_one', description: 'Throws on register' },
+    ],
+  })
+  assert.equal(tolerantOk, true)
+  assert.equal(registered.has('good'), true)
 })
 
-test('P4: session_info_update syncs session/title without overriding user-pinned titles', async () => {
+test('P4: session_info_update syncs session/title with valid messageSeqs and never overrides user-pinned titles', async () => {
   const appended = []
-  let currentTitle = { title: 'fallback', source: { kind: 'fallback' } }
+  let currentTitle = { title: 'fallback', messageSeqs: [9], source: { kind: 'fallback' } }
   const sessionId = 'session-title-1'
   const bindings = new Map()
   const store = {
@@ -332,11 +361,12 @@ test('P4: session_info_update syncs session/title without overriding user-pinned
     id: sessionId,
     session: {
       id: sessionId,
+      seq: 20,
       header: {},
       readEvents: async () => [],
       append: (type, data) => {
         appended.push({ type, data })
-        if (type === 'session/title') currentTitle = { title: data.title, source: data.source }
+        if (type === 'session/title') currentTitle = { title: data.title, messageSeqs: data.messageSeqs, source: data.source }
       },
     },
     model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
@@ -390,6 +420,7 @@ test('P4: session_info_update syncs session/title without overriding user-pinned
     assert.equal(appended.length, 1)
     assert.equal(appended[0].type, 'session/title')
     assert.equal(appended[0].data.title, 'Inspect DSH APIs')
+    assert.deepEqual(appended[0].data.messageSeqs, [9])
     assert.deepEqual(appended[0].data.source, { kind: 'provider', provider: PROVIDER, model: { provider: PROVIDER, model: 'gemini-4-neon' } })
 
     const snap = statusService.getSnapshot(sessionId)
@@ -398,11 +429,176 @@ test('P4: session_info_update syncs session/title without overriding user-pinned
     assert.equal(snap.lastNotice.description, '5h at 10%')
 
     // User-pinned title must never be overwritten.
-    currentTitle = { title: 'My pinned title', source: { kind: 'user' } }
+    currentTitle = { title: 'My pinned title', messageSeqs: [], source: { kind: 'user' } }
     createdSession.handleUpdate({ sessionId: 'agy-t1', update: { sessionUpdate: 'session_info_update', title: 'Another AI Title' } })
     assert.equal(appended.length, 1)
   } finally {
     NativeAcpSession.start = originalStart
     await adapter.dispose()
   }
+})
+
+test('P4 regression: session_info_update resolves human user/message seqs via readEvents and skips when none exist', async () => {
+  const appended = []
+  let currentTitle
+  let storedEvents = [
+    { type: 'user/message', seq: 4, data: { source: { kind: 'runtime-context' } } },
+    { type: 'user/message', seq: 7, data: { source: { kind: 'agent-message' } } },
+    { type: 'user/message', seq: 9, data: { source: { kind: 'user' } } },
+    { type: 'user/message', seq: 15, data: { source: { kind: 'user' } } },
+  ]
+  const sessionId = 'session-title-fallback-read'
+  const bindings = new Map()
+  const store = {
+    get: async id => bindings.get(id),
+    put: async (id, v) => { bindings.set(id, v) },
+    listBindings: () => [...bindings.entries()],
+    snapshotBinding: id => bindings.get(id),
+    close: async () => {},
+  }
+  const agent = {
+    id: sessionId,
+    session: {
+      id: sessionId,
+      seq: 20,
+      header: {},
+      readEvents: async () => storedEvents,
+      append: (type, data) => {
+        appended.push({ type, data })
+        if (type === 'session/title') currentTitle = { title: data.title, messageSeqs: data.messageSeqs, source: data.source }
+      },
+    },
+    model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
+  }
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    agents: { get: id => (id === sessionId ? agent : undefined), list: () => [agent] },
+    workingDirectory: { get: () => '/repo' },
+    subprocess: {},
+    get: k => (k === 'sessionTitle' ? { get: () => currentTitle } : undefined),
+  }
+  const originalStart = NativeAcpSession.start
+  let createdSession
+  NativeAcpSession.start = async params => {
+    createdSession = new NativeAcpSession({
+      runtime: {},
+      config: params.config,
+      ctx,
+      agent,
+      cwd: params.cwd,
+      onSessionTitle: params.onSessionTitle,
+      session: {
+        sessionId: 'agy-t2',
+        configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Neon' }] }],
+      },
+      process: {
+        promptCapabilities: { image: false },
+        async prompt() {
+          // Case 1: no currentTitle yet -> resolves [9, 15] via readEvents()
+          createdSession.handleUpdate({ sessionId: 'agy-t2', update: { sessionUpdate: 'session_info_update', title: 'Resolved From Events' } })
+          createdSession.handleUpdate({ sessionId: 'agy-t2', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } })
+          return { stopReason: 'end_turn' }
+        },
+        async dispose() {},
+      },
+    })
+    return createdSession
+  }
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, { sessionIdleTtlMs: 0 })
+  try {
+    for await (const _ of adapter.stream({
+      provider: PROVIDER, model: 'gemini-4-neon', sessionId,
+      messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }],
+    })) { /* drain */ }
+    await new Promise(resolve => setImmediate(resolve))
+
+    assert.equal(appended.length, 1)
+    assert.equal(appended[0].data.title, 'Resolved From Events')
+    assert.deepEqual(appended[0].data.messageSeqs, [9, 15])
+
+    // Case 2: subagent / no human user/message -> must NOT append provider title with empty messageSeqs
+    currentTitle = undefined
+    storedEvents = [{ type: 'user/message', seq: 3, data: { source: { kind: 'agent-message' } } }]
+    createdSession.handleUpdate({ sessionId: 'agy-t2', update: { sessionUpdate: 'session_info_update', title: 'Subagent Title Should Skip' } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(appended.length, 1)
+  } finally {
+    NativeAcpSession.start = originalStart
+    await adapter.dispose()
+  }
+})
+
+test('AntigravityCompactCommand prioritizes current model selection including -vision routes and survives model switches', async () => {
+  const { AntigravityCompactCommand } = await import('../src/host/compact-command.js')
+  const registered = new Map()
+  const listeners = new Map()
+  let agentDisposedCount = 0
+  let headerProvider = 'deepseek'
+  let currentProvider = `${PROVIDER}-vision`
+  const agent = {
+    id: 'compact-switch-1',
+    session: {
+      id: 'compact-switch-1',
+      requestHeader: () => ({ config: { provider: headerProvider } }),
+    },
+    model: { current: () => ({ provider: currentProvider, model: 'gemini-4-neon' }) },
+    ctx: {
+      on: (event, fn) => {
+        const list = listeners.get(event) ?? []
+        list.push(fn)
+        listeners.set(event, list)
+        return () => {}
+      },
+      inject: (_deps, fn) => {
+        const names = []
+        fn({
+          commands: {
+            register: def => {
+              registered.set(def.name, def)
+              names.push(def.name)
+            },
+          },
+        })
+        return {
+          dispose: () => {
+            agentDisposedCount += 1
+            for (const name of names) registered.delete(name)
+          },
+        }
+      },
+    },
+  }
+  const rootListeners = new Map()
+  const ctx = {
+    logger: { warn() {} },
+    agents: { list: () => [agent] },
+    on: (event, fn) => {
+      const list = rootListeners.get(event) ?? []
+      list.push(fn)
+      rootListeners.set(event, list)
+      return () => {}
+    },
+    effect: () => () => {},
+  }
+  const compactCalls = []
+  const cmd = new AntigravityCompactCommand(
+    ctx,
+    { compactSession: async (a, raw) => { compactCalls.push({ id: a.id, raw }); return { kind: 'success', text: 'ok' } } },
+    { snapshotBinding: () => ({ agySessionId: 'agy-1' }) },
+  )
+  cmd.install()
+
+  // Even when prior requestHeader was deepseek, active antigravity-acp-vision route shadows /compact.
+  assert.equal(registered.has('compact'), true)
+  const out = await registered.get('compact').handler({ agent, rawInput: ' keep facts' })
+  assert.equal(out.kind, 'success')
+  assert.deepEqual(compactCalls, [{ id: 'compact-switch-1', raw: ' keep facts' }])
+
+  // Switching active model to deepseek hands /compact back to global DSH handler.
+  currentProvider = 'deepseek'
+  for (const fn of listeners.get('session/event') ?? []) fn(agent.session, { type: 'model/selection' })
+  assert.equal(registered.has('compact'), false)
+  assert.equal(agentDisposedCount, 1)
+
+  await cmd.dispose()
 })

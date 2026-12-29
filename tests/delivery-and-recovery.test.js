@@ -79,6 +79,26 @@ test('delivery state: error after activity marks uncertain; zero-activity error 
     await assert.rejects(() => h2.run([humanMsg('u1', 'hello')]))
     assert.equal(h2.statusService.getSnapshot(h2.sessionId).delivery, 'not-delivered')
   } finally { h2.restore(); await h2.adapter.dispose() }
+
+  let rejectInFlight
+  const h3 = harness({
+    prompt: async function* (hooks) {
+      hooks?.onFirstActivity?.()
+      await new Promise((_resolve, reject) => { rejectInFlight = reject })
+    },
+  })
+  try {
+    const running = h3.run([humanMsg('u1', 'hello')])
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const disposing = h3.adapter.dispose()
+    rejectInFlight?.(new Error('Antigravity disconnected'))
+    await disposing
+    await assert.rejects(
+      () => running,
+      err => err.code === 'ACP_DISPOSED' && /reloaded or restarted mid-turn/i.test(err.message),
+    )
+    assert.equal(h3.statusService.getSnapshot(h3.sessionId).lastErrorCode, 'ACP_DISPOSED')
+  } finally { h3.restore(); await h3.adapter.dispose() }
 })
 
 test('armRecordedStateRecovery passes the recorded agyHome as a spawn HOME override only for that session', async () => {

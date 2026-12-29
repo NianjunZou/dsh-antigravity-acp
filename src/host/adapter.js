@@ -20,7 +20,7 @@ import {
 } from './config.js'
 import { isLocalDeployment } from './deployment.js'
 import { openDshToolBridge } from './dsh-tool-bridge.js'
-import { AntigravityError, classifyAcpError, isAuthRequired } from './errors.js'
+import { AntigravityError, classifyAcpError, formatAcpDiagnosticSuffix, isAuthRequired } from './errors.js'
 import {
   adoptLegacyTakeoverBinding,
   buildPromptBlocks,
@@ -32,10 +32,9 @@ import {
   isTimelinePriorityNotice,
   MAX_SINGLE_IMAGE_BYTES,
   optionValues,
-  rebaseBindingAfterRewind,
   resolvePendingMessages,
 } from './model-utils.js'
-import { COMMANDS_EVENT, PERMISSION_EVENT, PLAN_EVENT } from './acp-snapshots.js'
+import { BRIDGE_CALL_EVENT, COMMANDS_EVENT, PERMISSION_EVENT, PLAN_EVENT } from './acp-snapshots.js'
 import {
   buildRecordedStateEnvOverrides,
   hasRecordedStateChanged,
@@ -46,7 +45,7 @@ import { inheritedForkCount } from './fork-source.js'
 import { isLegacyAntigravityProvider } from './model-family-guard.js'
 import { NativeAcpSession, resolveDesiredAcpMode } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
-import { TOOL_ACTIVITY_EVENT } from './tool-activity.js'
+import { TOOL_ACTIVITY_EVENT, TOOL_DETAIL_EVENT } from './tool-activity.js'
 import { PROVIDER } from './usage-projection.js'
 
 export { PROVIDER }
@@ -60,7 +59,7 @@ const appendPluginRecord = typeof sessionStore?.appendPluginRecord === 'function
 
 const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const SUBAGENT_SESSION_IDLE_TTL_MS = 3 * 60 * 1000
-const DEFAULT_MAX_CACHED_SESSIONS = 6
+const DEFAULT_MAX_CACHED_SESSIONS = 12
 
 const RESTART_CONFIG_KEYS = ['sandbox', 'stripHostProxyEnv', 'dangerouslySkipPermissions']
 
@@ -94,19 +93,49 @@ function classify(error, { stderrTail = '', lastSummary = '' } = {}) {
 }
 
 
+function validTitleMessageSeqs(seqs) {
+  if (!Array.isArray(seqs) || seqs.length === 0) return []
+  const seen = new Set()
+  const result = []
+  for (const seq of seqs) {
+    if (!Number.isSafeInteger(seq) || seq < 0 || seen.has(seq)) continue
+    seen.add(seq)
+    result.push(seq)
+  }
+  return result
+}
+
+function extractHumanMessageSeqs(events) {
+  if (!Array.isArray(events) || events.length === 0) return []
+  const seen = new Set()
+  const result = []
+  for (const event of events) {
+    if (event?.type !== 'user/message') continue
+    if (event?.data?.source?.kind !== 'user') continue
+    const seq = event.seq
+    if (!Number.isSafeInteger(seq) || seq < 0 || seen.has(seq)) continue
+    seen.add(seq)
+    result.push(seq)
+  }
+  return result
+}
+
 /**
  * Whether a Session without an existing agy binding may enter Antigravity ACP.
- * - a root Session: only as a brand new Session with exactly one human prompt;
+ * - a root Session: allowed while no assistant history exists yet and the
+ *   session is not already anchored to another provider (so a failed or timed-out
+ *   first turn before binding can be retried cleanly in the same Session);
  * - a delegated subagent: its task arrives as an `agent-message` user prompt
- *   (possibly several queued before the first reply), so allow it while no
- *   assistant history exists yet.
+ *   (possibly several queued before the first reply), so allow it under the
+ *   same no-assistant-history invariant.
  */
-export function canStartAntigravitySession({ subagentSession, messages, userMessages }) {
-  if (subagentSession) {
-    const hasAssistantHistory = messages.some(message => message.role === 'assistant')
-    return !hasAssistantHistory && userMessages.length >= 1
-  }
-  return userMessages.length === 1
+export function canStartAntigravitySession({ subagentSession, messages, userMessages, headerProvider } = {}) {
+  const list = Array.isArray(messages) ? messages : []
+  const users = Array.isArray(userMessages) ? userMessages : []
+  if (users.length < 1) return false
+  if (list.some(message => message?.role === 'assistant')) return false
+  if (headerProvider !== undefined && headerProvider !== PROVIDER) return false
+  return Boolean(subagentSession || users.length >= 1)
 }
 
 /**
@@ -210,26 +239,33 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return this.#pluginRecordSink(agent, TOOL_ACTIVITY_EVENT, 'tool activity')
   }
 
-  /** Deduplicate command catalog writes across process reconnects for the same DSH session. */
+  /** Best-effort, log-only view of rich terminal ACP tool details. */
+  #toolDetailSink(agent) {
+    return this.#pluginRecordSink(agent, TOOL_DETAIL_EVENT, 'tool detail')
+  }
+
+  /** Best-effort, log-only audit of host DSH tool/subagent bridge calls. */
+  #bridgeCallSink(agent) {
+    return this.#pluginRecordSink(agent, BRIDGE_CALL_EVENT, 'bridge call')
+  }
+
+  /** Register agy slash commands into DSH's native `/` registry without writing noisy chat cards. */
   #commandsSnapshotSink(sessionId, agent) {
-    const sink = this.#pluginRecordSink(agent, COMMANDS_EVENT, 'commands snapshot')
     return snapshot => {
       if (!snapshot) return
       this.latestCommandsBySession.set(sessionId, snapshot)
-      const registeredNatively = this.dynamicCommands?.sync?.(agent, snapshot) === true
+      const synced = this.dynamicCommands?.sync?.(agent, snapshot) === true
       const key = JSON.stringify(snapshot)
-      if (this.lastCommandsKeyBySession.get(sessionId) === key) return
+      if (!synced && this.lastCommandsKeyBySession.get(sessionId) === key) return
       this.lastCommandsKeyBySession.set(sessionId, key)
-      // Only fall back to the log-only command catalog card when DSH's native
-      // `/` command registry is unavailable.
-      if (!registeredNatively) sink(snapshot)
     }
   }
 
   /** Sync agy-generated titles into DSH session/title without overriding user renames. */
   #sessionTitleSink(agent, getModel) {
+    let pendingTitleSeq = 0
     return rawTitle => {
-      if (typeof rawTitle !== 'string') return
+      if (this.disposed || typeof rawTitle !== 'string') return
       const cleaned = rawTitle
         .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
         .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
@@ -237,20 +273,50 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         .trim()
       const normalized = truncateSummary(cleaned, 120)
       if (!normalized) return
-      try {
-        const current = this.ctx.get?.('sessionTitle')?.get?.(agent?.session)
-        if (current?.source?.kind === 'user' || current?.title === normalized) return
-        if (typeof agent?.session?.append !== 'function') return
+      if (typeof agent?.session?.append !== 'function') return
+
+      const commit = messageSeqs => {
+        if (this.disposed || !messageSeqs.length) return
+        const latest = this.ctx.get?.('sessionTitle')?.get?.(agent?.session)
+        if (latest?.source?.kind === 'user' || latest?.title === normalized) return
+        const upperBound = Number.isSafeInteger(agent?.session?.seq) ? agent.session.seq : undefined
+        const boundedSeqs = upperBound === undefined
+          ? messageSeqs
+          : messageSeqs.filter(seq => seq < upperBound)
+        if (!boundedSeqs.length) return
         const model = getModel?.()
         agent.session.append('session/title', {
           title: normalized,
-          messageSeqs: [],
+          messageSeqs: boundedSeqs,
           source: {
             kind: 'provider',
             provider: PROVIDER,
             ...(model ? { model: { provider: PROVIDER, model } } : {}),
           },
         })
+      }
+
+      try {
+        const current = this.ctx.get?.('sessionTitle')?.get?.(agent?.session)
+        if (current?.source?.kind === 'user' || current?.title === normalized) return
+        const existingSeqs = validTitleMessageSeqs(current?.messageSeqs)
+        if (existingSeqs.length > 0) {
+          commit(existingSeqs)
+          return
+        }
+        if (typeof agent?.session?.readEvents !== 'function') return
+        const token = ++pendingTitleSeq
+        void this.#track(
+          Promise.resolve()
+            .then(() => agent.session.readEvents())
+            .then(events => {
+              if (token !== pendingTitleSeq) return
+              commit(extractHumanMessageSeqs(events))
+            })
+            .catch(error => {
+              this.ctx.logger?.warn?.(`antigravity-acp: failed to sync session title: ${String(error)}`)
+            }),
+        )
       } catch (error) {
         this.ctx.logger?.warn?.(`antigravity-acp: failed to sync session title: ${String(error)}`)
       }
@@ -740,11 +806,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         }
       }
     }
-    if (!binding && !canStartAntigravitySession({ subagentSession, messages: options.messages, userMessages })) {
+    const headerProvider = agent.session?.requestHeader?.()?.config?.provider
+    if (!binding && !canStartAntigravitySession({ subagentSession, messages: options.messages, userMessages, headerProvider })) {
       if (inheritedForkCount(agent.session) !== undefined) {
         throw failure('This forked DSH Session has inherited history but its Antigravity parent binding was not found. Fork from the Antigravity ACP Session again or start a new Session.', 'ACP_FORK_SOURCE_NOT_FOUND')
       }
-      const headerProvider = agent.session?.requestHeader?.()?.config?.provider
       if (isLegacyAntigravityProvider(headerProvider)) {
         throw failure('This Session belongs to a legacy Antigravity ACP plugin. Confirm legacy takeover in DSH (or Settings → Antigravity ACP) before sending.', 'ACP_LEGACY_TAKEOVER_REQUIRED')
       }
@@ -763,23 +829,17 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       currentBinding = adoptLegacyTakeoverBinding(options.messages, currentBinding, isPromptMessage)
       previousCount = currentBinding.forwardedUserCount
     }
-    let resolved = resolvePendingMessages(options.messages, currentBinding, isPromptMessage)
-    let rewindRebased = false
+    const resolved = resolvePendingMessages(options.messages, currentBinding, isPromptMessage)
     if (resolved.diverged && hasDshRewindMarker(options.messages)) {
-      const rebased = rebaseBindingAfterRewind(options.messages, currentBinding, isPromptMessage)
-      if (rebased) {
-        currentBinding = rebased
-        previousCount = currentBinding.forwardedUserCount
-        resolved = resolvePendingMessages(options.messages, currentBinding, isPromptMessage)
-        rewindRebased = !resolved.diverged
-      }
+      throw failure(
+        'Antigravity ACP does not support rewind because upstream ACP sessions cannot roll back context. Start a new Antigravity Session instead.',
+        'ACP_REWIND_UNSUPPORTED',
+      )
     }
     if (resolved.diverged) {
       throw failure('The DSH history no longer matches the agy history. Start a new Antigravity Session instead.', 'ACP_HISTORY_DIVERGED')
     }
-    if (rewindRebased) {
-      this.statusService?.update?.(sessionId, { rewindNotice: true })
-    } else if (this.statusService?.getSnapshot?.(sessionId)?.rewindNotice) {
+    if (this.statusService?.getSnapshot?.(sessionId)?.rewindNotice) {
       this.statusService.update(sessionId, { rewindNotice: false })
     }
     const { pending, pendingPrompts: pendingHumanMessages } = resolved
@@ -970,10 +1030,33 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
 
     const reportFailure = error => {
-      const classified = classify(error, {
-        stderrTail: error?.stderrTail ?? turnState.session?.process?.stderrTail ?? '',
-        lastSummary: binding?.lastSummary ?? '',
-      })
+      const stderrTail = error?.stderrTail ?? turnState.session?.process?.stderrTail ?? ''
+      const exitInfo = turnState.session?.process?.exitInfo
+      const exitCode = error?.exitCode ?? exitInfo?.exitCode
+      const exitSignal = error?.exitSignal ?? exitInfo?.signal
+      const diagnosticSuffix = formatAcpDiagnosticSuffix({ stderrTail, exitCode, exitSignal })
+      let classified
+      if (this.disposed || error?.code === 'ACP_DISPOSED') {
+        classified = {
+          code: 'ACP_DISPOSED',
+          message: hadSubstantiveActivity
+            ? `Antigravity plugin reloaded or restarted mid-turn. Send "continue" in this Session to resume from the last step.${diagnosticSuffix}`
+            : `Antigravity plugin reloaded or restarted. Retry in this Session to continue.${diagnosticSuffix}`,
+        }
+      } else {
+        classified = classify(error, {
+          stderrTail,
+          lastSummary: binding?.lastSummary ?? '',
+          exitCode,
+          exitSignal,
+        })
+        if (classified.code === 'ACP_DISCONNECTED' && hadSubstantiveActivity) {
+          classified = {
+            code: 'ACP_DISCONNECTED',
+            message: `Antigravity disconnected mid-turn after partial work. Send "continue" in this Session to resume safely.${diagnosticSuffix}`,
+          }
+        }
+      }
       this.statusService?.update?.(sessionId, {
         phase: 'idle',
         activeTool: null,
@@ -981,7 +1064,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         lastErrorCode: classified.code,
         ...(completed ? {} : { delivery: (hadSubstantiveActivity || error?.zeroActivity === false) ? 'uncertain' : 'not-delivered' }),
       })
-      return classified
+      return failure(classified.message, classified.code)
     }
 
     const steerController = new AbortController()
@@ -1121,8 +1204,9 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   async #openBridges({ agent, sessionId, model }) {
     const bridges = []
     if (!isLocalDeployment(this.ctx)) return bridges
+    const onAudit = this.#bridgeCallSink(agent)
     try {
-      const toolBridge = await openDshToolBridge({ ctx: this.ctx, agent })
+      const toolBridge = await openDshToolBridge({ ctx: this.ctx, agent, onAudit })
       if (toolBridge) bridges.push(toolBridge)
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: curated DSH tool bridge unavailable: ${String(error)}`)
@@ -1141,7 +1225,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           this.subagentRecordsBySession.set(sessionId, sharedRecords)
         }
       }
-      const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store, sharedRecords })
+      const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store, sharedRecords, onAudit })
       if (subagentBridge) bridges.push(subagentBridge)
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: built-in subagent bridge unavailable: ${String(error)}`)
@@ -1204,6 +1288,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           onContextWindow: (model, size, activeAgent) => this.recordContextWindow(model, size, activeAgent),
           onStatusUpdate: patch => this.statusService?.update?.(sessionId, patch),
           onToolActivity: this.#toolActivitySink(agent),
+          onToolDetail: this.#toolDetailSink(agent),
           onCommandsSnapshot: this.#commandsSnapshotSink(sessionId, agent),
           onPlanSnapshot: this.#pluginRecordSink(agent, PLAN_EVENT, 'plan snapshot'),
           onPermissionDecision: this.#permissionDecisionSink(sessionId, agent),

@@ -5,6 +5,7 @@ import {
   DEFAULT_CLOSE_SESSION_TIMEOUT_MS,
   DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
   DEFAULT_STALL_TIMEOUT_MS,
+  DEFAULT_TOOL_STALL_TIMEOUT_MS,
 } from './config.js'
 import { AntigravityError, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
@@ -69,7 +70,7 @@ export class NativeAcpSession {
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd, additionalDirectories = [],
-    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
+    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onToolDetail, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
     onModeChange, onSessionTitle, onNotice, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
@@ -102,6 +103,7 @@ export class NativeAcpSession {
     this.onContextWindow = onContextWindow
     this.onStatusUpdate = onStatusUpdate
     this.onToolActivity = onToolActivity
+    this.onToolDetail = onToolDetail
     this.onCommandsSnapshot = onCommandsSnapshot
     this.onPlanSnapshot = onPlanSnapshot
     this.onPermissionDecision = onPermissionDecision
@@ -149,6 +151,15 @@ export class NativeAcpSession {
       this.onToolActivity(snapshot)
     } catch (error) {
       this.logger?.warn?.(`antigravity-acp: tool activity observer failed: ${String(error)}`)
+    }
+  }
+
+  #reportToolDetail(snapshot) {
+    if (typeof this.onToolDetail !== 'function') return
+    try {
+      this.onToolDetail(snapshot)
+    } catch (error) {
+      this.logger?.warn?.(`antigravity-acp: tool detail observer failed: ${String(error)}`)
     }
   }
 
@@ -204,7 +215,7 @@ export class NativeAcpSession {
     const size = typeof update.size === 'number' && Number.isSafeInteger(update.size) && update.size > 0
       ? update.size
       : undefined
-    if (size !== undefined) this.onContextWindow?.(this.currentModel, size, this.inTurn ? this.agent : undefined)
+    if (size !== undefined) this.onContextWindow?.(this.currentModel, size, this.agent)
     if (used !== undefined || size !== undefined) {
       if (emitStatus) {
         this.lastUsage = {
@@ -229,7 +240,7 @@ export class NativeAcpSession {
 
   static async start({
     runtime, config, ctx, agent, approval, cwd, additionalDirectories = [], systemPromptAppend, sessionId, forkFromSessionId, envOverrides,
-    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
+    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onToolDetail, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
     onModeChange, onSessionTitle, onNotice, enableElicitation, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, closeSessionTimeoutMs, now, signal,
   }) {
@@ -279,11 +290,14 @@ export class NativeAcpSession {
                 session ? session.onElicitation(params, rpcSignal) : { action: 'cancel' },
             }
           : {}),
-        onExit: () => {
+        onExit: exitInfo => {
           if (session) {
             const err = new Error('Antigravity disconnected')
             const tail = proc?.stderrTail ?? ''
             if (tail) err.stderrTail = tail
+            const info = exitInfo ?? proc?.exitInfo
+            if (info?.exitCode !== undefined && info.exitCode !== null) err.exitCode = info.exitCode
+            if (typeof info?.signal === 'string' && info.signal) err.exitSignal = info.signal
             session.handleDisconnect(err)
             onDisconnect?.(session)
           }
@@ -345,6 +359,7 @@ export class NativeAcpSession {
         onContextWindow,
         onStatusUpdate,
         onToolActivity,
+        onToolDetail,
         onCommandsSnapshot,
         onPlanSnapshot,
         onPermissionDecision,
@@ -581,6 +596,7 @@ export class NativeAcpSession {
     {
       firstActivityTimeoutMs = this.firstActivityTimeoutMs,
       stallTimeoutMs = this.stallTimeoutMs,
+      hasActiveTools,
     } = {},
   ) {
     const startAt = this.now()
@@ -600,6 +616,9 @@ export class NativeAcpSession {
       if (watchdogError) return
       const cur = this.now()
       const paused = this.pendingPermissions > 0 || this.pendingElicitations > 0 || this.bridges.some(bridge => (bridge.activeCallCount ?? 0) > 0)
+      const effectiveStallMs = hasActiveTools?.()
+        ? Math.max(stallTimeoutMs, Math.min(DEFAULT_TOOL_STALL_TIMEOUT_MS, stallTimeoutMs * 5))
+        : stallTimeoutMs
       if (paused) {
         firstActivityDeadline += Math.max(0, cur - lastTick)
         this.lastActivityAt = cur
@@ -611,7 +630,7 @@ export class NativeAcpSession {
         watchdogError.zeroActivity = !this.hasSideEffects
         watchdogError.stderrTail = this.process?.stderrTail ?? ''
         turnController.abort(watchdogError)
-      } else if (this.receivedAnyActivity && cur - this.lastActivityAt >= stallTimeoutMs) {
+      } else if (this.receivedAnyActivity && cur - this.lastActivityAt >= effectiveStallMs) {
         watchdogError = new AntigravityError(
           'ACP_STALL_TIMEOUT',
           'Antigravity stalled during generation. The stalled process was terminated cleanly; you can retry.',
@@ -694,7 +713,11 @@ export class NativeAcpSession {
           .filter(fn => typeof fn === 'function')
       : []
     const activity = new ToolActivityTracker({ now: this.now })
-    const watchdog = this.#startTurnWatchdog(turnController, { firstActivityTimeoutMs, stallTimeoutMs })
+    const watchdog = this.#startTurnWatchdog(turnController, {
+      firstActivityTimeoutMs,
+      stallTimeoutMs,
+      hasActiveTools: () => activity.hasActiveTools(),
+    })
     let wake
     const wakeUp = () => { wake?.() }
     this.#wakeTurn = wakeUp
@@ -740,6 +763,7 @@ export class NativeAcpSession {
       startedAt: null,
     })
     for (const snapshot of turn.activity.finishTurn()) this.#reportToolActivity(snapshot)
+    for (const detail of turn.activity.finishTurnDetails()) this.#reportToolDetail(detail)
     for (const end of turn.endBridgePrompts) end()
     await this.#finishTurnCleanup({
       proc: this.process,
@@ -805,6 +829,7 @@ export class NativeAcpSession {
         queue.push(...mapper.update(update))
         const activitySnapshot = activity.observe(update, { contentIndex: mapper.contentIndex })
         if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
+        for (const detail of activity.drainDetails()) this.#reportToolDetail(detail)
         turn.wakeUp()
       },
     })
@@ -980,6 +1005,7 @@ export class NativeAcpSession {
         const observed = this.#observeUsageUpdate(update, { emitStatus: false })
         const activitySnapshot = activity.observe(update)
         if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
+        for (const detail of activity.drainDetails()) this.#reportToolDetail(detail)
         if (observed?.used !== undefined) afterUsed = observed.used
         if (observed?.size !== undefined) afterSize = observed.size
         if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
