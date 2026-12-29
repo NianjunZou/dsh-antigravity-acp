@@ -96,16 +96,31 @@ if (!iconStat.isFile() || iconStat.size === 0 || iconStat.size > 256 * 1024) {
   fail('icon.svg missing or exceeds 256 KiB')
 }
 
+const readme = readFileSync(join(root, 'README.md'), 'utf8')
+if (!readme.includes('PLUGIN-CONTRACT.md') || !readme.includes('CONTRIBUTING.md')) {
+  fail('README.md must link PLUGIN-CONTRACT.md and CONTRIBUTING.md')
+}
+
 const REQUIRED_DOCS = [
+  'AGENTS.md',
+  'CHANGELOG.md',
+  'CONTRIBUTING.md',
+  'LICENSE',
+  'PLUGIN-CONTRACT.md',
+  'README.md',
+  'SECURITY.md',
   'docs/README.md',
   'docs/DESIGN.md',
   'docs/CONTRACTS.md',
   'docs/STANDARDS.md',
+  'docs/DETAIL.md',
+  'docs/DETAIL.zh.md',
   'docs/design/01-protocol-and-lifecycle.md',
   'docs/design/02-session-cursor-and-recovery.md',
   'docs/design/03-catalog-and-model-routing.md',
   'docs/design/04-permissions-and-mcp-bridges.md',
   'docs/design/05-observability-and-client-ui.md',
+  'docs/design/06-composer-ux-and-config-simplification.md',
 ]
 for (const rel of REQUIRED_DOCS) {
   try {
@@ -124,6 +139,9 @@ try {
 }
 
 const MACHINE_HOME_RE = /(?:\/Users\/[A-Za-z0-9._-]+\/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\)/
+const PRIVATE_IP_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/
+const SECRET_TOKEN_RE = /\b(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/
+
 function collectFilesByExt(dir, exts) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -137,14 +155,26 @@ function collectFilesByExt(dir, exts) {
 const markdownFiles = [
   join(root, 'README.md'),
   join(root, 'AGENTS.md'),
+  join(root, 'CONTRIBUTING.md'),
+  join(root, 'PLUGIN-CONTRACT.md'),
   join(root, 'CHANGELOG.md'),
+  join(root, 'SECURITY.md'),
   ...collectFilesByExt(join(root, 'docs'), ['.md']),
 ]
 
-for (const file of [...collectFilesByExt(join(root, 'src'), ['.js', '.mjs']), ...markdownFiles]) {
+for (const file of [
+  ...collectFilesByExt(join(root, 'src'), ['.js', '.mjs']),
+  ...markdownFiles,
+  join(root, 'package.json'),
+  join(root, 'cordis.patch.yml'),
+  join(root, 'scripts/check.mjs'),
+]) {
   const text = readFileSync(file, 'utf8')
   if (MACHINE_HOME_RE.test(text)) {
     fail(`${file} contains a machine-specific absolute home path`)
+  }
+  if (file !== join(root, 'scripts/check.mjs') && (PRIVATE_IP_RE.test(text) || SECRET_TOKEN_RE.test(text))) {
+    fail(`${file} contains a private IP address or secret token pattern`)
   }
 }
 

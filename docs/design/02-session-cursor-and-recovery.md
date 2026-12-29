@@ -52,7 +52,7 @@ updated: 2026-12-29
 ### 2.2 两阶段游标提交（Two-Phase Commit）
 - **阶段 1（建会话落盘）**：`session/new` 或 `session/fork` 成功时落盘 `agySessionId` 与 `cwd`，**不推进游标**。
 - **阶段 2（活动确认推进）**：仅当 `session.prompt()` 收到**首个实质活动帧**（`onFirstActivity`）或 **轮次正常结束**时，才串行提交 `lastForwardedMessageId`、`forwardedUserCount`、`lastAgyModel`、`lastReasoningEffort` 与 `lastSummary`。
-- **防重发收益**：任何零实质活动失败（网络中断、首包 20s 超时、鉴权失败）均不会推进游标，用户重试或透明自愈绝不会撞上 `ACP_DUPLICATE_PROMPT`。
+- **防重发收益**：任何零实质活动失败（网络中断、首包 180s 超时、鉴权失败、瞬时 `⚠` 重连噪声或零副作用带内报错）均不会推进游标，用户重试或透明自愈绝不会撞上 `ACP_DUPLICATE_PROMPT`。
 
 ---
 
@@ -88,10 +88,10 @@ updated: 2026-12-29
   - 普通 fork / worktree fork（`cwd` 可变化）遍历已有 bindings，通过 `sessionQuery.readEvent` 比对继承前缀最后 1–2 个事件摘要；多候选时按 `最新边界 → 精确 forwardedUserCount → 根 binding 优先 → updatedAt 较早` 消歧。
 - **最新切点保护（Fail-Closed）**：因当前 `agy` 尚无历史 fork cursor、`session/fork` 会整段复制父会话，`#forkCutsAtLatestBoundary` 校验父会话在 `inheritedEventCount` 之后是否还有 `user/message` / `assistant/message`；若存在或无法读取验证，抛 `ACP_FORK_POINT_UNSUPPORTED`；找不到父 binding 抛 `ACP_FORK_SOURCE_NOT_FOUND`。
 
-### 4.3 DSH Rewind 语义
-ACP v1 无 `session/rewind`，且盲目 `session/fork` 会破坏 prompt cache。当 `resolvePendingMessages` 判定 `diverged` 且消息含 `source.kind === 'dsh-rewind'` 标记时：
-1. `rebaseBindingAfterRewind()` 将游标重锚到回退标记前的最后一个 prompt，继续使用**同一个 `agySessionId`**；
-2. 状态胶囊显示「Antigravity ACP 模式不支持回退」（tooltip 说明 agy 上下文未回退），下一普通轮次自动清除提醒；无 rewind 标记的真分叉仍抛 `ACP_HISTORY_DIVERGED`。
+### 4.3 DSH Rewind 禁用与 Fail-Closed 拦截
+ACP v1 无 `session/rewind`，且 `agy` 上下文不支持撤销。为避免在 UI 中呈现不可用能力误导用户：
+1. **Client 侧拦截（`src/client/index.js`）**：当当前会话锚定或选中 `antigravity-acp` 时，通过 `dsh-rewind` 官方接口调用 `dshRewind.buttons.takeover()` 与 `dshRewind.commands.takeover()`，隐藏用户消息行「回退」按钮并撤销 `/rewind`、`/undo` 命令入口，同时追加会话级样式兜底；切回非 ACP 会话时自动释放恢复；
+2. **Host 侧兜底拒绝（`src/host/adapter.js`）**：若会话仍出现 `source.kind === 'dsh-rewind'` 导致的游标分叉，直接 fail-closed 拒绝请求并抛出 `ACP_REWIND_UNSUPPORTED` 提示新建会话；无 rewind 标记的真分叉仍抛 `ACP_HISTORY_DIVERGED`。
 
 ### 4.4 数据目录变化恢复（`agy-state.js`）
 新建、fork 与接管均记录 `agyHome` / `agyXdgDataHome` / `agyXdgConfigHome`；若宿主 `HOME` 或 XDG 变更导致无法恢复，可在诊断页触发 `recoverState` 持久化 `useRecordedAgyHome: true`（跨休眠/淘汰持续以原 HOME 启动该会话），并可随时 `clearRecoverState` 解除。

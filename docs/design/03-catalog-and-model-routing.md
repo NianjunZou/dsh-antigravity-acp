@@ -35,7 +35,7 @@ flowchart TD
 
 - **时间常量**：新鲜窗口 `CATALOG_FRESH_TTL_MS = 10 min`、冷启动前台等待上限 `COLD_START_WAIT_MS = 2.5 s`、一次性探针硬超时 `DISCOVERY_TIMEOUT_MS = 15 s`（超时立即 `forceTerminate()`）。
 - **无角标污染与克制展示**：仅通过 `LlmModelInfo.badge` 传递降级状态（`Cached / 缓存`），严禁抢占 `conversation.input.model.label`；按家族排序 `Gemini → Claude → Orchestrator → 其他`，描述统一精简为 `ACP · Native tools`。
-- **残缺目录自愈**：复用进程若不包含用户新选模型，允许触发最多 1 次退位重连刷新目录（per-session `INCOMPLETE_RECONNECT_COOLDOWN_MS = 60 s` 防风暴）。
+- **冷启动空目录自愈与瞬时重试**：`NativeAcpSession.start()` 缓冲建会前到达的 `config_option_update` 并在返回缺少 `model` 时自动合并；若仍缺失模型目录，等待 `DEFAULT_MODEL_CATALOG_WAIT_MS = 2.5 s`（`waitForModelCatalog`），超时仍为空则驱逐破损进程并透明重连 1 次（连续两次为空则清理缓存且不落盘孤儿 binding）。`acquireSession` 遇到 `-32603 CatalogNotReady` / `ServerUnavailable` / `session_busy`（参考 `stablyai/orca`）时延迟 `500 ms` 自动重试 1 次；复用进程若已载入目录但缺少用户新选模型，允许触发最多 1 次退位重连刷新目录（per-session `INCOMPLETE_RECONNECT_COOLDOWN_MS = 60 s` 防风暴）。
 
 ---
 

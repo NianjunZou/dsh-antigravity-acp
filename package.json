@@ -38,6 +38,8 @@
     "locale",
     "docs",
     "icon.svg",
+    "PLUGIN-CONTRACT.md",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],

@@ -10,34 +10,23 @@ updated: 2026-12-29
 
 > 上一篇：[专题五：可观测性与 Client UI](05-observability-and-client-ui.md) ｜ 返回 [主设计文档](../DESIGN.md) ｜ [文档总目录](../README.md)
 
-**状态**：已实施（`active`）。所有设计决策均已落地，按 §7 四批次完成本地安装与核验。
 **涉及模块**：`src/host/config.js`、`src/host/binding-store.js`、`src/host/adapter.js`、`src/host/diagnostics.js`、`src/host/runtime-status.js`、`src/client/index.js`、`docs/DETAIL.md`、`docs/DETAIL.zh.md`、`locale/en.json`、`locale/zh.json`、`tests/*.test.js`
 
-> **已锁定核心决策**
-> 1. **会话级 `agy` 沙箱 → 方案 B（常驻直达）**：在 `conversation.input.left`（`id: 'antigravity-acp-sandbox'`，`order: 5`）常驻轻量开关芯片，紧邻 `完全权限 ⌄` / `Plan` 右侧一键切换；底栏 `● ACP` 会话面板仅在开启时展示只读 `沙箱` 微徽标，不放重复开关。
-> 2. **权限控制彻底收口**：移除插件设置页的 `跳过 agy 权限确认（危险）` UI 开关，完全跟随输入框左下角 DSH `/permission`；设置页仅保留 1 项全局环境开关 `清理代理环境变量`（底层 `Config` Schema 保留旧键兼容手写 YAML）。
-> 3. **零发版本地交付**：保持 `package.json` 版本 `0.4.0-rc.1.3`，分 4 批完成实现、单测、快照、打包与桌面端内置 `pnpm` 安装，由用户在回合结束后 `Cmd+Q` 重开生效。
+> **核心设计决策**
+> 1. **会话级 `agy` 沙箱（方案 B 常驻直达）**：在 `conversation.input.left`（`id: 'antigravity-acp-sandbox'`，`order: 5`）常驻轻量开关芯片，紧邻权限预设右侧一键切换；底栏 `● ACP` 会话面板仅在开启时展示只读 `沙箱` 微徽标，不放重复开关。
+> 2. **权限控制收口**：设置页移除 `跳过 agy 权限确认（危险）` 开关，完全跟随输入框左下角 DSH `/permission`；设置页仅保留 1 项全局环境开关 `清理代理环境变量`（底层 `Config` Schema 保留旧键兼容手写 YAML）。
+> 3. **本地安装与 HMR 保护**：桌面端覆盖安装后通过完整退出重开生效，不在延迟重载窗口期内触发配置写入或跨会话切换。
 
 ---
 
-## 1. 背景与现状痛点
+## 1. 设计背景与约束
 
-在桌面端 `0.4.0-rc.1.3` 实机使用与界面走查中，暴露出四类影响心智清晰度与交互质感的问题：
+本专题解决四类结构性与体验约束：
 
-1. **插件设置与会话权限存在双轨冲突，全局沙箱影响面过大**
-   - [src/host/config.js](../../src/host/config.js) 当前向用户暴露 3 个全局开关：`sandbox`、`stripHostProxyEnv`、`dangerouslySkipPermissions`。
-   - `dangerouslySkipPermissions` 默认开启，但 `#effectiveSessionConfig()` 在用户选择任何受限 DSH `/permission` 预设（`read-only` / `workspace-write` / `auto` / `custom`）或 `approvalPolicy === 'never'` 时已会自动将其撤销；而在 `danger-full-access` 下 `onPermission` 本身也会直接放行。该开关实际仅剩「完全权限下省一次 RPC 往返」的微弱差异，却与输入框左下角原生 `/permission` 控件构成两套相互打架的权限心智。
-   - `sandbox`（`--sandbox` 终端隔离）位于 `RESTART_CONFIG_KEYS`，在全局设置修改一次会重启**所有**活跃 Antigravity 会话，无法按项目/任务差异化控制。
-2. **插件「概述」页过于啰嗦且包含过期信息**
-   - [docs/DETAIL.zh.md](../DETAIL.zh.md) / [docs/DETAIL.md](../DETAIL.md) 将内部实现细节（`lastGoodCatalog`、`20s/120s` 看门狗、`prepareCall`、`withDispatchCompatibleReasoning` 等）直接展示给终端用户，且仍保留已过时的条目（如设置页旧版会话诊断列表、不再准确的 `agy mode` 未暴露说明）。
-   - [locale/zh.json](../../locale/zh.json) / [locale/en.json](../../locale/en.json) 的顶部一句话简介也偏长，在插件列表中容易折行截断。
-3. **对话框上下两行存在信息重复与视觉撞脸**
-   - **双重上下文打架**：底栏 `ComposerStatusPill` 常驻输出 `ACP 上下文 183K/1M (17%)`，紧邻其右侧的原生 `ContextMeter` 又渲染 `○ xx%`，两者表达同一概念。
-   - **圆环语义相反且撞脸**：输入框工具栏 `ComposerQuotaPill` 的圆环代表「**剩余**配额」，底栏 `ContextMeter` 的圆环代表「**已用**上下文」，视觉上高度相似却一正一反。
-   - **常驻低价值噪声**：底栏在正常空闲态仍常驻 `免审批` 等静态文字，挤占窄窗口下的水平空间，且纯文字触发器与原生图标胶囊质感不统一。
-4. **状态浮层与单轮用量浮层文本密度偏高**
-   - `ComposerStatusPill` Popover 将长段说明文案与操作区纵向堆叠，缺乏一目了然的指标分区（Bento 卡片化），用户扫描「当前上下文」与「本会话累计计费」效率低。
-   - `AssistantTurnUsageAction` 弹窗底部的解释段落过长，可压缩为单行精准短注。
+1. **权限单源化与沙箱会话隔离**：[src/host/config.js](../../src/host/config.js) 在插件设置页仅暴露 `stripHostProxyEnv` 一项全局环境开关；`dangerouslySkipPermissions` 保留于 Schema（兼容显式 `cordis.patch.yml` 硬锁）并在受限 DSH `/permission` 预设下自动剥离；`sandbox`（`--sandbox` 终端隔离）支持按会话独立开关与 `BindingStore v1` 持久化，避免修改全局设置连带重启其他活跃会话。
+2. **用户概述一屏化**：[docs/DETAIL.zh.md](../DETAIL.zh.md) / [docs/DETAIL.md](../DETAIL.md) 仅面向终端用户呈现能力、入口与限制，不暴露内部函数名、看门狗秒数或存储细节；[locale/zh.json](../../locale/zh.json) / [locale/en.json](../../locale/en.json) 顶部简介保持单行紧凑表达。
+3. **对话框职责去重与符号区分**：底栏 `ComposerStatusPill` 与原生 `ContextMeter` 严禁重复展示上下文百分比；配额胶囊 `ComposerQuotaPill` 采用细线闪电/计量图标区分「剩余配额」与「已用上下文」；空闲正常态仅显示轻量 `● ACP`，避免常驻噪声文字挤占水平空间。
+4. **面板指标分层**：`ComposerStatusPill` Popover 采用 2 列 Bento 指标卡区分「当前窗口」与「累计计费」；`AssistantTurnUsageAction` 弹窗仅保留单行计费说明短注。
 
 ---
 
@@ -199,7 +188,7 @@ stateDiagram-v2
 4. **前提与已知限制（3–4 条短句）**：
    - 仅支持本机 localhost DSH（`^0.4.0-rc.1`），需预先安装并登录 `agy` CLI；
    - 已开始对话的会话不支持跨供应商强切（请新建会话或通过子智能体委派）；
-   - `agy` 暂不支持原地回退（Rewind），Fork 仅支持从最新轮次切分；
+   - `agy` 不支持原地回退（DSH 回退按钮与 `/rewind`、`/undo` 在 Antigravity ACP 会话下自动禁用），Fork 仅支持从最新轮次切分；
    - 涉及 `agy` 原生工具的权限边界以当前所选 `/permission` 与会话沙箱状态为准。
 
 （`docs/DETAIL.md` 与中文版结构严格一一镜像。）
@@ -208,20 +197,9 @@ stateDiagram-v2
 
 ## 6. 需求四：对话框展示内容精细化 UI/UX 设计
 
-### 6.1 全场景线框图（方案 B 定稿态）
+### 6.1 全场景线框图
 
-**改版前（问题状态）**：
-```text
-┌───────────────────────────────────────────────────────────────────────────┐
-│  输入消息…                                                                 │
-│                                                                           │
-│  [+]  [🛡 完全权限 ⌄]         [○ 5h 27% · 7d 81%] [Orchestrator (Neon) ⌄] [↑] │
-└───────────────────────────────────────────────────────────────────────────┘
-  ◔ 16 轮 20 步 · 133 tok/s   ⛁ 57.5M tok · 缓存命中 94%   ACP 上下文 183K/1M (17%)   ○ 100%
-                                                           ↑ 与右侧重复且圆环撞脸 ↑
-```
-
-**改版后 — 场景 1：新建空白会话（首轮前，预选沙箱关闭）**：
+**场景 1：新建空白会话（首轮前，预选沙箱关闭）**：
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
 │  输入消息…                                                                 │
@@ -231,7 +209,7 @@ stateDiagram-v2
   (底栏空白无冗余)
 ```
 
-**改版后 — 场景 2：已绑定空闲正常态（沙箱已开启）**：
+**场景 2：已绑定空闲正常态（沙箱已开启）**：
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
 │  输入消息…                                                                 │
@@ -241,7 +219,7 @@ stateDiagram-v2
   ◔ 16 轮 20 步 · 133 tok/s   ⛁ 57.5M · 缓存命中 94%   [● ACP]   ○ 17%
 ```
 
-**改版后 — 场景 3：活跃工具运行态（沙箱芯片锁定）**：
+**场景 3：活跃工具运行态（沙箱芯片锁定）**：
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
 │  输入消息…                                                                 │
@@ -251,7 +229,7 @@ stateDiagram-v2
   ◔ 16 轮 20 步 · 133 tok/s   ⛁ 57.5M · 缓存命中 94%   [● 读取文件 · 8s]   ○ 17%
 ```
 
-**改版后 — 场景 4：低配额预警态（≤30% 黄 / ≤10% 红）与错误态**：
+**场景 4：低配额预警态（≤30% 黄 / ≤10% 红）与错误态**：
 ```text
   输入栏右侧:  [⚡ 5h 27% · 7d 81%]          ← 琥珀黄 (--dsw-alias-state-warn-label)
   底栏状态:    [● ACP · ACP_STALL_TIMEOUT]   ← 告警红 (--dsw-alias-state-error-primary)
@@ -286,7 +264,7 @@ stateDiagram-v2
 | **活跃：压缩上下文** | `--dsw-alias-brand-primary` | `压缩中 · {s}s` / `Compacting · {s}s` | `compaction_update` 期间保持反馈 |
 | **活跃：重连自愈** | `--dsw-alias-state-warn-label` | `重连中 · {s}s` / `Reconnecting · {s}s` | 休眠/瞬断自动恢复提示 |
 | **空闲：正常** | `--dsw-alias-state-success-primary`（在线）/ `label-tertiary`（未连接） | `ACP`（仅当 `ContextMeter` 无数据且刚压缩时追加 `· 已压缩`） | 零重复、极低存在感；沙箱状态已由左下角芯片直显 |
-| **空闲：存在提示** | `--dsw-alias-state-warn-label` | `ACP · 缓存目录` / `ACP · 不支持回退` / `ACP · 结果不明` | 仅异常或需注意态才展开短标签（单次仅显示最高优先级 1 条） |
+| **空闲：存在提示** | `--dsw-alias-state-warn-label` | `ACP · 缓存目录` / `ACP · 结果不明` | 仅异常或需注意态才展开短标签（单次仅显示最高优先级 1 条） |
 | **错误态** | `--dsw-alias-state-error-primary` | `ACP · {lastErrorCode}` | 点击直达面板重连/复制诊断 |
 
 #### (3) 「Antigravity 会话面板」Popover（宽度 `340px`，圆角 `--dsw-radius-lg`）
@@ -297,7 +275,7 @@ stateDiagram-v2
 ┌────────────────────────────────────────────────────────┐
 │ Antigravity 会话        [Pro] [默认] [沙箱] [● 在线]    │  ← 顶栏徽标行（沙箱仅开启时只读显示）
 ├────────────────────────────────────────────────────────┤
-│ (仅存在 lastNotice / rewindNotice / error 时显示短横幅) │  ← 条件通知条
+│ (仅存在 lastNotice / error 时显示短横幅)                │  ← 条件通知条
 ├────────────────────────────────────────────────────────┤
 │ ┌────────────────────┐  ┌────────────────────────────┐ │
 │ │ 当前窗口           │  │ 累计计费                   │ │  ← 2 列 Bento 指标卡
@@ -324,61 +302,37 @@ stateDiagram-v2
 
 ---
 
-## 7. 精细化四批次交付与验收方案（零发版本地安装）
+## 7. 验证与本地安装规范
 
-### 7.1 四批次实施路径
+### 7.1 覆盖验证点
+- **Host 契约与会话级沙箱**：覆盖 `BindingStore` 可选 `sandbox`、`sandboxOverrideBySession`、`effectiveSandbox`、`setSessionSandbox()`、`configMismatch`、Fork 继承、`diagnostics` 路由（含无 binding 预选与 `409` 运行中保护）及 `runtime-status` 广播。
+- **Client 对话框与设置收敛**：覆盖 `ComposerSandboxChip` 5 态矩阵、`SettingsSection` 单开关收敛、`ComposerQuotaPill` 配额图标与三段色阶预警、`ComposerStatusPill` 7 态去重与 Bento 面板、以及 `AssistantTurnUsageAction` 单行短注。
+- **用户概述与文档闭环**：校验 `docs/DETAIL*.md`、`locale/*.json` 与 [scripts/check.mjs](../../scripts/check.mjs) 全绿。
 
-| 批次 | 范围与改动文件 | 交付门禁 |
-|---|---|---|
-| **Batch 1：Host 契约与会话级沙箱全链路** | `src/host/binding-store.js`（可选 `sandbox`）、`src/host/adapter.js`（`sandboxOverrideBySession`、`effectiveSandbox`、`setSessionSandbox()`、`configMismatch`、Fork 继承）、`src/host/runtime-status.js`（广播 `sandbox`）、`src/host/diagnostics.js`（`GET` 无 binding 返回 `sandbox`/`canToggleSandbox`、`POST setSandbox` 允许新会话及 `409` 保护） | 新增/更新 `tests/diagnostics.test.js`、`tests/permissions-and-subagents.test.js`、`tests/session-fork.test.js` 全部通过 |
-| **Batch 2：Client 对话框精细重构与设置收敛** | `src/client/index.js`（注册方案 B `ComposerSandboxChip`、精简 `SettingsSection` 为 1 项开关、`ComposerQuotaPill` 配额图标+三段色阶、`ComposerStatusPill` 7 态矩阵去重 + 4 层 Bento 面板 + 沙箱只读徽标、精简 `AssistantTurnUsageAction` 短注、同步双语字典与样式 Token） | 更新 `tests/client-cleanup.test.js` 与 `tests/observability-and-client.test.js` 全覆盖 5 态芯片、7 态底栏、色阶预警、Bento 折叠与设置项数量 |
-| **Batch 3：用户概述瘦身与文档体系闭环** | `docs/DETAIL.zh.md`、`docs/DETAIL.md`、`locale/zh.json`、`locale/en.json`、`package.json`（仅评估/精简 `description`，**版本号严格锁定 `0.4.0-rc.1.3`**）；回填 `docs/DESIGN.md`、`04-*`、`05-*`、`STANDARDS.md`，将本文档 `status` 改为 `active` | `scripts/check.mjs` 链接、隐私路径、locale/detail 体积检查全部零报错 |
-| **Batch 4：零发版本地打包、安装与交付核验** | 按下方 §7.2 流水线执行快照 → `npm run check` → `npm pack` → 桌面端内置 `pnpm` 安装 → 磁盘产物核验 | 输出快照路径、`.tgz` 路径、安装校验结果及回滚命令 |
+### 7.2 本地打包安装与 HMR 窗口期约束
 
-### 7.2 Batch 4 本地打包安装标准流水线
+1. **门禁与打包**：执行 `npm run check && git diff --check` 通过后打包，确认包含 `src/`、`docs/`、`locale/`、`cordis.patch.yml`、`icon.svg`、`package.json` 且不含 `tests/`；安装前保留 DSH profile 配置快照以支持一键回滚。
+2. **生效与 HMR 延迟重载窗口期约束**：外部覆盖安装后只要未重启桌面端，磁盘变更即处于待触发状态；此时任何写入 `cordis.patch.yml` 的操作（如切换模型或思考强度）都会在文件稳定窗口后触发 `reconcileProfile()` 热重载整个插件并执行旧 `adapter.dispose()`，连带终止全部活跃会话（`ACP_DISCONNECTED`）。因此本地覆盖安装完成后 **MUST NOT** 在重启前继续执行会话或切换模型，应立即完全退出并重开桌面端再验收。
 
-1. **自动化门禁**（在插件仓根目录）：
-   - `npm run check && git diff --check`（必须 `CHECK PASSED` 且全量单测 0 fail / 0 skipped）；
-   - 核验 `package.json` 的 `version` 仍为 `0.4.0-rc.1.3`（绝不 `npm publish`、绝不打 tag）。
-2. **拍配置快照**：
-   - 执行 `~/global-workspace/scripts/snapshot-dsh.sh` 并记录快照目录供一键回滚。
-3. **打包本地产物**：
-   - `npm pack --pack-destination <dsh-workspace>/state/local-packs`，重命名附带 `-local-<timestamp>.tgz`；
-   - `tar -tzf` 检查包内容包含全部 `src/`、`docs/`、`locale/`、`cordis.patch.yml`、`icon.svg`、`package.json`，且 **不含** `tests/`。
-4. **使用桌面端内置运行时安装**：
-   - 设置 `DSH_DESKTOP_NODE_EXECUTABLE="/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"` 调用桌面端内置 `node` + `pnpm.mjs v11.28.5` 对 `~/.dsh/profiles/desktop` 执行 `add <local-tgz>`（不修改 `dsh.profile.bundles`，确保供应链策略校验通过）。
-5. **磁盘产物静态核验**：
-   - 对已安装目录执行 `node --check`（`src/host/index.js`、`src/client/index.js` 等关键入口）；
-   - `grep` 核验新符号存在（`antigravity-acp-sandbox`、`setSandbox`、无设置页旧开关残留）；
-   - 校验 `~/.dsh/profiles/desktop/package.json` 合法且 `dsh.profile.bundles` 保留 `@pianner/dsh-antigravity-acp`。
-6. **生效方式**：
-   - **不在活跃回合内强杀宿主进程**（避免中断正在执行的对话回复）；交付后提示用户执行 `Cmd+Q` 完全退出并重新打开 DeepSeek Harness，让 Host ESM 模块与 Client UI 同步加载新版。
-   - **HMR 延迟重载窗口期风险（2026-12-29 事故复盘，MUST 遵守）**：外部覆盖 `node_modules/@pianner/dsh-antigravity-acp` 后，只要未重启桌面端，磁盘变更即处于「待触发」状态；此时任何写入 `cordis.patch.yml` 的操作（如切换模型/思考强度）都会在 Chokidar `awaitWriteFinish` 稳定窗口后触发 `reconcileProfile()`，使宿主热重载整个插件并执行旧 `adapter.dispose()`，**4ms 内连带终止所有活跃会话**（`ACP_DISCONNECTED`）。因此步骤 4 完成后 **MUST NOT** 继续跑其他会话或切换模型/思考强度，应立刻 `Cmd+Q` 重开桌面端再验收；若发现窗口期已触发 HMR，Client UI 仍需刷新窗口或重开以与 Host 同步。
-
-### 7.3 实机端到端验收清单（用户重开桌面端后核对）
+### 7.3 实机验证矩阵
 
 | 编号 | 验收项 | 预期表现 |
 |---|---|---|
-| **1** | 插件「设置」页 | 仅显示 `清理代理环境变量` 1 项开关 + 配额摘要，不再出现 `启用 agy 沙箱` 与 `跳过 agy 权限确认（危险）` |
-| **2** | 插件「概述」页 | 约 1 屏以内，无内部函数名/常量/看门狗秒数/旧设置页诊断描述；插件列表顶部简介单行显示 |
-| **3** | 非 Antigravity 会话隔离 | 切换至 DeepSeek 等非 ACP 模型时，输入框左下角 `沙箱` 芯片、右上配额、底栏 `● ACP` 全部零显示 |
-| **4** | 新会话首轮前沙箱预选 | 空白 Antigravity 会话可点击左下角 `沙箱` 开启（高亮），发首轮后保持开启并写入 binding |
-| **5** | 运行中沙箱锁定 | 回合生成期间 `沙箱` 芯片呈禁用态并提示「回合运行中暂不可切换」，底栏切换为 `● {动作} · {s}s` |
-| **6** | 空闲态沙箱无损切换 | 空闲点击切换 `沙箱` 后，下一轮继续同一 `agySessionId` 对话不丢上下文，且其他会话不受影响 |
-| **7** | 底栏去重与配额区分 | 配额为细线闪电/计量图标（≤30% 黄 / ≤10% 红）；底栏空闲仅 `● ACP`，不再重复出现 `ACP 上下文 ...` 与 `免审批` |
-| **8** | Bento 会话面板与历史校准 | 点开 `● ACP` 显示「当前窗口 / 累计计费」2 列卡片（明细默认折叠、沙箱开启时顶栏显示只读 `沙箱` 微徽标）；旧会话发完 1 轮新消息后右侧 `ContextMeter` 百分比与左卡一致 |
-
-### 7.4 一命令回滚预案
-
-如需退回上一版本（或 npm `0.4.0-rc.1.3`），将 Batch 4 步骤 2 记录的快照目录中 `package.json` 与 `pnpm-lock.yaml` 覆盖回 `~/.dsh/profiles/desktop/`，使用桌面端内置 `node` + `pnpm.mjs` 执行 `install`，再 `Cmd+Q` 重开桌面端即可零损失恢复。
+| **1** | 插件「设置」页 | 仅显示 `清理代理环境变量` 1 项开关 + 配额摘要 |
+| **2** | 插件「概述」页 | 控制在 1 屏以内，无内部函数名/常量/看门狗秒数；列表简介单行显示 |
+| **3** | 非 Antigravity 会话隔离 | 切换至非 ACP 模型时，输入框左下角 `沙箱` 芯片、右上配额、底栏 `● ACP` 全部隐藏 |
+| **4** | 新会话首轮前沙箱预选 | 空白 Antigravity 会话可点击左下角 `沙箱` 开启，发首轮后写入 binding |
+| **5** | 运行中沙箱锁定 | 回合生成期间 `沙箱` 芯片呈禁用态，底栏显示 `● {动作} · {s}s` |
+| **6** | 空闲态沙箱无损切换 | 空闲点击切换 `沙箱` 后，下一轮复用同一 `agySessionId` 恢复上下文且不影响其他会话 |
+| **7** | 底栏去重与配额区分 | 配额为细线图标（≤30% 黄 / ≤10% 红）；底栏空闲仅 `● ACP`，不重复渲染上下文百分比与 `免审批` |
+| **8** | Bento 会话面板与历史校准 | 点开 `● ACP` 显示「当前窗口 / 累计计费」2 列卡片（明细默认折叠、沙箱开启时顶栏显示只读 `沙箱` 微徽标）；旧会话发完 1 轮新消息后右侧 `ContextMeter` 与左卡一致 |
 
 ---
 
-## 8. 已锁定决策记录
+## 8. 架构决策摘要
 
-| 决策项 | 最终结论 | 锁定日期 |
-|---|---|---|
-| 会话级 `agy` 沙箱 UI 放置位置 | **方案 B**：常驻 `conversation.input.left`（`id: 'antigravity-acp-sandbox'`，`order: 5`）；会话面板仅只读展示 `沙箱` 徽标 | 2026-12-29 |
-| `跳过 agy 权限确认（危险）` 去留 | **移除 UI 开关**，完全跟随输入框 DSH `/permission`；保留底层 YAML 键兼容显式 `false` 硬锁 | 2026-12-29 |
-| 插件全局设置页保留项 | 仅保留 `清理代理环境变量`（`stripHostProxyEnv`）1 项 | 2026-12-29 |
-| 交付方式 | 保持 `0.4.0-rc.1.3` 不发版，按 Batch 1–4 完成并本地打包安装到桌面端 profile | 2026-12-29 |
+| 决策项 | 结论 |
+|---|---|
+| 会话级 `agy` 沙箱 UI 放置位置 | **方案 B**：常驻 `conversation.input.left`（`id: 'antigravity-acp-sandbox'`，`order: 5`）；会话面板仅只读展示 `沙箱` 徽标 |
+| `跳过 agy 权限确认（危险）` 去留 | **移除 UI 开关**，完全跟随输入框 DSH `/permission`；保留底层 YAML 键兼容显式 `false` 硬锁 |
+| 插件全局设置页保留项 | 仅保留 `清理代理环境变量`（`stripHostProxyEnv`）1 项 |

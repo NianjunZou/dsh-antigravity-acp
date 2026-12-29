@@ -19,5 +19,5 @@
 
 - 仅支持本机 localhost DSH（`^0.4.0-rc.1`），需预先安装并登录 `agy` CLI；
 - 已开始对话的会话不支持跨供应商强切（请新建会话或通过子智能体委派）；
-- `agy` 暂不支持原地回退（Rewind），Fork 仅支持从最新轮次切分；
+- `agy` 不支持原地回退（DSH 回退按钮与 `/rewind`、`/undo` 在 Antigravity ACP 会话下自动禁用），Fork 仅支持从最新轮次切分；
 - 涉及 `agy` 原生工具的权限边界以当前所选 `/permission` 与会话沙箱状态为准。

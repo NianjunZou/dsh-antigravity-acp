@@ -2,7 +2,7 @@
 
 Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harness `^0.4.0-rc.1`.
 
-专为 **DeepSeek Harness (DSH)** 打造的 **`agy acp` 专精轻量插件（`v0.4.0-rc.1.3`）**：通过官方 `agy acp`（JSON-RPC stdio）复用本机登录态与原生工具/技能，提供非阻塞 SWR 模型目录、合盖休眠自愈与双段看门狗、DSH 0.4 多目录工作区（`additionalDirectories`）与文件附件透传（`resource_link`）、DSH 原生 `/permission` 动态权限裁决、DSH fork 到 agy `session/fork` 的会话分叉、优雅 `session/close` 回收、agy 原生命令目录与计划只读卡片、默认开启（可关）的 `--dangerously-skip-permissions` agy 免审批、One-Context 全模型 `dsh_subagents` 桥（Eager 预加载 + ACP `_meta.antigravity.systemPrompt.append` 引导，保留 Orchestrator 原生编排）、SWR 配额胶囊、零侵入运行态/真实用量统计，以及思考分段、原生质感工具行与容错时间线交错呈现。
+专为 **DeepSeek Harness (DSH)** 打造的 **`agy acp` 专用适配器（`v0.4.0-rc.1.3`，不做通用 ACP 客户端）**：通过官方 `agy acp`（JSON-RPC stdio）复用本机登录态与原生工具/技能，提供非阻塞 SWR 模型目录、冷启动空目录缓冲等待与 1× 透明重连、`CatalogNotReady` 瞬时错误自动重试、合盖休眠自愈与分级看门狗（120s 控制面 / 180s 首包 / 300s 流式 / 600s 内部工具与压缩活跃期）、无条件回环 `NO_PROXY`（规避 macOS 系统代理劫持 MCP 桥）、DSH 0.4 多目录工作区（`additionalDirectories`）与文件附件透传（`resource_link`）、DSH 原生 `/permission` 动态权限裁决与输入框会话级沙箱芯片、跨家族切模前置锁定与 Rewind 禁用防护、DSH fork 到 agy `session/fork` 的会话分叉、优雅 `session/close` 回收、`agy` 原生命令目录与计划只读卡片、One-Context 全模型 `dsh_subagents` 桥（工具级 `alwaysLoad` + `_meta.antigravity.eagerMcpServers` + `systemPrompt.append`，保留 Orchestrator 原生编排）、SWR 配额胶囊、单轮合并真实用量统计、带内 `⚠` 伪 `end_turn` 报错拦截、终态全量工具与桥接审计记录（`tool-detail` / `bridge-call`）及跨会话只读审查工具，以及思考分段与容错时间线交错呈现。
 
 ## 版本与 DSH 兼容
 
@@ -30,6 +30,9 @@ Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harnes
 ## Documentation
 
 - Developer & AI Agent Guide: [AGENTS.md](AGENTS.md)
+- Plugin Contract: [PLUGIN-CONTRACT.md](PLUGIN-CONTRACT.md)
+- Contributing Guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Security Policy: [SECURITY.md](SECURITY.md)
 - Documentation Map: [docs/README.md](docs/README.md)
 - Master System Design Document: [docs/DESIGN.md](docs/DESIGN.md)
   - [01 — Protocol, Sleep-Wake Self-Heal & Watchdog](docs/design/01-protocol-and-lifecycle.md)
@@ -37,6 +40,7 @@ Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harnes
   - [03 — SWR Model Catalog, Effort Tolerance & Family Guard](docs/design/03-catalog-and-model-routing.md)
   - [04 — DSH Permissions, Loopback MCP Bridges & Orchestrator](docs/design/04-permissions-and-mcp-bridges.md)
   - [05 — Observability, Bounded Activity Snapshots & Zero-Intrusion UI](docs/design/05-observability-and-client-ui.md)
+  - [06 — Composer UX, Session Sandbox & Config Simplification](docs/design/06-composer-ux-and-config-simplification.md)
 - Host & ACP External Contracts: [docs/CONTRACTS.md](docs/CONTRACTS.md)
 - Engineering Compliance & Upgrade Standards: [docs/STANDARDS.md](docs/STANDARDS.md)
 - Plugin Manager Details: [docs/DETAIL.md](docs/DETAIL.md) / [docs/DETAIL.zh.md](docs/DETAIL.zh.md)
@@ -44,8 +48,16 @@ Native Google Antigravity CLI (`agy acp`) integration bundle for DeepSeek Harnes
 
 ## Acknowledgements
 
-- Primary architectural reference: [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT License) — native append-only ACP session lifecycle, dual usage projections, streaming `file://` link rewriter, and scoped `/compact`.
-- Ecosystem references: [`@zaimokuza/dsh-acp-adapter`](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter), [`dsh-bundle-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp), and `dsh-connect-workbuddy` — see [docs/DESIGN.md](docs/DESIGN.md).
+- **DSH Plugin & Architecture Lineage**:
+  - [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native) (MIT License) — native append-only ACP session lifecycle, dual usage projections, streaming `file://` link rewriter, and scoped `/compact`.
+  - [`@zaimokuza/dsh-acp-adapter`](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter), [`dsh-bundle-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp), and `dsh-connect-workbuddy` — DSH ecosystem integration patterns; see [docs/DESIGN.md](docs/DESIGN.md).
+- **`agy`-Dedicated ACP Ecosystem References**:
+  - [`zacbemis/pi-antigravity-acp-provider`](https://github.com/zacbemis/pi-antigravity-acp-provider) — `120s` control RPC deadlines, progress-driven prompt watchdogs, and unconditional loopback `NO_PROXY`/`no_proxy` (`localhost,127.0.0.1,::1`) protection against macOS OS-level proxy discovery.
+  - [`stablyai/orca`](https://github.com/stablyai/orca) — `-32603` temporary retry detection (`CatalogNotReady`/`ServerUnavailable`/`session_busy`), lost-model detection (`MODEL_PLACEHOLDER_*`), media-budget / corrupted-thought-signature handling, and blank-line-safe in-band `⚠` pseudo-`end_turn` failure interception.
+  - [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code) — `_meta.antigravity.eagerMcpServers` negotiation (`agy >= 1.5.26`) and disk/database-full (`ACP_STORAGE_FULL`) failure diagnostics.
+  - [`weijiafu14/dsh-agy-native`](https://github.com/weijiafu14/dsh-agy-native) & [`SenCha930511/omp-antigravity-acp-provider`](https://github.com/SenCha930511/omp-antigravity-acp-provider) — in-band `⚠ API error (attempt 1)` immediate circuit-breaking, transient stream-interruption noise filtering, and explicit quota vs. transient 429 rate-limit separation.
+  - [`zed-industries/zed`](https://github.com/zed-industries/zed) & [Agent Client Protocol](https://agentclientprotocol.com) — reactive `config_option_update` syncing and patient long-thinking turn cancellation semantics.
+  - Per-file attribution details are documented in [docs/design/01-protocol-and-lifecycle.md](docs/design/01-protocol-and-lifecycle.md).
 
 ## Verification
 

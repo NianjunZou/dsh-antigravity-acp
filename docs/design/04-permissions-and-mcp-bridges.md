@@ -49,19 +49,19 @@ updated: 2026-12-29
 - **白名单分组（`TOOL_GROUP_MATCHERS`）**：
   - 交互呈现：`render_ui`、`validate_dsh_ui`、`present`
   - 目标与任务树：`timeline_*`、`create_goal`、`update_goal`、`get_goal`
-  - 会话检索：`session_*`
+  - 会话与轨迹检索：`session_*`、`antigravity_*`
   - IDE 与调度诊断：`openidea`、`cordis_inspect`、`plugin_manager`、`schedule_*`、`mcp__playwright__load_tools`
 - **永久屏蔽清单（`PERMANENT_BLOCKLIST`）**：
   - 与 `agy` 原生重叠：`read` / `write` / `edit` / `apply_patch` / `read_image` / `glob` / `grep` / `bash` / `terminal_*` / `web_search` / `web_fetch` / `skill`
   - 与 `dsh_subagents` 重叠或破坏边界：`subagent` / `subagent_fork` / `list_subagent_routes` / `delegate_with_choice` / `list_agents` / `send_message` / `wait_agent` / `enter_worktree` / `exit_worktree` / `run_code`
-- **边界保护**：检测到 PTC 根（仅含 `run_code`）自动返回空工具集；工具目录总字节上限 `16 KiB`；单结果截断 `32 KiB`；单调用软超时 `165 s`；暴露 `activeCallCount` 供看门狗暂停保护；所有工具执行仍经过 DSH 自身 `ctx.tools.execute` 审批与沙箱管线。
+- **边界保护与桥接审计**：检测到 PTC 根（仅含 `run_code`）自动返回空工具集；工具目录总字节上限 `16 KiB`；单结果截断 `32 KiB`；单调用软超时 `165 s`；暴露 `activeCallCount` 供看门狗暂停保护；所有工具执行仍经过 DSH 自身 `ctx.tools.execute` 审批与沙箱管线，并经 `onAudit` 写入 `plugin:antigravity-acp/bridge-call`（脱敏入参、结果摘要与耗时）。
 - **Timeline 协同（Eager 核心工具 + 静态指引）**：当非子代理会话的 DSH 工具列表同时暴露 `timeline_tree` 与 `timeline_tasks`（启用 `@deepseek-ai/dsh-timeline`）时，`timeline_tree`、`timeline_tasks`、`timeline_pull` 在 `tools/list` 中携带 `_meta: { 'antigravity/alwaysLoad': true }`（约 `2.7 KiB`，其余工具包括 `timeline_read`、`timeline_reply`、`render_ui` 仍保持 Lazy 以控制常驻上下文），同时 `openDshToolBridge` 导出静态 `DSH_TIMELINE_SYSTEM_PROMPT_APPEND` 并在 MCP `initialize` `instructions` 中补充引导，经 `NativeAcpSession.start()` 合并注入 `_meta.antigravity.systemPrompt.append`（同时覆盖普通模型与 Orchestrator 模型）。
 
 ### 2.2 `dsh_subagents`：单一 DSH One-Context 子代理桥（`subagent-bridge.js`）
-- 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`；4 个工具在 `tools/list` 中统一携带 `_meta: { 'antigravity/alwaysLoad': true }`（总 schema ~2 KiB），使 `mcp_dsh_subagents_*` 直接进入 `agy` 顶层工具声明，与内置 `invoke_subagent` 平级可见并省去每轮额外 `read_file` 读 schema 的往返消耗（`dsh_tools` 仍保持默认 Lazy 加载以避免大目录常驻上下文消耗额度）。
+- 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`；4 个工具在 `tools/list` 中统一携带 `_meta: { 'antigravity/alwaysLoad': true }`（总 schema ~2 KiB），同时当 `agy >= 1.5.26` 时在 `session/new` / `resume` / `load` / `fork` 携带 `_meta.antigravity.eagerMcpServers: ['dsh_subagents']`（参考 [pingdotgg/t3code](https://github.com/pingdotgg/t3code) 的 `AntigravityAcpSupport.ts`），使 `mcp_dsh_subagents_*` 直接进入 `agy` 顶层工具声明，与内置 `invoke_subagent` 平级可见并省去每轮额外 `read_file` 或 `call_mcp_tool` 懒加载往返消耗（`dsh_tools` 仍仅对 3 个 Timeline 工具附加 `alwaysLoad`，避免大目录常驻上下文消耗额度）。
 - **ACP 系统提示词级 One-Context 约束**：当 `agy acp` 在 `initialize` 中声明 `agentCapabilities._meta.antigravity.systemPrompt.append === true` 且本会话已挂载 `dsh_subagents`（仅非 Orchestrator 模型）时，`NativeAcpSession.start()` 自动将 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` 经 `session/new` / `session/resume` / `session/load` / `session/fork` 的 `_meta.antigravity.systemPrompt.append` 注入系统提示词，并配合 MCP `instructions` 明确要求所有子代理委派一律使用 `mcp_dsh_subagents_start_subagent`（无论派发给 `dsf-1214` 等跨家族模型还是 `antigravity-acp/gemini-4-hydrogen` 等同家族低成本模型），禁止误调黑盒且高额度消耗的 `agy` 内置 `invoke_subagent` / `define_subagent` / `manage_subagents` / `run_workflow` / `swarm`，且不盲目为简单单轮读写拆分 subagent。
 - **物理拦截边界**：`agy` 官方权限模型（`session/request_permission`）不覆盖 `invoke_subagent`。若用户在极端场景需要物理级硬阻断，可自行在用户级 `~/.gemini/config/hooks.json` 或仓库级 `.agents/hooks.json` 配置 `PreToolUse` hook；插件遵循零侵入原则，不静默修改外部 `hooks.json`（避免影响 Orchestrator 与独立终端 `agy`）。
-- `subagentRecordsBySession` 在 Adapter 级别跨进程重连保留，重连不丢失子代理句柄；`settle()` 自动读取子代理绑定中的 `lastSummary` 作为 `executionSummary` 回传给主代理；同样暴露 `activeCallCount` 保护看门狗。
+- `subagentRecordsBySession` 在 Adapter 级别跨进程重连保留，重连不丢失子代理句柄；`settle()` 自动读取子代理绑定中的 `lastSummary` 作为 `executionSummary` 回传给主代理；同样暴露 `activeCallCount` 保护看门狗，并经 `onAudit` 写入 `plugin:antigravity-acp/bridge-call` 审计记录。
 
 ---
 

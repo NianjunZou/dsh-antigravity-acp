@@ -4,7 +4,7 @@ title: '@pianner/dsh-antigravity-acp 系统设计文档'
 status: active
 version: 0.4.0-rc.1.3
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
-upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4, @agentclientprotocol/sdk@2.9.1)'
+upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-29
 ---
 
@@ -34,6 +34,10 @@ DeepSeek Harness（DSH）的主对话运行时以无状态模型流接口 `LlmAd
 - **NG4 — 不桥接 DSH Agent Teams 任务板**：不暴露 `team_task_*` 或原生 `subagent` / `subagent_fork` 给 `agy`；会话内多智能体编排由 `agy` 原生 Orchestrator（`invoke_subagent`）承担，跨家族委派由单一 `dsh_subagents` 桥承担。
 - **NG5 — 不支持非本机远端宿主部署**：进程拉起、回环 MCP 桥与诊断/配额路由严格限定在 localhost 环境。
 
+### 1.3 外部参考来源（References）
+- **DSH 插件与架构谱系**：主要工程基线参考 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT），并参考 [`@zaimokuza/dsh-acp-adapter`](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter)、[`dsh-bundle-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp) 与 `dsh-connect-workbuddy` 的 DSH 宿主接入范式。
+- **`agy` 专用 ACP 生态实践**：`120s` 控制面超时、进展看门狗与无条件回环 `NO_PROXY`（含 `::1`）参考 [`zacbemis/pi-antigravity-acp-provider`](https://github.com/zacbemis/pi-antigravity-acp-provider)；`-32603` 瞬时错误重试、丢失模型与带内 `⚠` 伪 `end_turn` 拦截参考 [`stablyai/orca`](https://github.com/stablyai/orca)、[`weijiafu14/dsh-agy-native`](https://github.com/weijiafu14/dsh-agy-native) 与 [`SenCha930511/omp-antigravity-acp-provider`](https://github.com/SenCha930511/omp-antigravity-acp-provider)；`_meta.antigravity.eagerMcpServers` 与磁盘满归因参考 [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code)；长思考取消与 `config_option_update` 语义参考 [`zed-industries/zed`](https://github.com/zed-industries/zed)。具体源码文件与采纳细节见 [专题一](design/01-protocol-and-lifecycle.md)。
+
 ---
 
 ## 2. 系统全景架构与模块拓扑
@@ -57,22 +61,25 @@ flowchart LR
     ADAPTER["AntigravityAcpAdapter<br/>SWR Catalog · Session Pool · 2-Phase Cursor"]
     GUARD["ModelFamilyGuard<br/>Thin agent/pre-step Lock"]
     BSTORE["BindingStore<br/>bindings · windows · quota · catalog"]
-    SESSION["NativeAcpSession<br/>2-Stage Watchdog · Permission · Snapshots"]
+    SESSION["NativeAcpSession<br/>2-Stage Watchdog · Permission · Tool Detail"]
     PROC["AcpProcess<br/>stdio JSON-RPC · Stderr Ring · Bounded Kill"]
     MCP1["dsh_tools MCP Bridge (127.0.0.1)"]
     MCP2["dsh_subagents MCP Bridge (127.0.0.1; non-Orchestrator)"]
+    INSPECT["Cross-Session Inspect Tools + redact.js"]
     CTRL["RuntimeStatus · Diagnostics · Quota · LegacyTakeover · /compact"]
   end
 
-  subgraph AGY["Official Local CLI (agy >=1.5.28, verified 1.6.4)"]
+  subgraph AGY["Official Local CLI (agy >=1.5.28, verified 1.6.5)"]
     AGYACP["agy acp (1 process / active session)"]
     AGYUSAGE["agy usage --json"]
   end
 
   subgraph CLIENT["Client Extension (src/client/index.js)"]
+    LOCK["input.dock: Family Lock & Rewind Guard"]
+    SANDBOX["input.left: Sandbox Chip"]
     DOCK["composer.dock: Status Pill"]
-    RING["input.right: Quota Ring"]
-    TURN["assistant-actions: Turn Usage"]
+    RING["input.right: Quota Bolt"]
+    TURN["assistant-actions: Unified Turn Usage"]
     NODES["chat.node (own keys): tool-activity · plan · commands · model-switch"]
     INTERLEAVE["conversation.view/flow: Defensive Timeline Interleaver (fail-open)"]
     SET["plugins.bundle.config + shell.overlay"]
@@ -88,6 +95,7 @@ flowchart LR
   SESSION --> PERM
   SESSION --> MCP1
   SESSION -->|"ordinary models only"| MCP2 --> SUB
+  ADAPTER --> INSPECT
   CTRL --> ADAPTER
   CTRL --> AGYUSAGE
   FETCH <--> CTRL
@@ -100,30 +108,31 @@ flowchart LR
 |---|---|---|
 | `src/host/index.js` | Cordis 具名导出入口（`name` / `inject` / `Config` / `apply`）、路由注册、串行有界 teardown | 总览 / 专题一 |
 | `src/host/config.js` | Schemastery `.volatile()` 配置（3 项开关）与全链路超时常量 | 专题一 / 专题四 |
-| `src/host/acp-process.js` | `agy acp` 子进程封装、双轨断连、`additionalDirectories` / `_meta.antigravity.systemPrompt.append` / `session/close` / `fork` / `list`、8 KiB `stderr` 环形缓冲、`forceTerminate()` | [专题一](design/01-protocol-and-lifecycle.md) |
+| `src/host/acp-process.js` | `agy acp` 子进程封装、双轨断连、无条件回环 `NO_PROXY`、`additionalDirectories` / `_meta.antigravity`（`systemPrompt.append` + `eagerMcpServers`） / `session/close` / `fork` / `list`、8 KiB `stderr` 环形缓冲、`forceTerminate()` | [专题一](design/01-protocol-and-lifecycle.md) |
 | `src/host/native-session.js` | 单会话状态机、双段看门狗、统一回合生命周期（`prompt`/`compact`）、`loadSession` 回放门禁、两步切模、优雅 `session/close` | [专题一](design/01-protocol-and-lifecycle.md) |
 | `src/host/permission-policy.js` | DSH 权限预设与审批裁决矩阵（`evaluatePermissionRequest` / 占位过滤 / 审计回调） | [专题四](design/04-permissions-and-mcp-bridges.md) |
 | `src/host/elicitation-bridge.js` | ACP `elicitation/create` (`form`) 与 DSH `ctx.userQuestions.ask()` 双向桥接（单/多选、布尔、数值、文本、确认） | [专题四](design/04-permissions-and-mcp-bridges.md) |
 | `src/host/dynamic-commands.js` | 按会话将 `agy` `available_commands_update` 动态注册进 `agent.ctx.commands`（跳过保留/冲突命令） | [专题五](design/05-observability-and-client-ui.md) |
-| `src/host/errors.js` | 标准化错误码表（`-32000` / `-32002` / 网络代理 / 超时归因） | [专题一](design/01-protocol-and-lifecycle.md) |
+| `src/host/errors.js` & `redact.js` | `agy` 专用错误码表（`-32000` / `-32002` / `-32603 CatalogNotReady` & `session_busy` / 磁盘满 `ACP_STORAGE_FULL` / 明确额度耗尽 `ACP_QUOTA_EXCEEDED` / `429`/`5xx`/`UNAVAILABLE` / `ACP_DISPOSED` / `ACP_REWIND_UNSUPPORTED` / 脱敏 `stderr`）、带内 `⚠` 伪 `end_turn` 拦截器（`ACP_MEDIA_BUDGET_EXCEEDED` / `ACP_CORRUPTED_THOUGHT_SIGNATURE` 等）与共享脱敏裁剪工具 | [专题一](design/01-protocol-and-lifecycle.md) |
 | `src/host/binding-store.js` | `dsh-storage-domain` 四表持久化、宽容 Zod Schema、进程级 `storageGate` | [专题二](design/02-session-cursor-and-recovery.md) |
-| `src/host/adapter.js` | `LlmAdapter` 主干、进程池与休眠探测、多目录同步、阶段化 `streamWithConfig`（两阶段游标与透明自愈）、防御性日志记录 | [专题二](design/02-session-cursor-and-recovery.md) / [专题三](design/03-catalog-and-model-routing.md) |
-| `src/host/catalog-manager.js` | SWR 模型目录缓存（内存+磁盘）、后台单飞探活、2.5s 冷启动上界与模型上下文窗口管理 | [专题三](design/03-catalog-and-model-routing.md) |
-| `src/host/model-utils.js` | 消息边界定位（`MessageId` + `compact-checkpoint`）、Rewind 重锚、图片 + `FileBlock` (`resource_link`) 编码、Usage 归一化与 `scaleUsageToContextWindow()` | [专题二](design/02-session-cursor-and-recovery.md) |
+| `src/host/adapter.js` | `LlmAdapter` 主干、进程池（默认上限 `12`）与休眠探测、多目录同步、阶段化 `streamWithConfig`（两阶段游标、Rewind fail-closed 拦截与透明自愈）、防御性日志记录 | [专题二](design/02-session-cursor-and-recovery.md) / [专题三](design/03-catalog-and-model-routing.md) |
+| `src/host/catalog-manager.js` | SWR 模型目录缓存（内存+磁盘）、后台单飞探活、2.5s 冷启动上界与模型上下文窗口管理（覆盖 `-vision` 路由） | [专题三](design/03-catalog-and-model-routing.md) |
+| `src/host/model-utils.js` | 消息边界定位（`MessageId` + `compact-checkpoint`）、Rewind 标记检测、图片 + `FileBlock` (`resource_link`) 编码、Usage 归一化与 `scaleUsageToContextWindow()` | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/fork-source.js` & `fork-resolver.js` | DSH fork 继承前缀解析、多候选消歧与最新切点门禁 | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/agy-state.js` | `HOME` / `XDG_DATA_HOME` / `XDG_CONFIG_HOME` 快照与目录恢复覆盖 | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/legacy-takeover.js` | 只读扫描 `@zaimokuza/dsh-acp-adapter` `sidecar.sqlite` 并经用户确认后接管 | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/catalog.js` | `availableModels` 精确逐模型建档、`none/low/medium/high/xhigh/max` 映射与 `prepareCall` 宽容集 | [专题三](design/03-catalog-and-model-routing.md) |
 | `src/host/model-family-guard.js` | 极薄 `agent/pre-step` 跨家族锁与 `acp-*antigravity*` 旧源识别 | [专题三](design/03-catalog-and-model-routing.md) |
 | `src/host/loopback-mcp-server.js` | 共享本地回环 HTTP JSON-RPC MCP 传输基座（`127.0.0.1:0`、Bearer `timingSafeEqual` 鉴权、并发限制、`beginPrompt`/`close`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
-| `src/host/dsh-tool-bridge.js` | 精选非重叠 DSH 工具桥（白名单分组 + 永久屏蔽清单，复用 `loopback-mcp-server.js`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
-| `src/host/subagent-bridge.js` | 全模型跨家族/同家族 One-Context 子代理桥（Eager `alwaysLoad` + `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` + `executionSummary` 回传；仅非 Orchestrator 挂载，复用 `loopback-mcp-server.js`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
-| `src/host/compact-command.js` | 按会话注册的 `/compact [focus]` 透传与看门狗保护 | [专题五](design/05-observability-and-client-ui.md) |
+| `src/host/dsh-tool-bridge.js` | 精选非重叠 DSH 工具桥（白名单分组含 `antigravity_*`、永久屏蔽清单、宿主桥接调用审计 `bridge-call`，复用 `loopback-mcp-server.js`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
+| `src/host/subagent-bridge.js` | 全模型跨家族/同家族 One-Context 子代理桥（`alwaysLoad` + `eagerMcpServer` + `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` + `executionSummary` + `bridge-call` 审计；仅非 Orchestrator 挂载，复用 `loopback-mcp-server.js`） | [专题四](design/04-permissions-and-mcp-bridges.md) |
+| `src/host/compact-command.js` | 按会话注册的 `/compact [focus]` 透传（覆盖 `-vision` 与全模型优先级，含 `{ global: true }` 遮蔽原生命令）与看门狗保护 | [专题五](design/05-observability-and-client-ui.md) |
 | `src/host/process-updates.js` & `event-mapper.js` | `interaction_<hex8>` 过滤、按新工具调用切分 `reasoning`/`text` 块与 `contentIndex` 追踪、`file://` 链接改写、`<= 2 KiB` `lastSummary` | [专题五](design/05-observability-and-client-ui.md) |
-| `src/host/tool-activity.js` & `acp-snapshots.js` | 有界只读快照（工具活动 ≤ 4 KiB 含稳定 `contentIndex` 与 `CommandLine`/`Path`/`cwd` 摘要、命令目录 ≤ 16 KiB、按轮隔离的 Plan） | [专题五](design/05-observability-and-client-ui.md) |
-| `src/host/usage-projection.js` | 单轮真实用量投影（`antigravityAcpTurnUsage`） | [专题五](design/05-observability-and-client-ui.md) |
-| `src/host/runtime-status.js`、`diagnostics.js`、`quota-service.js` | 基于 `ctx.connection.fetch` 的 `/status`（JSON/NDJSON）、`/diagnostics`（支持 `?sessionId=<id>` 单会话查询）与 `/quota`（SWR） | [专题五](design/05-observability-and-client-ui.md) |
-| `src/client/index.js` | 零内部依赖的单文件 Web/Desktop 扩展（槽位、原生质感工具行、统一字号层级卡片、容错时间线交错投影、上下文/计费与当前会话诊断浮层、主题令牌、国际化、确认弹窗与插件页配置表单） | [专题五](design/05-observability-and-client-ui.md) |
+| `src/host/tool-activity.js` & `acp-snapshots.js` | 有界只读快照（轻量 `tool-activity` ≤ 4 KiB、终态详尽 `tool-detail` ≤ 32 KiB 含脱敏入参/出参/Diff 及活跃工具看门狗查询、`bridge-call` ≤ 16 KiB、命令目录 ≤ 16 KiB、按轮隔离 Plan） | [专题五](design/05-observability-and-client-ui.md) |
+| `src/host/session-inspect-tools.js` | 同 workspace 鉴权的跨会话只读检查工具（`antigravity_session_list` / `antigravity_session_trace` / `antigravity_tool_call_read`）与轨迹折叠器 | [专题五](design/05-observability-and-client-ui.md) |
+| `src/host/usage-projection.js` | 单轮与会话累计真实用量投影（`antigravityAcpTurnUsage` `stateVersion: 2`） | [专题五](design/05-observability-and-client-ui.md) |
+| `src/host/runtime-status.js`、`diagnostics.js`、`quota-service.js` | 基于 `ctx.connection.fetch` 的 `/status`（JSON/NDJSON）、`/diagnostics`（支持 `?sessionId=<id>` 及 `&includeTrace=1`）与 `/quota`（SWR） | [专题五](design/05-observability-and-client-ui.md) |
+| `src/client/index.js` | 零内部依赖的单文件 Web/Desktop 扩展（跨家族发送前锁定、ACP 会话 Rewind 禁用接管、合并单轮真实用量胶囊、隐藏启动命令卡片、原生质感工具行、容错时间线交错投影、诊断与沙箱芯片、插件页配置表单） | [专题五](design/05-observability-and-client-ui.md) |
 
 ---
 
@@ -145,8 +154,8 @@ flowchart LR
 
 每个核心关键机制的详细设计、状态机、数据结构与边界行为矩阵见以下独立专题章节：
 
-1. **[专题一：ACP 协议连接、休眠自愈、看门狗与有界生命周期](design/01-protocol-and-lifecycle.md)** — 进程隔离、时钟跳变探测、20s/120s 双段看门狗与暂停保护、零副作用透明重连、有界 `session/close` 与 `forceTerminate()`、错误归因矩阵。
-2. **[专题二：去指纹存储、两阶段游标、多目录/附件、Fork/Rewind 与旧会话接管](design/02-session-cursor-and-recovery.md)** — `BindingStore` 宽容 Schema 与 `storageGate`、`MessageId`/`compact-checkpoint` 边界解析、DSH 0.4 `additionalDirectories` 与 `FileBlock` (`resource_link`)、`session/fork` 切点保护、DSH rewind 语义、旧 `sidecar.sqlite` 只读接管。
+1. **[专题一：ACP 协议连接、休眠自愈、看门狗与有界生命周期](design/01-protocol-and-lifecycle.md)** — 进程隔离、无条件回环 `NO_PROXY`、时钟跳变探测、120s 控制面与 180s/300s（工具/压缩期 600s）双段看门狗、零副作用/瞬时错误透明重连、有界 `session/close` 与 `forceTerminate()`、`agy` 专用错误与带内 `⚠` 归因矩阵。
+2. **[专题二：去指纹存储、两阶段游标、多目录/附件、Fork/Rewind 与旧会话接管](design/02-session-cursor-and-recovery.md)** — `BindingStore` 宽容 Schema 与 `storageGate`、`MessageId`/`compact-checkpoint` 边界解析、DSH 0.4 `additionalDirectories` 与 `FileBlock` (`resource_link`)、`session/fork` 切点保护、DSH rewind 禁用与 fail-closed 拦截、旧 `sidecar.sqlite` 只读接管。
 3. **[专题三：SWR 非阻塞模型目录、思考档位容错与跨家族守卫](design/03-catalog-and-model-routing.md)** — 三级目录缓存与 2.5s 冷启动上界、逐模型 `availableModels` 建档与 `none..max` 降级梯子、`prepareCall` 防吞消息机制、极薄 `agent/pre-step` 守卫。
 4. **[专题四：DSH 权限裁决矩阵、回环 MCP 桥与 Orchestrator 原生编排](design/04-permissions-and-mcp-bridges.md)** — `dangerouslySkipPermissions` 与受限 `/permission` 自动降级、4 档预设裁决优先级、`dsh_tools` 永久屏蔽表与 Timeline Eager/静态 `systemPromptAppend` 协同、`timeline-priority` 通知透传，以及 `dsh_subagents` 按模型动态门控。
 5. **[专题五：真实用量解耦、有界工具活动快照、流式状态与零侵入 Client UI](design/05-observability-and-client-ui.md)** — `billedUsage` 单发、`antigravityAcpTurnUsage` 投影、`ToolActivityTracker` 4 KiB 裁剪、Plan/Commands 快照、`/status` NDJSON、`/quota` SWR、`/diagnostics` 与 Client 槽位规范。
@@ -190,7 +199,7 @@ flowchart LR
 ### 8.1 自动化门禁（`npm run check`）
 每次改动 **MUST** 通过 `npm run check`（`node scripts/check.mjs && npm test`）：
 1. **静态守卫（`scripts/check.mjs`）**：校验 `package.json`、`cordis.patch.yml`、Client 模块 ID 与零原生槽位覆盖、禁止 `dsh-client-*` 内部依赖、`appendPluginRecord` 单点限定、文档完整与本地链接有效性、本机绝对路径防泄漏及全量 JS 语法检查。
-2. **单元测试矩阵（`tests/*.test.js`，158 用例）**：覆盖存储与游标恢复、休眠/看门狗/热重载生命周期、SWR 目录与冷却、权限矩阵与会话级沙箱、Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` 与 `dsh_subagents` Eager 预加载、`session/fork` 与切点保护、多目录 `additionalDirectories` 与 `session/close`、`FileBlock` `resource_link` 与 `none/max` 档位、分段思考/时间线交错投影与原生视觉卡片、设置收敛与对话框 5/7 态矩阵、旧会话接管、诊断恢复与 Client 卸载清理。
+2. **单元测试矩阵（`tests/*.test.js`，179 用例）**：覆盖存储与游标恢复、休眠/看门狗（含活跃内部工具与压缩期放宽）/热重载生命周期、SWR 目录与冷启动空目录自愈、无条件回环 `NO_PROXY`、权限矩阵与会话级沙箱、Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` / `eagerMcpServers` 与 `dsh_subagents` Eager 预加载、`agy` 专用带内 `⚠` 伪 `end_turn` 拦截与 `-32603 CatalogNotReady` 重试、`session/fork` 与切点保护、DSH rewind Client 接管禁行与 Host `ACP_REWIND_UNSUPPORTED` 拦截、`FileBlock` `resource_link` 与 `none/max` 档位、分段思考/时间线交错投影、跨家族发送前锁定、单轮计费合并、`tool-detail` / `bridge-call` 审计与跨会话只读检查工具、旧会话接管、诊断恢复与 Client 卸载清理。
 
 ### 8.2 实机与集成验收
 - **真机协议 E2E（opt-in）**：`AGY_LIVE_E2E=1 node scripts/e2e-live.mjs`（连接本机真实 `agy acp` 验证建会话、目录发现、fork、`session/list`、`session/close`）。

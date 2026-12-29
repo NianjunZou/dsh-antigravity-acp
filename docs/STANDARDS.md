@@ -4,7 +4,7 @@ title: '研发合规基线与迭代升级规范'
 status: active
 version: 0.4.0-rc.1.3
 target_host: 'DeepSeek Harness ^0.4.0-rc.1'
-upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4)'
+upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5)'
 updated: 2026-12-29
 ---
 
@@ -19,7 +19,7 @@ updated: 2026-12-29
 ## 1. DSH 插件规范合规基线
 
 ### 1.1 硬性合规要求
-1. **声明面最小化**：Host 根 `inject` 仅包含 6 个硬依赖（`llm`、`subprocess`、`workingDirectory`、`storageDomain`、`approval`、`agents`）；所有可选服务均经 `ctx.get?.(...)` 或独立 `ctx.inject([...])` 延迟获取。Client 根 `inject` 仅含 `['slots', 'locale', 'configForms', 'uiConversation']`。
+1. **声明面最小化**：Host 根 `inject` 仅包含 6 个硬依赖（`llm`、`subprocess`、`workingDirectory`、`storageDomain`、`approval`、`agents`）；所有可选服务（`tools`、`sessionQuery`、`sessionProjections`、`connection`、`permissionPresets` 等）均经 `ctx.get?.(...)` 或独立 `ctx.inject([...])` 延迟获取。Client 根 `inject` 仅含 `['slots', 'locale', 'configForms', 'uiConversation']`（可选 `dshRewind` 亦走 `ctx.inject(['dshRewind'], ...)` 延迟观测）。
 2. **宿主包外部化与容错范围**：所有宿主提供的 `@deepseek-ai/dsh-*` 包声明在 `peerDependencies`（`^0.4.0-rc.1`），测试所需宿主包额外列在 `devDependencies`，避免在 `0.4.x` 运行时安装重复副本。`engines.dsh` 声明为 `^0.4.0-rc.1`，插件版本号保留 `<基准 DSH 版本>.<迭代号>`（如 `0.4.0-rc.1.3`）。
 3. **零侵入 UI 与停用无残留**：严禁 `require('@deepseek-ai/dsh-client-*')`；严禁覆盖原生槽位 key/id；样式全部走 `--dsw-alias-*`；所有副作用挂入 `ctx.effect`，停用时有界释放全部子进程、路由、计时器与存储句柄。
 
@@ -27,7 +27,7 @@ updated: 2026-12-29
 
 | 例外项 | 当前处理方式 | 受控约束与退出路径 |
 |---|---|---|
-| **实验性 `appendPluginRecord()`** | 仅 `src/host/adapter.js` 经命名空间 `import * as sessionStore` 防御性读取，写入 4 类 `ignorable` 仅日志记录 | `scripts/check.mjs` 禁止其他文件引用；导出缺失时自动降级不影响主流程；若未来 DSH 提供公开稳定的只读活动存储接口则优先迁移 |
+| **实验性 `appendPluginRecord()`** | 仅 `src/host/adapter.js` 经命名空间 `import * as sessionStore` 防御性读取，写入 `plugin:antigravity-acp/*` `ignorable` 仅日志记录（`tool-activity`、`tool-detail`、`bridge-call`、`plan`、`commands`、`permission`、`turn-usage`） | `scripts/check.mjs` 禁止其他文件引用；导出缺失时自动降级不影响主流程；跨会话检查通过插件自身只读工具完成，不改 DSH 本体 |
 | **`plugins.bundle.config` 归属** | 以 `@pianner/dsh-antigravity-acp` 为 key 注册到插件详情页，不再占用全局 `settings.section` 侧栏 | 移除全局历史会话列表，将单会话诊断/重连/探活收拢至当前会话状态胶囊浮层 |
 | **旧插件 `sidecar.sqlite` 只读接管** | `legacy-takeover.js` 以 `readOnly: true` 读取 `@zaimokuza/dsh-acp-adapter` 的 `bindings` 表 | 仅只读、零写入、有完整 `existsSync` 与 `try/catch` 兜底；未来迁移窗口结束后可评估归档 |
 | **`conversation.view` (`chat`) & `conversation.chat.flow` 时间线交错投影** | 条件检测 `slots.entriesOfSlot` 与 `uiConversation.views`，仅当会话含带 `contentIndex` 的 `antigravity-tool-activity` 时按时间穿插 `assistant-step` 与工具行 | 绝不 shadow 原生 `conversation.chat.node` key；非 Antigravity 会话零开销直通；全程 `try/catch` + 接口守卫 fail-open 回退至非穿插模式；停用全量注销 |
@@ -37,7 +37,7 @@ updated: 2026-12-29
 
 ## 2. Antigravity ACP 能力对齐矩阵
 
-| 能力域 | `agy 1.6.4` 支持 | 本插件状态 | 规范说明 |
+| 能力域 | `agy 1.6.5` 支持 | 本插件状态 | 规范说明 |
 |---|---|---|---|
 | stdio JSON-RPC v1 + 原生工具保留 | 是 | **已完整接入** | `clientCapabilities: { fs: false, terminal: false }` |
 | 每会话独立进程隔离 | `--process-per-session` + `--sandbox` | **已等价实现** | 宿主侧 1 进程/活跃会话，隔离彻底；`--sandbox` 下沉为输入栏会话级芯片，空闲切换仅回收目标会话并 `session/resume` 保留上下文 |
@@ -46,7 +46,8 @@ updated: 2026-12-29
 | `session/fork` | 支持（无历史 cursor） | **已接入最新切点** | 较早切点 fail-closed 抛 `ACP_FORK_POINT_UNSUPPORTED`，待 `agy` 开放历史 cursor 后再放开 |
 | `model` / `thought_level`（`none..max`） | 支持 | **已完整接入** | 逐模型精确建档 + `prepareCall` 宽容集防吞消息 + `applySelection` 实况降级 |
 | 附件（图片 + `FileBlock`） | `image`/`audio`/`resource_link`/`embeddedContext` | **已接入图片与 `resource_link`** | 音频/视频待 DSH `ContentBlock` 支持后扩展 |
-| Streamable HTTP MCP 注入 | `mcpCapabilities.http: true` + 工具 `_meta['antigravity/alwaysLoad']` | **已完整接入** | `127.0.0.1` + Bearer Token；`dsh_subagents` 4 工具 Eager 预加载省往返，`dsh_tools` 保持 Lazy 省 token，按模型门控 |
+| Streamable HTTP MCP 注入 | `mcpCapabilities.http: true` + `alwaysLoad` / `eagerMcpServers` | **已完整接入** | `127.0.0.1` + Bearer Token；无条件注入 `NO_PROXY`/`no_proxy`（含 `localhost,127.0.0.1,::1`，参考 `pi-antigravity-acp-provider`）；`dsh_subagents` 叠加 `alwaysLoad` 与 `eagerMcpServers`（`agy >= 1.5.26`，参考 `t3code`），`dsh_tools` 仅对 Timeline 3 工具开启 |
+| `agy` 专用错误归因与带内拦截 | 带内 `⚠` 伪 `end_turn` / `-32603` 瞬时态 | **已完整接入** | `CatalogNotReady`/`session_busy` 自动重试（参考 `orca`）；磁盘满（参考 `t3code`）、显式额度 vs 429 解耦（参考 `omp`）与带内 `⚠` 拦截熔断（参考 `orca`、`dsh-agy-native`） |
 | `_meta.antigravity.systemPrompt.append` | `agentCapabilities._meta.antigravity.systemPrompt.append: true` | **已完整接入** | 仅非 Orchestrator 且 `dsh_subagents` 已挂载时注入 One-Context 委派约束，避免误调黑盒 `invoke_subagent`；Orchestrator 与 `maxDepth=0` 不注入 |
 | 安全默认护栏（`--dangerously-skip-permissions`） | 官方建议默认 `false` | **默认 `true` + 受限 `/permission` 自动剥离** | 设置页已移除该开关，完全跟随输入框 `/permission`；保留旧 YAML 显式 `false` 硬锁；公开发布前应评审是否改默认 `false` |
 | `authenticate` | 支持 | **有意留白** | 认证复用本机官方 CLI |

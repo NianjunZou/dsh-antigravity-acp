@@ -19,5 +19,5 @@ Use your local, already signed-in Google Antigravity CLI (`agy`) directly inside
 
 - Localhost DSH (`^0.4.0-rc.1`) only; requires a pre-installed and logged-in `agy` CLI;
 - Cross-provider switching inside a started conversation is blocked (start a new Session or delegate via a subagent);
-- `agy` does not support in-place rewind; forking is only supported from the latest turn;
+- `agy` does not support in-place rewind (DSH rewind buttons and `/rewind`/`/undo` are disabled on Antigravity ACP sessions); forking is only supported from the latest turn;
 - Permission boundaries for native `agy` tools follow the current `/permission` preset and session sandbox state.

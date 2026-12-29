@@ -2,7 +2,27 @@
 
 All notable changes to `@pianner/dsh-antigravity-acp` are documented in this file.
 
-> **版本规则（参考 `@zaimokuza/dsh-acp-adapter`）**：插件版本 = DSH 的完整版本（含 `rc.N` 后缀）+ 插件迭代号，例如 DSH `0.4.0-rc.1` → 本插件 `0.4.0-rc.1.1`；同一 DSH 版本上的改动递增最后一段。`engines.dsh` 固定为其对应 DSH 的精确版本；升级 DSH 后请安装对应版本的插件。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
+> **版本规则（参照 DSH 插件版本规范，见 `docs/STANDARDS.md`）**：强耦合宿主内核/ACP 的本插件沿用 `<基准 DSH 版本>.<插件迭代号>`（例如 `0.4.0-rc.1.3`）；同时 `engines.dsh` 与 DSH `peerDependencies` 声明 `^0.4.0-rc.1`（覆盖 `0.4.x` 小版本升级容错），跨 minor 线升级前须先核验宿主契约。`0.1.x` / `0.2.x` 是采用此规则前的旧独立编号。
+
+## [Unreleased]
+
+### Added
+- **会话级 `agy` 终端沙箱与精细 UI 布局**：设置页收敛至仅保留 `stripHostProxyEnv`；输入框左侧新增会话级 `沙箱` 芯片（空闲时可按会话切换且不丢上下文）；配额图标改为闪电并带三段预警色；底栏精简为 7 态胶囊与 340px Bento 双指标卡面板；插件默认隐藏 `Antigravity 命令` 启动卡片（仅同步原生 `/` 补全菜单）。
+- **跨家族切模发送前锁定（`ModelFamilyLockDock`）**：切换跨家族模型（ACP ↔ DSH 原生）时，通过 `ctx.conversation.blocks` 在发送前直接锁定输入并保留模型选择器与「切回原模型」一键恢复按钮。
+- **跨会话全量可观测与桥接审计（无需修改 DSH 本体）**：新增终态全量 `plugin:antigravity-acp/tool-detail`（≤ `32 KiB`，脱敏保留 `rawInput` / `rawOutput` / `diff` / `locations`）与 `plugin:antigravity-acp/bridge-call`（≤ `16 KiB`，审计 `dsh_tools` / `dsh_subagents` 调用）；新增共享 `redact.js` 脱敏工具；注册同 workspace 鉴权的只读工具 `antigravity_session_list`、`antigravity_session_trace`、`antigravity_tool_call_read`，并增强 `/diagnostics?includeTrace=1`。
+
+### Changed
+- **Rewind 对 Antigravity ACP 默认禁用**：Client 侧在 ACP 会话下自动调用 `dshRewind.buttons.takeover()` 与 `commands.takeover()`（辅以会话级样式隐藏回退触发器）禁用回退按钮与 `/rewind`、`/undo`；Host 侧对存在 `dsh-rewind` 分叉标记的请求 fail-closed 拒绝并返回 `ACP_REWIND_UNSUPPORTED`。
+- **多会话稳定性、真实用量与错误可诊断性加固**：
+  - 修复 `/compact` 对 `-vision` 路由漏匹配问题并加 `{ global: true }` 遮蔽原生压缩；修正 `recordContextWindow` 对 `-vision` 路由漏写问题；`antigravityAcpTurnUsage` 升级至 `stateVersion: 2` 按轮聚合真实计费并经 `:has()` 合并重复用量胶囊；
+  - 将 `DEFAULT_REQUEST_TIMEOUT_MS` 放宽至 `120s`、`DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS` 放宽至 `180s`、`DEFAULT_STALL_TIMEOUT_MS` 放宽至 `300s`、`DEFAULT_MAX_CACHED_SESSIONS` 从 `6` 增至 `12`，并在内部工具与 `compaction_update` `in_progress` 活跃期放宽流式看门狗至 `600s`；
+  - 修复冷启动空模型目录 `ACP_MODEL_UNAVAILABLE` 竞态（`earlyConfigOptions` 缓冲 + `waitForModelCatalog(2.5s)` + 空目录驱逐与 1× 透明重连，不残留破损缓存与孤儿 binding）及 `-32603 CatalogNotReady`/`ServerUnavailable`/`session_busy` 建会期自动重试；
+  - 无条件向子进程注入 `NO_PROXY`/`no_proxy`（含 `localhost,127.0.0.1,::1`）防御 macOS 系统代理劫持回环 MCP 桥；`agy >= 1.5.26` 声明 `_meta.antigravity.eagerMcpServers: ['dsh_subagents']`；
+  - 区分热重载/停用 `ACP_DISPOSED`、磁盘满 `ACP_STORAGE_FULL`、显式额度耗尽 `ACP_QUOTA_EXCEEDED`，新增 `detectAgyInBandNotice()` 拦截带内 `⚠` 伪 `end_turn` 报错（`ACP_MEDIA_BUDGET_EXCEEDED` / `ACP_CORRUPTED_THOUGHT_SIGNATURE` / 鉴权与 TOS 立即熔断）并在报错中附带方法名、超时秒数及脱敏 `stderr` 摘要；
+  - 整理全仓库设计文档与外部参考来源标注（`pi-antigravity-acp-provider`、`orca`、`t3code`、`dsh-agy-native`、`omp-antigravity-acp-provider`、`zed`）。
+
+### Verification
+- `npm run check && npm test && git diff --check`（179/179 单元测试）全部通过。
 
 ## [0.4.0-rc.1.3] — 2026-12-29
 

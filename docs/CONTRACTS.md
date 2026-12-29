@@ -1,18 +1,18 @@
 ---
 id: dsh-antigravity-acp-contracts
-title: '外部契约真源（DSH ^0.4.0-rc.1 & Antigravity ACP 1.6.4+）'
+title: '外部契约真源（DSH ^0.4.0-rc.1 & Antigravity ACP 1.6.5）'
 status: active
 version: 0.4.0-rc.1.3
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
-upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.4, @agentclientprotocol/sdk@2.9.1)'
+upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-29
 ---
 
-# 外部契约真源（DSH `^0.4.0-rc.1` & Antigravity ACP `1.6.4+`）
+# 外部契约真源（DSH `^0.4.0-rc.1` & Antigravity ACP `1.6.5`）
 
 > 返回 [文档总目录](README.md) ｜ 主设计文档：[DESIGN.md](DESIGN.md)
 
-本文档汇总本插件直接依赖的 DeepSeek Harness 宿主契约与官方 `agy acp` / `@agentclientprotocol/sdk@2.9.1` 协议契约。所有条目均经运行版宿主源码、`cordis_inspect` 与本机 `agy 1.6.4` 实测核验。
+本文档汇总本插件直接依赖的 DeepSeek Harness 宿主契约与官方 `agy acp`（专用适配器，不做通用 ACP 客户端）及 `@agentclientprotocol/sdk@2.9.1` 协议契约。所有条目均经运行版宿主源码、`cordis_inspect` 与本机 `agy 1.6.5` 实测核验。
 
 ---
 
@@ -45,11 +45,12 @@ updated: 2026-12-29
 - **原生双向模式/交互/命令/标题集成**：
   - `session/set_mode` ↔ `ctx.planMode` & `ctx.permissionPresets`（`plan`、`auto`、`accept-edits`、`default`）及 `current_mode_update` 反向同步；
   - `clientCapabilities.elicitation.form` + `elicitation/create` ↔ `ctx.userQuestions.ask()`（仅非子代理会话启用）；
-  - `available_commands_update` → `agent.ctx.commands.register()`（不覆盖 DSH 内置/既有命令，无 `ctx.commands` 时回退只读命令卡片）；
-  - `session_info_update` → `session/title`（`source.kind: 'provider'`，不覆盖 `source.kind: 'user'`）；
+  - `available_commands_update` → `agent.ctx.commands.register()`（跳过保留/同名命令；不向聊天流插入启动命令目录卡片）；
+  - `session_info_update` → `session/title`（`source.kind: 'provider'`，必须携带非空且指向更早人类 `user/message` 的 `messageSeqs`——优先复用当前 `sessionTitle.messageSeqs`，否则经 `session.readEvents()` 解析，无人类消息如子代理会话时跳过写入；不覆盖 `source.kind: 'user'`）；
   - `clientCapabilities.plan` / `session.compaction` / `session.notices` 与 `_meta.antigravity.tier` → `RuntimeStatusService` 状态浮层。
 - **压缩检查点**：DSH `CompactionCheckpointSource.kind` 为 `compact-checkpoint`（同时兼容历史拼写 `compaction-checkpoint`）。
-- **实验性插件日志记录**：`@deepseek-ai/dsh-session-store` 的 `appendPluginRecord(session, type, data)` 写入带 `ignorable: true` 的非 surface 记录（不进 `deriveMessages()`）。该函数保留给 DSH 实验包且强绑定模块品牌：
+- **实验性插件日志记录**：`@deepseek-ai/dsh-session-store` 的 `appendPluginRecord(session, type, data)` 写入带 `ignorable: true` 的非 surface 记录（不进 `deriveMessages()`，DSH 原生 `session_search` 亦跳过它们）。该函数保留给 DSH 实验包且强绑定模块品牌：
+  - 插件同时写入终态详尽工具轨迹（`plugin:antigravity-acp/tool-detail`，≤ `32 KiB`）与宿主桥接审计（`plugin:antigravity-acp/bridge-call`，≤ `16 KiB`），并通过可选 `ctx.tools.register` 暴露同 workspace 鉴权的只读工具 `antigravity_session_list`、`antigravity_session_trace`、`antigravity_tool_call_read`（且在 `dsh-tool-bridge.js` 中对 `antigravity_*` 放行），无需改动 DSH 本体即可供其他会话跨会话阅读与分析。
   - `@deepseek-ai/dsh-session-store` **MUST** 声明在 `peerDependencies`（运行期共享宿主实例）与 `devDependencies`（单测）；
   - `src/host/adapter.js` **MUST** 通过命名空间导入 `import * as sessionStore` 防御性读取，避免未来 `0.4.x` 变更导致插件无法加载。
 - **`@deepseek-ai/dsh-storage-domain`**：声明于 `peerDependencies` + `devDependencies`；同名 domain 关闭前保持 `reserved`，须用进程级 `globalThis[Symbol.for(...)]` 串行化热重载 `close → open`；`single` 布局下依赖字段级 Zod `.optional().catch(undefined)` 保证向后兼容。
@@ -69,18 +70,18 @@ updated: 2026-12-29
 
 ---
 
-## 2. Antigravity ACP 协议契约（`@agentclientprotocol/sdk@2.9.1` & `agy 1.6.4`）
+## 2. Antigravity ACP 协议契约（`@agentclientprotocol/sdk@2.9.1` & `agy 1.6.5`）
 
-### 2.1 握手与能力实测矩阵（`agy 1.6.4`）
-通过本机 `agy 1.6.4`（`Antigravity ACP Server`）实测 `initialize` 与 `session/new`：
+### 2.1 握手与能力实测矩阵（`agy 1.6.5`）
+通过本机 `agy 1.6.5`（`Antigravity ACP Server`）实测 `initialize` 与 `session/new`：
 - `protocolVersion`: `1`
 - `loadSession` / `load_session`: `true`
 - `promptCapabilities`: `{ image: true, audio: true, embeddedContext: true }`（ACP v1 基线同时强制支持 `text` 与 `resource_link`）
 - `sessionCapabilities` / `session_capabilities`:
   - `resume: {}`、`load: {}`、`fork: {}`、`list: {}`、`close: {}`、`additionalDirectories: {}`
-- `mcpCapabilities`: `{ http: true }`（editor-configured Streamable HTTP MCP 按会话隔离，不修改 `mcp_config.json`，独立处理 `Authorization` header；工具默认 Lazy 加载，单工具定义可附加 `_meta: { 'antigravity/alwaysLoad': true }` 提示 Eager 预加载，本插件仅对 4 个轻量 `dsh_subagents` 工具启用以省去 schema 读取往返，`dsh_tools` 保持 Lazy）
+- `mcpCapabilities`: `{ http: true }`（editor-configured Streamable HTTP MCP 按会话隔离，不修改 `mcp_config.json`，独立处理 `Authorization` header；工具默认 Lazy 加载，单工具定义可附加 `_meta: { 'antigravity/alwaysLoad': true }` 提示 Eager 预加载，同时 `agy >= 1.5.26` 支持在会话请求携带 `_meta.antigravity.eagerMcpServers` 将整组服务直曝给模型；本插件对 `dsh_subagents` 同时启用两者，`dsh_tools` 仅对 3 个 Timeline 工具附加 `alwaysLoad`）
 - `agentCapabilities._meta.antigravity`: `{ tier: true, systemPrompt: { append: true }, autoReview: true, turnUsage: true }`
-  - `systemPrompt.append`：已在本地 `agy 1.6.4` 实测 `session/new` 与 `session/resume` 均生效，通过在会话请求中携带 `_meta: { antigravity: { systemPrompt: { append: "<text>" } } }` 追加系统提示词（会话级运行时参数，切回 Orchestrator 重连时不携带即自动清除）
+  - `systemPrompt.append`：已在本地 `agy 1.6.5` 实测 `session/new` 与 `session/resume` 均生效，通过在会话请求中携带 `_meta: { antigravity: { systemPrompt: { append: "<text>" } } }` 追加系统提示词（会话级运行时参数，切回 Orchestrator 重连时不携带即自动清除）
 - `configOptions`:
   - `model`（如 `gemini-4-neon`、`gemini-4-carbon`、`gemini-helium`、`gemini-4-hydrogen`、`gemini-pro-orchestrator-neon`、`gemini-pro-orchestrator`、`claude-opus-5-5`、`claude-sonnet-5-5`）
   - `thought_level`（实测 `low` / `medium` / `high` / `xhigh`；官方文档亦列 `none` / `max`）
@@ -92,7 +93,10 @@ updated: 2026-12-29
 - **取消信号**：`requestPermission` 提供每请求独立 `AbortSignal`；服务端在 `session/cancel` 后发送 `$/cancel_request` 时中止该信号，客户端应撤回审批弹窗并返回 `cancelled`。
 - **错误码**：
   - `-32000`：`Authentication required` → 映射为 `ACP_AUTH_REQUIRED`；
-  - `-32002`：`Session not found` → 映射为 `ACP_SESSION_NOT_FOUND`（保留 `lastSummary` 引导新开会话）。
+  - `-32002`：`Session not found` → 映射为 `ACP_SESSION_NOT_FOUND`（保留 `lastSummary` 引导新开会话）；
+  - `-32603` 瞬时错误（`CatalogNotReady` / `ServerUnavailable` / `ServiceUnavailableError` / `session_busy`）→ `ACP_TEMPORARY_UNAVAILABLE`（`acquireSession` 与零活动 `prompt` 透明重试 1 次）。
+- **带内伪 `end_turn` 报错**：`agy` 在上游 API 失败或内部流重连时，会通过 `agent_message_chunk` 吐出单段 `⚠ ...` 提示并随后以 `end_turn` 收尾；本插件专门拦截并区分瞬时噪音（静默忽略不推进游标）与真实失败（转为 `ACP_MEDIA_BUDGET_EXCEEDED` / `ACP_CORRUPTED_THOUGHT_SIGNATURE` / `ACP_MODEL_UNAVAILABLE` / `ACP_AUTH_REQUIRED` / `ACP_QUOTA_EXCEEDED` / `ACP_NETWORK_OR_PROXY` / `ACP_RPC_ERROR`）。
 - **历史回放**：`session/load` 期间服务端通过 `session/update` 重放历史事件，客户端 **MUST** 开启 `replaying` 门禁仅放行 `config_option_update`。
 - **Fork 边界**：`agy` 当前不发送 `cursor_update`，`session/fork` 整段复制父会话；因此仅允许在父会话最新切点执行 fork。
 - **已知噪声**：`agy` 会发送 `interaction_<hex8>` 占位工具调用，客户端 **MUST** 静默取消并过滤。
+- **外部参考实现**：`agy` 专用超时、代理隔离、临时错误重试与带内报错识别的完整参考来源（`pi-antigravity-acp-provider`、`orca`、`t3code`、`dsh-agy-native`、`omp-antigravity-acp-provider`、`zed`）详见 [专题一](design/01-protocol-and-lifecycle.md)。
