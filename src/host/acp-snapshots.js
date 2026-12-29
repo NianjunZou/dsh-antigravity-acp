@@ -1,9 +1,17 @@
+import { boundJsonValue, clipUtf8, jsonBytes, redactSecrets } from './redact.js'
+
 /** Log-only, read-only snapshots of agy's advertised commands and plan. */
 
 export const COMMANDS_EVENT = 'plugin:antigravity-acp/commands'
 export const PLAN_EVENT = 'plugin:antigravity-acp/plan'
 export const PERMISSION_EVENT = 'plugin:antigravity-acp/permission'
+export const BRIDGE_CALL_EVENT = 'plugin:antigravity-acp/bridge-call'
 export const NATIVE_SNAPSHOT_VERSION = 1
+export const BRIDGE_CALL_VERSION = 1
+
+const MAX_BRIDGE_EVENT_BYTES = 16 * 1024
+const MAX_BRIDGE_ARGS_BYTES = 6 * 1024
+const MAX_BRIDGE_RESULT_BYTES = 8 * 1024
 
 const MAX_COMMANDS = 200
 const MAX_COMMANDS_EVENT_BYTES = 16 * 1024
@@ -112,4 +120,62 @@ export function planSnapshot(update, { planId } = {}) {
     }
   }
   return undefined
+}
+
+/**
+ * Normalize one DSH host bridge tool invocation (`dsh_tools` or `dsh_subagents`)
+ * into a sanitized, bounded audit record for cross-session inspection.
+ */
+export function bridgeCallSnapshot({
+  server,
+  callId,
+  toolName,
+  status,
+  startedAt,
+  updatedAt,
+  durationMs,
+  args,
+  resultText,
+  isError = false,
+  error,
+} = {}) {
+  const cleanServer = clip(server, 64)
+  const cleanCallId = clip(callId, 120)
+  const cleanToolName = clip(toolName, 160)
+  if (!cleanServer || !cleanToolName) return undefined
+
+  const snapshot = {
+    v: BRIDGE_CALL_VERSION,
+    server: cleanServer,
+    ...(cleanCallId ? { callId: cleanCallId } : {}),
+    toolName: cleanToolName,
+    status: status === 'failed' || isError ? 'failed' : 'completed',
+    ...(Number.isSafeInteger(startedAt) ? { startedAt } : {}),
+    ...(Number.isSafeInteger(updatedAt) ? { updatedAt } : {}),
+    ...(Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs: Math.round(durationMs) } : {}),
+    ...(isError ? { isError: true } : {}),
+  }
+  if (args !== undefined) {
+    const cleanArgs = boundJsonValue(args, MAX_BRIDGE_ARGS_BYTES)
+    if (cleanArgs !== undefined) snapshot.arguments = cleanArgs
+  }
+  if (typeof resultText === 'string' && resultText.trim()) {
+    snapshot.resultText = clipUtf8(redactSecrets(resultText.trim()), MAX_BRIDGE_RESULT_BYTES)
+  }
+  if (typeof error === 'string' && error.trim()) {
+    snapshot.error = clipUtf8(redactSecrets(error.trim()), 1024)
+  }
+
+  if (jsonBytes(snapshot) <= MAX_BRIDGE_EVENT_BYTES) return snapshot
+  const out = { ...snapshot }
+  if (typeof out.resultText === 'string' && jsonBytes(out) > MAX_BRIDGE_EVENT_BYTES) {
+    out.resultText = clipUtf8(out.resultText, 2048)
+  }
+  if (out.arguments !== undefined && jsonBytes(out) > MAX_BRIDGE_EVENT_BYTES) {
+    out.arguments = boundJsonValue(out.arguments, 2048)
+  }
+  if (typeof out.resultText === 'string' && jsonBytes(out) > MAX_BRIDGE_EVENT_BYTES) {
+    delete out.resultText
+  }
+  return out
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { bridgeCallSnapshot } from './acp-snapshots.js'
 import { parseModelRoute } from './config.js'
 import { openLoopbackMcpServer } from './loopback-mcp-server.js'
 
@@ -184,7 +185,7 @@ function resolveRequestedRoute(input, defaultRoute, agent) {
  * Host-owned loopback HTTP MCP bridge enabling Antigravity sessions to list and
  * delegate tasks to ANY registered DSH model provider/model under host depth limits.
  */
-export async function openSubagentBridge({ ctx, agent, store, sharedRecords, defaultRouteString, agentPreset }) {
+export async function openSubagentBridge({ ctx, agent, store, sharedRecords, defaultRouteString, agentPreset, onAudit }) {
   const defaultRoute = parseModelRoute(defaultRouteString)
   const subagents = ctx.get?.('subagents')
   const llm = ctx.get?.('llm')
@@ -304,11 +305,40 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
     return undefined
   }
 
+  function emitAudit(record) {
+    if (typeof onAudit !== 'function') return
+    const snapshot = bridgeCallSnapshot(record)
+    if (!snapshot) return
+    try {
+      onAudit(snapshot)
+    } catch (error) {
+      ctx.logger?.warn?.(`antigravity-acp: dsh_subagents bridge audit failed: ${String(error)}`)
+    }
+  }
+
   async function callTool(params, toolSignal) {
     const { name } = params
     const input = tools[name].input.safeParse(params?.arguments ?? {})
+    const callId = `agy-sub-${randomUUID()}`
+    const startedAt = Date.now()
+    const cleanArgs = input.success ? input.data : params?.arguments
     try {
-      return toolResult(await invoke(name, input.data, toolSignal))
+      const value = await invoke(name, input.data, toolSignal)
+      const res = toolResult(value)
+      const updatedAt = Date.now()
+      emitAudit({
+        server: MCP_NAME,
+        callId,
+        toolName: name,
+        status: 'completed',
+        startedAt,
+        updatedAt,
+        durationMs: updatedAt - startedAt,
+        args: cleanArgs,
+        resultText: res.content?.[0]?.text ?? '',
+        isError: false,
+      })
+      return res
     } catch (error) {
       const message = toolSignal.aborted
         ? 'The DSH subagent bridge call was cancelled.'
@@ -317,6 +347,19 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
           : error instanceof Error && error.message
             ? error.message
             : 'DSH could not complete the subagent operation.'
+      const updatedAt = Date.now()
+      emitAudit({
+        server: MCP_NAME,
+        callId,
+        toolName: name,
+        status: 'failed',
+        startedAt,
+        updatedAt,
+        durationMs: updatedAt - startedAt,
+        args: cleanArgs,
+        isError: true,
+        error: message,
+      })
       return toolResult({ error: message }, true)
     }
   }

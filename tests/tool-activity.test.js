@@ -420,3 +420,75 @@ test('tool activity snapshot: extracts Orchestrator payloads cleanly within 4 Ki
   assert.equal(mcpSnap.inputSummary, 'Apply Orchestrator summary', 'toolSummary must outrank cwd')
   assert.equal(mcpSnap.error, 'Partial edit applied')
 })
+
+test('tool detail tracker: retains redacted rawInput/rawOutput/diffs up to 32 KiB, tracks hasActiveTools, and drains once per terminal state', () => {
+  let now = 1000
+  const tracker = new ToolActivityTracker({ now: () => now })
+  assert.equal(tracker.hasActiveTools(), false)
+
+  tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-detail-1',
+    name: 'run_command',
+    kind: 'execute',
+    title: 'Run check',
+    status: 'in_progress',
+    rawInput: {
+      CommandLine: 'curl -H "Authorization: Bearer supersecret123" https://example.com?token=abc999',
+      cwd: '/repo/project',
+      apiKey: 'secret-key-value',
+    },
+    content: [{
+      type: 'diff',
+      path: '/repo/project/src/a.js',
+      oldText: 'old_' + 'a'.repeat(1200),
+      newText: 'new_' + 'b'.repeat(1200),
+    }],
+    locations: Array.from({ length: 12 }, (_, i) => ({ path: `/repo/project/f${i}.js`, line: i + 1 })),
+  })
+  assert.equal(tracker.hasActiveTools(), true)
+  assert.deepEqual(tracker.drainDetails(), [], 'in_progress must not emit tool-detail prematurely')
+
+  now = 2400
+  tracker.observe({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-detail-1',
+    status: 'completed',
+    rawOutput: {
+      exitCode: 0,
+      stdout: 'ok line\nAuthorization: Bearer topsecret_out\n' + 'z'.repeat(2000),
+      stderr: '',
+    },
+  })
+  assert.equal(tracker.hasActiveTools(), false)
+
+  const details = tracker.drainDetails()
+  assert.equal(details.length, 1)
+  const d = details[0]
+  assert.equal(d.v, 1)
+  assert.equal(d.toolCallId, 'tc-detail-1')
+  assert.equal(d.durationMs, 1400)
+  assert.equal(d.locations.length, 12)
+  assert.equal(d.rawInput.cwd, '/repo/project')
+  assert.equal(d.rawInput.apiKey, '[REDACTED]')
+  assert.equal(d.rawInput.CommandLine.includes('supersecret123'), false)
+  assert.equal(d.rawInput.CommandLine.includes('abc999'), false)
+  assert.equal(d.rawOutput.stdout.includes('topsecret_out'), false)
+  assert.ok(d.content[0].oldText.length > 512)
+  assert.ok(Buffer.byteLength(JSON.stringify(d), 'utf8') <= 32 * 1024)
+  assert.deepEqual(tracker.drainDetails(), [])
+
+  tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-open-detail',
+    name: 'read_file',
+    kind: 'read',
+    status: 'in_progress',
+    rawInput: { Path: '/repo/project/README.md' },
+  })
+  now = 2900
+  const endedDetails = tracker.finishTurnDetails()
+  assert.equal(endedDetails.length, 1)
+  assert.equal(endedDetails[0].ended, true)
+  assert.equal(endedDetails[0].rawInput.Path, '/repo/project/README.md')
+})

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { bridgeCallSnapshot } from './acp-snapshots.js'
 import { openLoopbackMcpServer } from './loopback-mcp-server.js'
 import { isSubagentSession } from './model-utils.js'
 
@@ -60,7 +61,7 @@ export const PERMANENT_BLOCKLIST = new Set([
 export const TOOL_GROUP_MATCHERS = [
   name => name === 'render_ui' || name === 'validate_dsh_ui' || name === 'present',
   name => name.startsWith('timeline_') || name === 'create_goal' || name === 'update_goal' || name === 'get_goal',
-  name => name.startsWith('session_'),
+  name => name.startsWith('session_') || name.startsWith('antigravity_'),
   name => name === 'openidea' || name === 'cordis_inspect',
   name => name === 'plugin_manager' || name.startsWith('schedule_'),
   name => name === 'mcp__playwright__load_tools',
@@ -183,7 +184,7 @@ function buildBridgeInstructions(hasTimelinePlanning = false) {
  * Host-owned loopback HTTP MCP bridge exposing curated, non-overlapping DSH tools
  * through DSH's own `ctx.tools.execute()` pipeline (preserving DSH approval & sandbox).
  */
-export async function openDshToolBridge({ ctx, agent }) {
+export async function openDshToolBridge({ ctx, agent, onAudit }) {
   const toolsService = ctx.get?.('tools')
   const agentsService = ctx.get?.('agents')
   if (!toolsService || typeof toolsService.getAll !== 'function' || typeof toolsService.execute !== 'function') {
@@ -223,22 +224,34 @@ export async function openDshToolBridge({ ctx, agent }) {
     return undefined
   }
 
+  function emitAudit(record) {
+    if (typeof onAudit !== 'function') return
+    const snapshot = bridgeCallSnapshot(record)
+    if (!snapshot) return
+    try {
+      onAudit(snapshot)
+    } catch (error) {
+      ctx.logger?.warn?.(`antigravity-acp: dsh_tools bridge audit failed: ${String(error)}`)
+    }
+  }
+
   async function callTool(params, signal) {
     const name = params.name
     if (agentsService && agentsService.get(agent.id) !== agent) {
       return { isError: true, content: [{ type: 'text', text: 'Target DSH agent is no longer active.' }] }
     }
 
+    const startedAt = Date.now()
     const timeoutController = new AbortController()
     const timer = setTimeout(() => {
       timeoutController.abort(new Error(`DSH tool "${name}" exceeded ${Math.round(SOFT_CALL_TIMEOUT_MS / 1000)}s bridge soft timeout.`))
     }, SOFT_CALL_TIMEOUT_MS)
     timer.unref?.()
     const combinedSignal = AbortSignal.any([signal, timeoutController.signal])
+    const argsObj = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {}
+    const hostCallId = `agy-dsh-${randomUUID()}`
 
     try {
-      const argsObj = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {}
-      const hostCallId = `agy-dsh-${randomUUID()}`
       const batch = await toolsService.execute({
         calls: [{
           type: 'tool-call',
@@ -251,10 +264,39 @@ export async function openDshToolBridge({ ctx, agent }) {
       })
       const outcome = batch?.results?.[0]
       if (!outcome) {
-        return { isError: true, content: [{ type: 'text', text: `DSH tool "${name}" returned no outcome.` }] }
+        const message = `DSH tool "${name}" returned no outcome.`
+        const updatedAt = Date.now()
+        emitAudit({
+          server: MCP_NAME,
+          callId: hostCallId,
+          toolName: name,
+          status: 'failed',
+          startedAt,
+          updatedAt,
+          durationMs: updatedAt - startedAt,
+          args: argsObj,
+          isError: true,
+          error: message,
+        })
+        return { isError: true, content: [{ type: 'text', text: message }] }
       }
       const isError = outcome.isError === true
       const content = formatContentBlocks(outcome.content, batch.additionalContexts)
+      const updatedAt = Date.now()
+      const resultText = content[0]?.text ?? ''
+      emitAudit({
+        server: MCP_NAME,
+        callId: hostCallId,
+        toolName: name,
+        status: isError ? 'failed' : 'completed',
+        startedAt,
+        updatedAt,
+        durationMs: updatedAt - startedAt,
+        args: argsObj,
+        resultText,
+        isError,
+        ...(isError ? { error: resultText } : {}),
+      })
       return isError ? { isError: true, content } : { content }
     } catch (error) {
       const message = timeoutController.signal.aborted
@@ -264,6 +306,19 @@ export async function openDshToolBridge({ ctx, agent }) {
           : error instanceof Error && error.message
             ? error.message
             : `DSH tool "${name}" failed.`
+      const updatedAt = Date.now()
+      emitAudit({
+        server: MCP_NAME,
+        callId: hostCallId,
+        toolName: name,
+        status: 'failed',
+        startedAt,
+        updatedAt,
+        durationMs: updatedAt - startedAt,
+        args: argsObj,
+        isError: true,
+        error: message,
+      })
       return { isError: true, content: [{ type: 'text', text: message }] }
     } finally {
       clearTimeout(timer)
