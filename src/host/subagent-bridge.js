@@ -385,6 +385,7 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
 
   return {
     mcpServer: mcp.mcpServer,
+    eagerMcpServer: true,
     systemPromptAppend: DSH_SUBAGENT_SYSTEM_PROMPT_APPEND,
     ownsChild: id => records.has(id),
     get activeCallCount() { return mcp.activeCallCount },

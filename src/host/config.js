@@ -3,7 +3,7 @@ import z from '@deepseek-ai/schemastery'
 export const DEFAULT_CONTEXT_WINDOW = 200000
 export const DEFAULT_QUOTA_FRESH_MS = 30_000
 export const DEFAULT_QUOTA_STALE_MAX_MS = 10 * 60_000
-export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export const DEFAULT_STOP_GRACE_MS = 2_000
 export const DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS = 180_000
 export const DEFAULT_STALL_TIMEOUT_MS = 300_000

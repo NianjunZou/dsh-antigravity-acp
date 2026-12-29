@@ -21,7 +21,7 @@ import {
 } from './config.js'
 import { isLocalDeployment } from './deployment.js'
 import { openDshToolBridge } from './dsh-tool-bridge.js'
-import { AntigravityError, classifyAcpError, formatAcpDiagnosticSuffix, isAuthRequired } from './errors.js'
+import { AntigravityError, classifyAcpError, formatAcpDiagnosticSuffix, isAuthRequired, isTemporaryAgyRpcError } from './errors.js'
 import {
   adoptLegacyTakeoverBinding,
   buildPromptBlocks,
@@ -176,6 +176,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
     this.cancelWaitMs = options.cancelWaitMs ?? DEFAULT_CANCEL_WAIT_MS
     this.modelCatalogWaitMs = options.modelCatalogWaitMs ?? DEFAULT_MODEL_CATALOG_WAIT_MS
+    this.temporaryRetryDelayMs = options.temporaryRetryDelayMs ?? 500
     this.disposeController = new AbortController()
     this.disposed = false
     this.tasks = new Set()
@@ -897,12 +898,47 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       }
     }
 
+    const waitTemporaryDelay = () => {
+      const ms = this.temporaryRetryDelayMs
+      if (!(ms > 0) || signal?.aborted || this.disposed) return Promise.resolve()
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }, ms)
+        timer.unref?.()
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(failure('Antigravity generation was cancelled.', 'ABORTED'))
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+
     let reused = wasReused
-    let session = await this.acquireSession({
-      sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal,
-      model,
-      ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
-    })
+    let session
+    try {
+      session = await this.acquireSession({
+        sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal,
+        model,
+        ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
+      })
+    } catch (error) {
+      const temporary = isTemporaryAgyRpcError(error) || error?.code === 'ACP_TEMPORARY_UNAVAILABLE'
+      if (!temporary || signal?.aborted || this.disposed || generation !== this.configGeneration) {
+        throw error
+      }
+      this.ctx.logger?.warn?.('antigravity-acp: temporary agy backend error during session acquire; retrying once')
+      this.statusService?.update?.(sessionId, { phase: 'reconnecting', activeTool: null, lastErrorCode: null })
+      await waitTemporaryDelay()
+      this.assertGeneration(generation)
+      reused = false
+      session = await this.acquireSession({
+        sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal,
+        model,
+        ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
+      })
+    }
     this.assertGeneration(generation)
     if (model) {
       const supportsModelCatalogProbe = typeof session.hasModelCatalog === 'function'
@@ -1162,7 +1198,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     try {
       yield* runTurn()
     } catch (error) {
-      const canAutoHeal = wasReused
+      const canAutoHeal = (wasReused || error?.retryable === true)
         && !hadSubstantiveActivity
         && error?.zeroActivity !== false
         && !(error instanceof LlmError)
@@ -1170,7 +1206,18 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         && !options.signal?.aborted
         && !this.disposed
         && generation === this.configGeneration
-      if (!canAutoHeal) throw reportFailure(error)
+      if (!canAutoHeal) {
+        const mapped = reportFailure(error)
+        if (error?.forceRestart === true && turnState.session) {
+          await (turnState.session.forceClose?.() ?? turnState.session.close?.())
+          if (this.sessions.get(sessionId) === turnState.session) {
+            this.sessions.delete(sessionId)
+            this.sessionMeta.delete(sessionId)
+          }
+          turnState.session = undefined
+        }
+        throw mapped
+      }
 
       this.statusService?.update?.(sessionId, {
         phase: 'reconnecting',
@@ -1190,7 +1237,16 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         this.assertGeneration(generation)
         yield* runTurn()
       } catch (retryError) {
-        throw reportFailure(retryError)
+        const mapped = reportFailure(retryError)
+        if (retryError?.forceRestart === true && turnState.session) {
+          await (turnState.session.forceClose?.() ?? turnState.session.close?.())
+          if (this.sessions.get(sessionId) === turnState.session) {
+            this.sessions.delete(sessionId)
+            this.sessionMeta.delete(sessionId)
+          }
+          turnState.session = undefined
+        }
+        throw mapped
       }
     } finally {
       if (typeof stopSteerWatch === 'function') stopSteerWatch()

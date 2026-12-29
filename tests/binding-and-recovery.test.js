@@ -8,9 +8,11 @@ import { resolveConfig } from '../src/host/config.js'
 import {
   AntigravityError,
   classifyAcpError,
+  detectAgyInBandNotice,
   isAuthRequired,
   isNetworkOrProxyError,
   isSessionNotFoundError,
+  isTemporaryAgyRpcError,
   publicError,
 } from '../src/host/errors.js'
 import { isAgentMessage, isHumanMessage, rebaseBindingAfterRewind, resolvePendingMessages } from '../src/host/model-utils.js'
@@ -805,6 +807,196 @@ test('legacy takeover binding adopts the old prompt ordinal and resumes the same
     assert.equal(after.forwardedUserCount, 3)
     assert.equal(after.lastForwardedMessageId, 'u3')
     assert.equal('legacyTakeover' in after, false)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('errors.js classifies agy temporary RPC, disk full, explicit quota, lost models, and in-band warning banners without false positives', () => {
+  // Temporary JSON-RPC -32603 errors
+  const catalogNotReady = { code: -32603, message: 'Internal error', data: { errorName: 'CatalogNotReady' } }
+  assert.equal(isTemporaryAgyRpcError(catalogNotReady), true)
+  assert.equal(classifyAcpError(catalogNotReady).code, 'ACP_TEMPORARY_UNAVAILABLE')
+  assert.equal(classifyAcpError({ code: -32603, message: 'session_busy' }).code, 'ACP_TEMPORARY_UNAVAILABLE')
+
+  // Storage full
+  assert.equal(classifyAcpError(new Error('abort'), { stderrTail: 'SQLITE_FULL: database or disk is full' }).code, 'ACP_STORAGE_FULL')
+  assert.equal(classifyAcpError(new Error('write failed: no space left on device')).code, 'ACP_STORAGE_FULL')
+
+  // Explicit metered quota vs plain 429 throttle
+  assert.equal(classifyAcpError(new Error('Model quota exceeded for gemini-4-neon')).code, 'ACP_QUOTA_EXCEEDED')
+  assert.equal(classifyAcpError({ code: 429, message: 'HTTP 429 too many requests' }).code, 'ACP_NETWORK_OR_PROXY')
+
+  // Lost models
+  assert.equal(classifyAcpError(new Error('unknown model key MODEL_PLACEHOLDER_M26')).code, 'ACP_MODEL_UNAVAILABLE')
+
+  // detectAgyInBandNotice positive & negative checks
+  assert.deepEqual(
+    detectAgyInBandNotice('⚠ The stream was interrupted. Please continue the task you were working on.'),
+    { kind: 'transient_ignore' },
+  )
+  assert.deepEqual(detectAgyInBandNotice('⚠ Model produced invalid output.'), { kind: 'transient_ignore' })
+
+  const mediaErr = detectAgyInBandNotice('⚠ agent executor error: resolving message[52] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824')
+  assert.equal(mediaErr?.kind, 'failure')
+  assert.equal(mediaErr?.code, 'ACP_MEDIA_BUDGET_EXCEEDED')
+  assert.match(mediaErr?.message ?? '', /24 MiB/)
+
+  const thoughtErr = detectAgyInBandNotice('⚠ agent executor error: Error 400, Message: Corrupted thought signature, Status: INVALID_ARGUMENT')
+  assert.equal(thoughtErr?.code, 'ACP_CORRUPTED_THOUGHT_SIGNATURE')
+
+  const authErr = detectAgyInBandNotice('⚠ API error (attempt 1): UNAUTHENTICATED (code 401): token revoked')
+  assert.equal(authErr?.code, 'ACP_AUTH_REQUIRED')
+  assert.equal(authErr?.abortImmediately, true)
+
+  const quotaErr = detectAgyInBandNotice('⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): quota exceeded for user')
+  assert.equal(quotaErr?.code, 'ACP_QUOTA_EXCEEDED')
+  assert.equal(quotaErr?.abortImmediately, true)
+
+  const netErr = detectAgyInBandNotice('⚠ There was a network issue connecting to the server, please try again.')
+  assert.equal(netErr?.code, 'ACP_NETWORK_OR_PROXY')
+  assert.equal(netErr?.retryable, true)
+
+  // Negative checks: normal assistant markdown/prose with blank lines or warning callouts must NOT trigger.
+  assert.equal(detectAgyInBandNotice('⚠ Summary of findings:\n\nCheck disk space before retrying.'), undefined)
+  assert.equal(detectAgyInBandNotice('⚠ Note: make sure NO_PROXY includes localhost.'), undefined)
+  assert.equal(detectAgyInBandNotice('The API returned a normal explanation referencing UNAUTHENTICATED.'), undefined)
+})
+
+test('Adapter intercepts in-band pseudo end_turn failures, ignores transient interruption noise, and retries CatalogNotReady once', async () => {
+  const storageDomain = createSchemaValidatingStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  let scenario = 'media-budget'
+  let spawnCount = 0
+
+  const { ctx } = makeRecoveryEnv(storageDomain, () => {
+    spawnCount += 1
+    const curSpawn = spawnCount
+    return createRecoveryChild(app => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+        .onRequest(methods.agent.session.new, () => {
+          if (scenario === 'catalog-not-ready' && curSpawn === 1) {
+            throw new RequestError(-32603, 'Catalog not ready', { errorName: 'CatalogNotReady' })
+          }
+          return { sessionId: `agy-inband-${curSpawn}`, configOptions: sampleConfigOptions() }
+        })
+        .onRequest(methods.agent.session.resume, ({ params }) => ({
+          sessionId: params.sessionId,
+          configOptions: sampleConfigOptions(),
+        }))
+        .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+          if (scenario === 'media-budget') {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: {
+                  type: 'text',
+                  text: '⚠ agent executor error: mediaresolve: request inline media budget exceeded: exceeds limit 25165824',
+                },
+              },
+            })
+            return { stopReason: 'end_turn' }
+          }
+          if (scenario === 'transient-then-reply') {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: '⚠ The stream was interrupted. Please continue the task you were working on.' },
+              },
+            })
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'clean answer' },
+              },
+            })
+            return { stopReason: 'end_turn' }
+          }
+          if (scenario === 'auth-abort') {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: '⚠ API error (attempt 1): UNAUTHENTICATED (code 401): expired' },
+              },
+            })
+            return new Promise(() => {})
+          }
+          await client.notify(methods.client.session.update, {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'after catalog retry' } },
+          })
+          return { stopReason: 'end_turn' }
+        })
+    })
+  })
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+    temporaryRetryDelayMs: 5,
+    cancelWaitMs: 30,
+  })
+  try {
+    // 1. Media budget in-band error + end_turn must fail with ACP_MEDIA_BUDGET_EXCEEDED and keep cursor at 0.
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages: [userMsg('u1', 'check image')],
+      })),
+      error => error.code === 'ACP_MEDIA_BUDGET_EXCEEDED',
+    )
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 0)
+
+    // 2. Auth in-band error aborts immediately without waiting for hung prompt RPC.
+    scenario = 'auth-abort'
+    await assert.rejects(
+      () => collect(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-rec-1',
+        messages: [userMsg('u1', 'check image')],
+      })),
+      error => error.code === 'ACP_AUTH_REQUIRED',
+    )
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 0)
+
+    // 3. Transient interruption notice is ignored and real answer streams cleanly without banner.
+    scenario = 'transient-then-reply'
+    const chunks = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-1',
+      messages: [userMsg('u1', 'hello')],
+    }))
+    const emittedText = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.equal(emittedText, 'clean answer')
+    assert.equal(store.get('dsh-rec-1').forwardedUserCount, 1)
+
+    // 4. Temporary CatalogNotReady during newSession retries once transparently on a fresh session.
+    scenario = 'catalog-not-ready'
+    spawnCount = 0
+    const agent2 = {
+      id: 'dsh-rec-2',
+      session: { id: 'dsh-rec-2', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+      model: { current: () => ({ provider: 'antigravity-acp', model: 'gemini-4-neon' }), select() {} },
+    }
+    const origGet = ctx.agents.get
+    ctx.agents.get = id => (id === 'dsh-rec-2' ? agent2 : origGet(id))
+    const retryChunks = await collect(adapter.stream({
+      provider: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-rec-2',
+      messages: [userMsg('u2', 'retry catalog')],
+    }))
+    assert.equal(spawnCount, 2)
+    assert.equal(retryChunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'after catalog retry')
   } finally {
     await adapter.dispose()
     await store.close()

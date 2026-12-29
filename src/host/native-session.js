@@ -8,7 +8,7 @@ import {
   DEFAULT_STALL_TIMEOUT_MS,
   DEFAULT_TOOL_STALL_TIMEOUT_MS,
 } from './config.js'
-import { AntigravityError, formatAcpDiagnosticSuffix, isAuthRequired } from './errors.js'
+import { AntigravityError, detectAgyInBandNotice, formatAcpDiagnosticSuffix, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
 import { ToolActivityTracker } from './tool-activity.js'
 import { commandsSnapshot, planSnapshot } from './acp-snapshots.js'
@@ -303,7 +303,15 @@ export class NativeAcpSession {
       .filter(Boolean)
     const explicitAppend = typeof systemPromptAppend === 'string' ? systemPromptAppend.trim() : ''
     const effectiveSystemPromptAppend = [explicitAppend, ...bridgePromptAppends].filter(Boolean).join('\n\n') || undefined
-    const sessionOptions = effectiveSystemPromptAppend ? { systemPromptAppend: effectiveSystemPromptAppend } : undefined
+    const eagerMcpServers = activeBridges
+      .filter(bridge => bridge.eagerMcpServer && typeof bridge.mcpServer?.name === 'string' && bridge.mcpServer.name)
+      .map(bridge => bridge.mcpServer.name)
+    const sessionOptions = (effectiveSystemPromptAppend || eagerMcpServers.length > 0)
+      ? {
+          ...(effectiveSystemPromptAppend ? { systemPromptAppend: effectiveSystemPromptAppend } : {}),
+          ...(eagerMcpServers.length > 0 ? { eagerMcpServers } : {}),
+        }
+      : undefined
     let session
     let proc
     let replaying = false
@@ -847,6 +855,7 @@ export class NativeAcpSession {
       watchdog,
       endBridgePrompts,
       wakeUp,
+      abort: reason => turnController.abort(reason),
       waitWake: async () => {
         await new Promise(resolve => { wake = resolve })
         wake = undefined
@@ -854,7 +863,7 @@ export class NativeAcpSession {
     }
   }
 
-  async #closeTurnContext(turn, { pending, done, signal }) {
+  async #closeTurnContext(turn, { pending, done, signal, watchdogError = turn.watchdog.error }) {
     turn.watchdog.stop()
     turn.effectiveSignal.removeEventListener('abort', turn.wakeUp)
     if (this.#wakeTurn === turn.wakeUp) this.#wakeTurn = undefined
@@ -875,7 +884,7 @@ export class NativeAcpSession {
       pending,
       done,
       signal,
-      watchdogError: turn.watchdog.error,
+      watchdogError,
     })
   }
 
@@ -907,6 +916,8 @@ export class NativeAcpSession {
     let steerCancelTimedOut = false
     let steerCancelTimer
     let forceCloseNeeded = false
+    let provisionalInBandFailure
+    let inBandAbortError
     const turn = this.#openTurnContext({
       phase: 'running',
       signal,
@@ -917,6 +928,27 @@ export class NativeAcpSession {
       onUpdate: (update, activity) => {
         this.lastActivityAt = this.now()
         this.#observeUsageUpdate(update)
+        if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && update.content.text) {
+          const notice = detectAgyInBandNotice(update.content.text)
+          if (notice?.kind === 'transient_ignore') {
+            turn.wakeUp()
+            return
+          }
+          if (notice?.kind === 'failure') {
+            provisionalInBandFailure = notice
+            if (notice.abortImmediately && !this.hasSideEffects) {
+              inBandAbortError = new AntigravityError(notice.code, notice.message)
+              inBandAbortError.zeroActivity = !firstActivityFired && !this.hasSideEffects
+              inBandAbortError.retryable = notice.retryable === true
+              if (notice.forceRestart === true) inBandAbortError.forceRestart = true
+              turn.abort(inBandAbortError)
+            } else {
+              turn.wakeUp()
+            }
+            return
+          }
+          provisionalInBandFailure = undefined
+        }
         if (isSubstantiveTurnUpdate(update)) {
           this.receivedAnyActivity = true
           if (!firstActivityFired) {
@@ -977,7 +1009,7 @@ export class NativeAcpSession {
       while (!done || queue.length) {
         while (queue.length) {
           if (turn.effectiveSignal.aborted) {
-            throw turn.watchdog.error ?? new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
+            throw inBandAbortError ?? turn.watchdog.error ?? new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
           }
           if (steered) {
             queue.length = 0
@@ -985,6 +1017,7 @@ export class NativeAcpSession {
           }
           yield queue.shift()
         }
+        if (inBandAbortError) throw inBandAbortError
         if (turn.watchdog.error) throw turn.watchdog.error
         if (turn.effectiveSignal.aborted) {
           throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
@@ -998,6 +1031,7 @@ export class NativeAcpSession {
         }
         if (!done) await turn.waitWake()
       }
+      if (inBandAbortError) throw inBandAbortError
       if (turn.watchdog.error) throw turn.watchdog.error
       if (turn.effectiveSignal.aborted) {
         throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
@@ -1054,7 +1088,23 @@ export class NativeAcpSession {
         }
       }
       let reason = finishReason(stop)
-      if (!mapper.hasText && this.permissionDenied && (stop === 'end_turn' || stop === 'cancelled')) {
+      if (stop === 'end_turn' && provisionalInBandFailure) {
+        if (provisionalInBandFailure.forceRestart) forceCloseNeeded = true
+        if (!firstActivityFired && !this.hasSideEffects) {
+          const err = new AntigravityError(provisionalInBandFailure.code, provisionalInBandFailure.message)
+          err.zeroActivity = true
+          err.retryable = provisionalInBandFailure.retryable === true
+          if (provisionalInBandFailure.forceRestart === true) err.forceRestart = true
+          throw err
+        }
+        reason = {
+          kind: 'error',
+          failure: {
+            code: provisionalInBandFailure.code,
+            message: provisionalInBandFailure.message,
+          },
+        }
+      } else if (!mapper.hasText && this.permissionDenied && (stop === 'end_turn' || stop === 'cancelled')) {
         reason = {
           kind: 'error',
           failure: {
@@ -1082,7 +1132,12 @@ export class NativeAcpSession {
         steerCancelTimer = undefined
       }
       steerSignal?.removeEventListener('abort', onSteerAbort)
-      await this.#closeTurnContext(turn, { pending, done: done || forceCloseNeeded, signal })
+      await this.#closeTurnContext(turn, {
+        pending,
+        done: done || forceCloseNeeded,
+        signal,
+        watchdogError: inBandAbortError ?? turn.watchdog.error,
+      })
       if (forceCloseNeeded) await this.forceClose()
     }
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { acpArguments, buildSubprocessEnv } from '../src/host/acp-process.js'
+import { acpArguments, buildSubprocessEnv, parseAgyVersion } from '../src/host/acp-process.js'
 import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
 import { CONFIG_KEYS, parseModelRoute, resolveBinaryPath, resolveConfig } from '../src/host/config.js'
 
@@ -21,13 +21,16 @@ test('resolveConfig exposes only the 3 irreducible switches, ignores legacy auto
 
 test('acpArguments passes --dangerously-skip-permissions only when explicitly configured and buildSubprocessEnv strips or safeguards loopback proxy vars', () => {
   const noProxyBaseEnv = { PATH: '/usr/bin', HOME: '/tmp' }
-  assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, noProxyBaseEnv), undefined)
+  const noProxyEnv = buildSubprocessEnv({ stripHostProxyEnv: false }, noProxyBaseEnv)
+  assert.ok(noProxyEnv)
+  assert.equal(noProxyEnv.NO_PROXY, 'localhost,127.0.0.1,::1')
+  assert.equal(noProxyEnv.no_proxy, 'localhost,127.0.0.1,::1')
 
   const alreadySafeEnv = {
     PATH: '/usr/bin',
     HTTP_PROXY: 'http://127.0.0.1:7890',
-    NO_PROXY: 'localhost,127.0.0.1,.example.com',
-    no_proxy: '127.0.0.1, LOCALHOST, .example.com',
+    NO_PROXY: 'localhost,127.0.0.1,::1,.example.com',
+    no_proxy: '127.0.0.1, LOCALHOST, ::1, .example.com',
   }
   assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, alreadySafeEnv), undefined)
 
@@ -35,19 +38,26 @@ test('acpArguments passes --dangerously-skip-permissions only when explicitly co
   const loopbackSafe = buildSubprocessEnv({ stripHostProxyEnv: false }, baseEnv)
   assert.ok(loopbackSafe)
   assert.equal(loopbackSafe.HTTP_PROXY, 'http://127.0.0.1:7890')
-  assert.equal(loopbackSafe.NO_PROXY, '.example.com,127.0.0.1,localhost')
-  assert.equal(loopbackSafe.no_proxy, '.example.com,127.0.0.1,localhost')
+  assert.equal(loopbackSafe.NO_PROXY, '.example.com,localhost,127.0.0.1,::1')
+  assert.equal(loopbackSafe.no_proxy, '.example.com,localhost,127.0.0.1,::1')
 
   const unsetNoProxy = buildSubprocessEnv({ stripHostProxyEnv: false }, { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890' })
-  assert.equal(unsetNoProxy.NO_PROXY, '127.0.0.1,localhost')
-  assert.equal(unsetNoProxy.no_proxy, '127.0.0.1,localhost')
+  assert.equal(unsetNoProxy.NO_PROXY, 'localhost,127.0.0.1,::1')
+  assert.equal(unsetNoProxy.no_proxy, 'localhost,127.0.0.1,::1')
 
   const stripped = buildSubprocessEnv({ stripHostProxyEnv: true }, baseEnv)
   assert.equal(stripped.HTTP_PROXY, undefined)
   assert.equal(stripped.https_proxy, undefined)
   assert.equal(stripped.ALL_PROXY, undefined)
+  assert.equal(stripped.NO_PROXY, '.example.com,localhost,127.0.0.1,::1')
+  assert.equal(stripped.no_proxy, '.example.com,localhost,127.0.0.1,::1')
   assert.equal(stripped.PATH, '/usr/bin')
   assert.equal(baseEnv.HTTP_PROXY, 'http://127.0.0.1:7890')
+
+  assert.deepEqual(parseAgyVersion('1.6.5'), [1, 6, 5])
+  assert.deepEqual(parseAgyVersion('v1.5.26'), [1, 5, 26])
+  assert.deepEqual(parseAgyVersion('agy_acp_server_1.5.26-rc.1'), [1, 5, 26])
+  assert.equal(parseAgyVersion('dev-build'), undefined)
 
   assert.deepEqual(acpArguments({ sandbox: true, autoApproveTools: true }), ['acp', '--sandbox'])
   assert.deepEqual(acpArguments({ sandbox: false, autoApproveTools: true }), ['acp'])

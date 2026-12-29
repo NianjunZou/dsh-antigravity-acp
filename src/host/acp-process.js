@@ -72,9 +72,21 @@ export function acpArguments(config) {
   return args
 }
 
-function hasActiveProxyEnv(baseEnv) {
-  if (!baseEnv || typeof baseEnv !== 'object') return false
-  return PROXY_ENV_KEYS.some(key => typeof baseEnv[key] === 'string' && baseEnv[key].trim().length > 0)
+const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1']
+const EAGER_MCP_SERVERS_MIN_VERSION = [1, 5, 26]
+
+export function parseAgyVersion(version) {
+  if (typeof version !== 'string') return undefined
+  const match = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/.exec(version.trim())
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined
+}
+
+function compareVersions(left, right) {
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
 }
 
 function ensureLoopbackNoProxy(raw) {
@@ -83,15 +95,12 @@ function ensureLoopbackNoProxy(raw) {
     : []
   const seen = new Set(tokens.map(token => token.toLowerCase()))
   let changed = false
-  if (!seen.has('127.0.0.1')) {
-    tokens.push('127.0.0.1')
-    seen.add('127.0.0.1')
-    changed = true
-  }
-  if (!seen.has('localhost')) {
-    tokens.push('localhost')
-    seen.add('localhost')
-    changed = true
+  for (const host of LOOPBACK_NO_PROXY) {
+    if (!seen.has(host)) {
+      tokens.push(host)
+      seen.add(host)
+      changed = true
+    }
   }
   return { changed, value: tokens.join(',') }
 }
@@ -99,20 +108,21 @@ function ensureLoopbackNoProxy(raw) {
 /**
  * Build subprocess environment overrides when `stripHostProxyEnv` is enabled
  * (e.g. Clash TUN environments where leftover Electron proxy vars break API routing),
- * or ensure loopback hosts (`127.0.0.1`, `localhost`) bypass host proxy vars so
- * loopback MCP bridge calls stay local.
+ * and unconditionally ensure loopback hosts (`localhost`, `127.0.0.1`, `::1`)
+ * bypass both env proxies and OS-level proxy discovery so loopback MCP bridge calls stay local.
  */
 export function buildSubprocessEnv(config, baseEnv = process.env) {
+  const rawUpper = typeof baseEnv?.NO_PROXY === 'string' ? baseEnv.NO_PROXY : undefined
+  const rawLower = typeof baseEnv?.no_proxy === 'string' ? baseEnv.no_proxy : undefined
+  const mergedUpper = ensureLoopbackNoProxy(rawUpper ?? rawLower ?? '')
+  const mergedLower = ensureLoopbackNoProxy(rawLower ?? rawUpper ?? '')
   if (config?.stripHostProxyEnv) {
     const env = { ...baseEnv }
     for (const key of PROXY_ENV_KEYS) delete env[key]
+    env.NO_PROXY = mergedUpper.value
+    env.no_proxy = mergedLower.value
     return env
   }
-  if (!hasActiveProxyEnv(baseEnv)) return undefined
-  const rawUpper = typeof baseEnv.NO_PROXY === 'string' ? baseEnv.NO_PROXY : undefined
-  const rawLower = typeof baseEnv.no_proxy === 'string' ? baseEnv.no_proxy : undefined
-  const mergedUpper = ensureLoopbackNoProxy(rawUpper ?? rawLower ?? '')
-  const mergedLower = ensureLoopbackNoProxy(rawLower ?? rawUpper ?? '')
   const upperAlreadyOk = rawUpper !== undefined && !mergedUpper.changed
   const lowerAlreadyOk = rawLower !== undefined && !mergedLower.changed
   if (upperAlreadyOk && lowerAlreadyOk) return undefined
@@ -189,24 +199,36 @@ export class AcpProcess {
     return caps?.sessionCapabilities ?? caps?.session_capabilities
   }
 
-  #withSessionOptions(params, { additionalDirectories, systemPromptAppend } = {}) {
+  #withSessionOptions(params, { additionalDirectories, systemPromptAppend, eagerMcpServers } = {}) {
     let out = params
     if (this.supportsAdditionalDirectories && Array.isArray(additionalDirectories) && additionalDirectories.length > 0) {
       out = { ...out, additionalDirectories }
     }
+    const antigravityMeta = {}
     if (this.supportsSystemPromptAppend && typeof systemPromptAppend === 'string' && systemPromptAppend.trim().length > 0) {
+      antigravityMeta.systemPrompt = { append: systemPromptAppend }
+    }
+    if (this.supportsEagerMcpServers && Array.isArray(eagerMcpServers) && eagerMcpServers.length > 0) {
+      antigravityMeta.eagerMcpServers = [...eagerMcpServers]
+    }
+    if (Object.keys(antigravityMeta).length > 0) {
       out = {
         ...out,
         _meta: {
           ...(out._meta && typeof out._meta === 'object' ? out._meta : {}),
           antigravity: {
             ...(out._meta?.antigravity && typeof out._meta.antigravity === 'object' ? out._meta.antigravity : {}),
-            systemPrompt: { append: systemPromptAppend },
+            ...antigravityMeta,
           },
         },
       }
     }
     return out
+  }
+
+  get supportsEagerMcpServers() {
+    const parsed = parseAgyVersion(this.initializeResult?.agentInfo?.version)
+    return Boolean(parsed && compareVersions(parsed, EAGER_MCP_SERVERS_MIN_VERSION) >= 0)
   }
 
   get supportsLoadSession() {

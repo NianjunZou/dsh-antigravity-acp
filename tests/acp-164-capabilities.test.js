@@ -22,6 +22,7 @@ function createFakeRuntime({
   supportsAdditionalDirectories = true,
   supportsSessionClose = true,
   supportsSystemPromptAppend = true,
+  agentVersion = '1.6.4',
   useSnakeCaseCaps = false,
   hangClose = false,
   onNew,
@@ -61,7 +62,7 @@ function createFakeRuntime({
       const app = agent({ name: 'fake-agy-164' })
         .onRequest(methods.agent.initialize, async () => ({
           protocolVersion: 1,
-          agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' },
+          agentInfo: { name: 'Antigravity ACP Server', version: agentVersion },
           agentCapabilities: useSnakeCaseCaps
             ? {
                 load_session: true,
@@ -489,10 +490,11 @@ test('manifest keeps 0.4.x SemVer tolerance, externalizes dsh-storage-domain pee
   assert.equal(isLegacyAntigravityProvider('deepseek'), false)
 })
 
-test('AcpProcess forwards _meta.antigravity.systemPrompt.append on new/resume/load/fork only when advertised and non-empty', async () => {
+test('AcpProcess forwards _meta.antigravity.systemPrompt.append and eagerMcpServers according to agy capabilities/version', async () => {
   const calls = { new: [], resume: [], load: [], fork: [] }
   const runtimeSupported = createFakeRuntime({
     supportsSystemPromptAppend: true,
+    agentVersion: '1.6.5',
     onNew: p => calls.new.push(p),
     onResume: p => calls.resume.push(p),
     onLoad: p => calls.load.push(p),
@@ -506,23 +508,29 @@ test('AcpProcess forwards _meta.antigravity.systemPrompt.append on new/resume/lo
     onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
   })
   assert.equal(proc.supportsSystemPromptAppend, true)
+  assert.equal(proc.supportsEagerMcpServers, true)
   const directive = 'Use dsh_subagents instead of invoke_subagent.'
-  await proc.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
-  await proc.resumeSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
-  await proc.loadSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
-  await proc.forkSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  await proc.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: directive, eagerMcpServers: ['dsh_subagents'] })
+  await proc.resumeSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive, eagerMcpServers: ['dsh_subagents'] })
+  await proc.loadSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive, eagerMcpServers: ['dsh_subagents'] })
+  await proc.forkSession('agy-s1', '/repo/main', [], undefined, undefined, { systemPromptAppend: directive, eagerMcpServers: ['dsh_subagents'] })
   await proc.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: '   ' })
 
   assert.equal(calls.new[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.deepEqual(calls.new[0]._meta?.antigravity?.eagerMcpServers, ['dsh_subagents'])
   assert.equal(calls.resume[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.deepEqual(calls.resume[0]._meta?.antigravity?.eagerMcpServers, ['dsh_subagents'])
   assert.equal(calls.load[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.deepEqual(calls.load[0]._meta?.antigravity?.eagerMcpServers, ['dsh_subagents'])
   assert.equal(calls.fork[0]._meta?.antigravity?.systemPrompt?.append, directive)
+  assert.deepEqual(calls.fork[0]._meta?.antigravity?.eagerMcpServers, ['dsh_subagents'])
   assert.equal('_meta' in calls.new[1], false)
   await proc.dispose()
 
   const unsupportedCalls = []
   const runtimeOld = createFakeRuntime({
     supportsSystemPromptAppend: false,
+    agentVersion: '1.5.20',
     onNew: p => unsupportedCalls.push(p),
   })
   const procOld = await AcpProcess.start({
@@ -533,7 +541,8 @@ test('AcpProcess forwards _meta.antigravity.systemPrompt.append on new/resume/lo
     onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
   })
   assert.equal(procOld.supportsSystemPromptAppend, false)
-  await procOld.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: directive })
+  assert.equal(procOld.supportsEagerMcpServers, false)
+  await procOld.newSession('/repo/main', [], undefined, undefined, { systemPromptAppend: directive, eagerMcpServers: ['dsh_subagents'] })
   assert.equal('_meta' in unsupportedCalls[0], false)
   await procOld.dispose()
 })
