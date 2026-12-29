@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openDshToolBridge, selectBridgedTools } from '../src/host/dsh-tool-bridge.js'
+import { DSH_TIMELINE_SYSTEM_PROMPT_APPEND, openDshToolBridge, selectBridgedTools } from '../src/host/dsh-tool-bridge.js'
 
 const SAMPLE_DEFS = [
   { name: 'read', description: 'read file', parameters: { type: 'object' } },
@@ -10,6 +10,7 @@ const SAMPLE_DEFS = [
   { name: 'timeline_tree', description: 'timeline tree', parameters: { type: 'object' } },
   { name: 'list_subagent_routes', description: 'list routes', parameters: { type: 'object' } },
   { name: 'delegate_with_choice', description: 'delegate subagent', parameters: { type: 'object' } },
+  { name: 'interrupt_agent', description: 'interrupt subagent', parameters: { type: 'object' } },
   { name: 'cua_run_code', description: 'computer use', parameters: { type: 'object' } },
 ]
 
@@ -53,6 +54,7 @@ test('openDshToolBridge authenticates Bearer token, exposes activeCallCount, and
   assert.equal(bridge.activeCallCount, 0)
   assert.equal(bridge.hasTool('delegate_with_choice'), false)
   assert.equal(bridge.hasTool('list_subagent_routes'), false)
+  assert.equal(bridge.hasTool('interrupt_agent'), false)
   assert.equal(bridge.hasTool('bash'), false)
 
   try {
@@ -99,5 +101,59 @@ test('openDshToolBridge authenticates Bearer token, exposes activeCallCount, and
     }
   } finally {
     await bridge.close()
+  }
+})
+
+test('selectBridgedTools marks only core Timeline tools as alwaysLoad', () => {
+  const defs = [
+    { name: 'render_ui', description: 'ui', parameters: { type: 'object' } },
+    { name: 'timeline_tree', description: 'tree', parameters: { type: 'object' } },
+    { name: 'timeline_tasks', description: 'tasks', parameters: { type: 'object' } },
+    { name: 'timeline_pull', description: 'pull', parameters: { type: 'object' } },
+    { name: 'timeline_read', description: 'read', parameters: { type: 'object' } },
+    { name: 'timeline_reply', description: 'reply', parameters: { type: 'object' } },
+  ]
+  const byName = new Map(selectBridgedTools(defs).tools.map(tool => [tool.name, tool]))
+  for (const name of ['timeline_tree', 'timeline_tasks', 'timeline_pull']) {
+    assert.deepEqual(byName.get(name)._meta, { 'antigravity/alwaysLoad': true })
+  }
+  for (const name of ['render_ui', 'timeline_read', 'timeline_reply']) {
+    assert.equal(byName.get(name)._meta, undefined)
+  }
+})
+
+test('openDshToolBridge attaches Timeline systemPromptAppend and instructions only for non-subagent sessions with Timeline planning tools', async () => {
+  const makeCtx = (defs, agent) => ({
+    get(key) {
+      if (key === 'agents') return { get: id => (id === agent.id ? agent : undefined) }
+      if (key === 'tools') return { getAll: () => defs, execute: async () => ({ results: [] }) }
+      return undefined
+    },
+  })
+  const timelineDefs = [
+    { name: 'timeline_tree', description: 'tree', parameters: { type: 'object' } },
+    { name: 'timeline_tasks', description: 'tasks', parameters: { type: 'object' } },
+    { name: 'render_ui', description: 'ui', parameters: { type: 'object' } },
+  ]
+  const rootAgent = { id: 'root-tl', session: { header: { origin: 'root', delegationDepth: 0 } } }
+  const workerAgent = { id: 'worker-tl', session: { header: { origin: 'subagent', delegationDepth: 1 } } }
+
+  const withTimeline = await openDshToolBridge({ ctx: makeCtx(timelineDefs, rootAgent), agent: rootAgent })
+  const withoutTimeline = await openDshToolBridge({ ctx: makeCtx([timelineDefs[2]], rootAgent), agent: rootAgent })
+  const workerBridge = await openDshToolBridge({ ctx: makeCtx(timelineDefs, workerAgent), agent: workerAgent })
+  try {
+    assert.equal(withTimeline.systemPromptAppend, DSH_TIMELINE_SYSTEM_PROMPT_APPEND)
+    const initRes = await fetch(withTimeline.mcpServer.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: withTimeline.mcpServer.headers[0].value },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }),
+    })
+    const initBody = await initRes.json()
+    assert.match(initBody.result.instructions, /timeline_tree/)
+    assert.match(initBody.result.instructions, /timeline_tasks/)
+    assert.equal(withoutTimeline.systemPromptAppend, undefined)
+    assert.equal(workerBridge.systemPromptAppend, undefined)
+  } finally {
+    await Promise.all([withTimeline.close(), withoutTimeline.close(), workerBridge.close()])
   }
 })

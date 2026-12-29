@@ -1,11 +1,26 @@
 import { randomUUID } from 'node:crypto'
 import { openLoopbackMcpServer } from './loopback-mcp-server.js'
+import { isSubagentSession } from './model-utils.js'
 
 const MCP_NAME = 'dsh_tools'
 const MAX_RESULT_CHARS = 32 * 1024
 const MAX_CATALOG_BYTES = 16 * 1024
 const MAX_CONCURRENT_CALLS = 8
 const SOFT_CALL_TIMEOUT_MS = 165_000
+
+const ALWAYS_LOAD_TOOLS = new Set([
+  'timeline_tree',
+  'timeline_tasks',
+  'timeline_pull',
+])
+
+export const DSH_TIMELINE_SYSTEM_PROMPT_APPEND = [
+  'DSH Timeline Task Planning Policy:',
+  '- DSH Timeline is enabled for this session. Before substantive multi-step work (3+ distinct steps, multi-file changes, or long-running tasks), start or reuse a task tree with `mcp_dsh_tools_timeline_tree` and record checkable tasks with `mcp_dsh_tools_timeline_tasks` — do NOT rely solely on Antigravity built-in `update_steps`, which is not synced to DSH Timeline.',
+  '- Update leaf status/progress via `mcp_dsh_tools_timeline_tasks` at meaningful checkpoints as you work, preserving completed work. Before giving your final answer on planned work, save final progress and call `mcp_dsh_tools_timeline_pull` to verify no eligible tasks remain.',
+  '- In Orchestrator / plan-execute workflows, include Timeline tree creation and checkpoint updates in the execution plan so the execution phase tracks progress in DSH Timeline.',
+  '- If you receive a Timeline priority (P0), pause/continue, or user discussion notice, inspect details via `dsh_tools` (`timeline_read`) if needed and save replies with `timeline_reply`.',
+].join('\n')
 
 /**
  * Tools that overlap Antigravity native tools or bypass DSH/Antigravity boundaries
@@ -35,6 +50,7 @@ export const PERMANENT_BLOCKLIST = new Set([
   'delegate_with_choice',
   'list_agents',
   'send_message',
+  'interrupt_agent',
   'wait_agent',
   'enter_worktree',
   'exit_worktree',
@@ -105,6 +121,7 @@ export function selectBridgedTools(allDefinitions) {
       name: def.name,
       description: rawDesc.length > 420 ? `${rawDesc.slice(0, 419)}…` : rawDesc,
       inputSchema: sanitizeSchemaNode(def.parameters ?? { type: 'object' }),
+      ...(ALWAYS_LOAD_TOOLS.has(def.name) ? { _meta: { 'antigravity/alwaysLoad': true } } : {}),
     }
     const bytes = Buffer.byteLength(JSON.stringify(entry), 'utf8')
     if (selected.length > 0 && totalBytes + bytes > MAX_CATALOG_BYTES) break
@@ -150,8 +167,16 @@ function formatContentBlocks(blocks, additionalContexts) {
   return [{ type: 'text', text }]
 }
 
-function buildBridgeInstructions() {
-  return 'Curated DSH host tools. DSH approval, guard, and sandbox rules apply to every call on this server.'
+function buildBridgeInstructions(hasTimelinePlanning = false) {
+  const lines = [
+    'Curated DSH host tools. DSH approval, guard, and sandbox rules apply to every call on this server.',
+  ]
+  if (hasTimelinePlanning) {
+    lines.push(
+      'DSH Timeline is active: use timeline_tree, timeline_tasks, and timeline_pull (with timeline_read and timeline_reply for discussions) to track multi-step work in DSH Timeline instead of relying solely on built-in update_steps.',
+    )
+  }
+  return lines.join('\n')
 }
 
 /**
@@ -183,6 +208,8 @@ export async function openDshToolBridge({ ctx, agent }) {
   if (initial.tools.length === 0) return undefined
 
   const initialNames = new Set(initial.tools.map(t => t.name))
+  const isWorker = isSubagentSession(agent, ctx)
+  const hasTimelinePlanning = !isWorker && initialNames.has('timeline_tree') && initialNames.has('timeline_tasks')
 
   function validateCall(params) {
     const name = params?.name
@@ -245,7 +272,7 @@ export async function openDshToolBridge({ ctx, agent }) {
 
   const mcp = await openLoopbackMcpServer({
     name: MCP_NAME,
-    instructions: buildBridgeInstructions(),
+    instructions: buildBridgeInstructions(hasTimelinePlanning),
     maxConcurrentCalls: MAX_CONCURRENT_CALLS,
     listTools: () => readCurrentCatalog().tools,
     validateCall,
@@ -256,6 +283,7 @@ export async function openDshToolBridge({ ctx, agent }) {
 
   return {
     mcpServer: mcp.mcpServer,
+    ...(hasTimelinePlanning ? { systemPromptAppend: DSH_TIMELINE_SYSTEM_PROMPT_APPEND } : {}),
     hasTool: name => initialNames.has(name),
     toolNames: () => [...initialNames],
     get activeCallCount() { return mcp.activeCallCount },

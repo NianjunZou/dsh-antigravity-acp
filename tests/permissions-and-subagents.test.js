@@ -8,7 +8,8 @@ import { resolveConfig } from '../src/host/config.js'
 import { inject as hostInject } from '../src/host/index.js'
 import { isSubagentSession } from '../src/host/model-utils.js'
 import { buildPermissionReason, isInteractionPlaceholder, NativeAcpSession } from '../src/host/native-session.js'
-import { openSubagentBridge } from '../src/host/subagent-bridge.js'
+import { DSH_TIMELINE_SYSTEM_PROMPT_APPEND } from '../src/host/dsh-tool-bridge.js'
+import { DSH_SUBAGENT_SYSTEM_PROMPT_APPEND, openSubagentBridge } from '../src/host/subagent-bridge.js'
 
 function writableFromPassThrough(passThrough) {
   return new WritableStream({
@@ -542,4 +543,105 @@ test('danger-full-access falls back to allow_always only when no allow_once is o
   const ask = createPermSession({ preset: 'default', policy: 'ask', approvalRequest: async () => 'allowed-once' })
   const askDecision = await ask.session.onPermission(allowAlwaysOnly[0])
   assert.deepEqual(askDecision, { outcome: { outcome: 'cancelled' } })
+})
+
+test('Timeline systemPromptAppend merges with subagent policy, persists on Orchestrator, and reconnects on toggle', async () => {
+  let receivedAppend
+  let currentModel = 'gemini-4-neon'
+  let timelineEnabled = true
+  const modelOptions = () => [
+    { id: 'model', category: 'model', currentValue: currentModel, options: [{ value: 'gemini-4-neon' }, { value: 'gemini-pro-orchestrator-neon' }] },
+  ]
+  const agent = {
+    id: 'root-tl-bridge',
+    session: { id: 'root-tl-bridge', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+    ctx: { on: () => () => {} },
+    model: { current: () => ({ provider: PROVIDER, model: currentModel }), select() {} },
+  }
+  const storageDomain = createMemoryStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    agents: { get: id => (id === 'root-tl-bridge' ? agent : undefined), list: () => [agent] },
+    workingDirectory: { get: () => '/repo/tl-bridges' },
+    subprocess: {
+      resolveExecutable: async bin => bin,
+      spawn: () => createFakeAcpChild(app => {
+        app
+          .onRequest(methods.agent.initialize, () => ({
+            protocolVersion: 1,
+            agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+          }))
+          .onRequest(methods.agent.session.new, ({ params }) => {
+            receivedAppend = params._meta?.antigravity?.systemPrompt?.append
+            return { sessionId: 'agy-tl-1', configOptions: modelOptions() }
+          })
+          .onRequest(methods.agent.session.resume, ({ params }) => {
+            receivedAppend = params._meta?.antigravity?.systemPrompt?.append
+            return { configOptions: modelOptions() }
+          })
+          .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+            if (params.configId === 'model') currentModel = params.value
+            return { configOptions: modelOptions() }
+          })
+          .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+            })
+            return { stopReason: 'end_turn' }
+          })
+      }),
+    },
+    get(key) {
+      if (key === 'agents') return ctx.agents
+      if (key === 'tools') {
+        return {
+          getAll: () => (timelineEnabled
+            ? [
+                { name: 'timeline_tree', description: 'tree', parameters: { type: 'object' } },
+                { name: 'timeline_tasks', description: 'tasks', parameters: { type: 'object' } },
+                { name: 'render_ui', description: 'ui', parameters: { type: 'object' } },
+              ]
+            : [{ name: 'render_ui', description: 'ui', parameters: { type: 'object' } }]),
+          execute: async () => ({ results: [] }),
+        }
+      }
+      if (key === 'subagents') {
+        return {
+          getProvider: name => (name === 'spawn' ? { continuable: true } : undefined),
+          resolveMaxDepth: () => 2,
+          rootOf: a => a,
+        }
+      }
+      if (key === 'sessionPersistence' || key === 'sessionQuery' || key === 'llm') return {}
+      return undefined
+    },
+  }
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, { sleepCheckIntervalMs: 0 })
+  try {
+    const history = [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }]
+    for await (const _ of adapter.stream({ provider: PROVIDER, model: 'gemini-4-neon', sessionId: 'root-tl-bridge', messages: history })) { /* drain */ }
+    assert.equal(receivedAppend, `${DSH_TIMELINE_SYSTEM_PROMPT_APPEND}\n\n${DSH_SUBAGENT_SYSTEM_PROMPT_APPEND}`)
+    assert.equal(adapter.sessionMeta.get('root-tl-bridge')?.timelineBridgeRequested, true)
+
+    history.push({ id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] })
+    history.push({ id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'plan it' }] })
+    for await (const _ of adapter.stream({ provider: PROVIDER, model: 'gemini-pro-orchestrator-neon', sessionId: 'root-tl-bridge', messages: history })) { /* drain */ }
+    assert.equal(receivedAppend, DSH_TIMELINE_SYSTEM_PROMPT_APPEND)
+    assert.equal(adapter.sessions.get('root-tl-bridge').sessionId, 'agy-tl-1')
+    assert.equal(adapter.sessionMeta.get('root-tl-bridge')?.timelineBridgeRequested, true)
+
+    timelineEnabled = false
+    history.push({ id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] })
+    history.push({ id: 'u3', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'without timeline' }] })
+    for await (const _ of adapter.stream({ provider: PROVIDER, model: 'gemini-pro-orchestrator-neon', sessionId: 'root-tl-bridge', messages: history })) { /* drain */ }
+    assert.equal(receivedAppend, undefined)
+    assert.equal(adapter.sessions.get('root-tl-bridge').sessionId, 'agy-tl-1')
+    assert.equal(adapter.sessionMeta.get('root-tl-bridge')?.timelineBridgeRequested, false)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
 })

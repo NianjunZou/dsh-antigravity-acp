@@ -29,6 +29,7 @@ import {
   isAgentMessage,
   isHumanMessage,
   isSubagentSession,
+  isTimelinePriorityNotice,
   MAX_SINGLE_IMAGE_BYTES,
   optionValues,
   rebaseBindingAfterRewind,
@@ -644,9 +645,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (!agent) throw failure('The DSH Session is not active. Reopen it before using Antigravity.', 'ACP_SESSION_UNAVAILABLE')
     const cwd = this.ctx.workingDirectory.get(agent.session)
     const subagentSession = isSubagentSession(agent, this.ctx)
-    const isPromptMessage = message => isHumanMessage(message) || (subagentSession && isAgentMessage(message))
-    const userMessages = options.messages.filter(isPromptMessage)
-    return { sessionId, agent, cwd, subagentSession, isPromptMessage, userMessages }
+    const isSteerMessage = message => isHumanMessage(message) || (subagentSession && isAgentMessage(message))
+    const isPromptMessage = message => isSteerMessage(message) || (!subagentSession && isTimelinePriorityNotice(message))
+    const userMessages = options.messages.filter(isSteerMessage)
+    return { sessionId, agent, cwd, subagentSession, isSteerMessage, isPromptMessage, userMessages }
   }
 
   async #resolveBindingAndFork({ options, agent, sessionId, cwd, subagentSession, isPromptMessage, userMessages, generation }) {
@@ -719,16 +721,39 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return { binding: currentBinding, previousCount, pendingHumanMessages }
   }
 
-  #isSessionReusable(sessionId, effectiveConfig, model, cwd) {
+  #wantsTimelineBridge(agent) {
+    if (!agent || isSubagentSession(agent, this.ctx)) return false
+    const toolsService = this.ctx.get?.('tools')
+    if (!toolsService || typeof toolsService.getAll !== 'function') return false
+    try {
+      const all = toolsService.getAll(agent)
+      if (!Array.isArray(all) || (all.length === 1 && all[0]?.name === 'run_code')) return false
+      let hasTree = false
+      let hasTasks = false
+      for (const def of all) {
+        if (def?.name === 'timeline_tree') hasTree = true
+        else if (def?.name === 'timeline_tasks') hasTasks = true
+        if (hasTree && hasTasks) return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  #isSessionReusable(sessionId, effectiveConfig, model, cwd, agent) {
     const cached = this.sessions.get(sessionId)
     const wantsSubagentBridge = !isOrchestratorModel(model)
+    const wantsTimelineBridge = this.#wantsTimelineBridge(agent)
     const additionalDirectoriesKey = JSON.stringify(this.#resolveAdditionalDirectories(sessionId, cwd))
     return Boolean(
       cached?.process
       && !cached?.disconnected
       && !cached?.staleAfterSleep
       && Boolean(cached.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions)
+      && Boolean(cached.config?.sandbox) === Boolean(effectiveConfig.sandbox)
       && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) === wantsSubagentBridge
+      && Boolean(this.sessionMeta.get(sessionId)?.timelineBridgeRequested) === wantsTimelineBridge
       && (this.sessionMeta.get(sessionId)?.additionalDirectoriesKey ?? '[]') === additionalDirectoriesKey,
     )
   }
@@ -827,7 +852,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
   async *#runTurnWithAutoHeal({
     turnState, options, sessionId, agent, cwd, binding: initialBinding,
-    effectiveConfig, generation, previousCount, pendingHumanMessages, promptBlocks, wasReused,
+    effectiveConfig, generation, previousCount, pendingHumanMessages, promptBlocks, wasReused, isPromptMessage, isSteerMessage = isPromptMessage,
   }) {
     let binding = initialBinding
     this.statusService?.update?.(sessionId, { delivery: 'sending' })
@@ -887,18 +912,46 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       return classified
     }
 
+    const steerController = new AbortController()
+    const hasPendingPromptSteer = () => Array.isArray(agent?.inbox?.nextStep) && agent.inbox.nextStep.some(isSteerMessage)
+    let stopSteerWatch
+    if (typeof this.ctx.on === 'function' && agent?.session) {
+      stopSteerWatch = this.ctx.on('session/event', (session, event) => {
+        if (session !== agent.session) return
+        if (event?.type !== 'agent/inbox/spliced') return
+        if (event?.data?.target !== 'next-step') return
+        if (!Array.isArray(event.data.inserted) || !event.data.inserted.some(isSteerMessage)) return
+        if (!steerController.signal.aborted) steerController.abort()
+      })
+    }
+    if (hasPendingPromptSteer() && !steerController.signal.aborted) steerController.abort()
+
+    let steeredBeforePrompt = false
     const runTurn = async function* () {
-      await turnState.session.applySelection(options.model, options.reasoningEffort)
+      steeredBeforePrompt = false
+      if (steerController.signal.aborted) {
+        steeredBeforePrompt = true
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      const desiredMode = this.#resolveDesiredMode(agent, turnState.session)
+      await turnState.session.applySelection(options.model, options.reasoningEffort, desiredMode)
       this.assertGeneration(generation)
       yield* turnState.session.prompt(promptBlocks, options.signal, {
+        steerSignal: steerController.signal,
         onFirstActivity: () => {
           hadSubstantiveActivity = true
           this.statusService?.update?.(sessionId, { delivery: 'in-flight' })
           commitCursor(undefined, { markDelivered: false })
         },
         onTurnSummary: summary => { void commitCursor(summary, { markDelivered: false }) },
+        onSteered: info => {
+          if (info?.beforePrompt) steeredBeforePrompt = true
+        },
       })
-      await commitCursor(undefined, { markDelivered: true })
+      if (!steeredBeforePrompt) {
+        await commitCursor(undefined, { markDelivered: true })
+      }
     }.bind(this)
 
     try {
@@ -934,6 +987,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       } catch (retryError) {
         throw reportFailure(retryError)
       }
+    } finally {
+      if (typeof stopSteerWatch === 'function') stopSteerWatch()
     }
   }
 
@@ -942,7 +997,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.assertDeployment(config)
     const endTask = this.beginTask()
     try {
-      const { sessionId, agent, cwd, subagentSession, isPromptMessage, userMessages } = this.#resolveStreamContext(options)
+      const { sessionId, agent, cwd, subagentSession, isSteerMessage, isPromptMessage, userMessages } = this.#resolveStreamContext(options)
       let { binding, forkSource } = await this.#resolveBindingAndFork({
         options, agent, sessionId, cwd, subagentSession, isPromptMessage, userMessages, generation,
       })
@@ -960,7 +1015,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.statusService?.update?.(sessionId, {
         permissionBypassed: effectiveConfig.dangerouslySkipPermissions === true,
       })
-      let wasReused = this.#isSessionReusable(sessionId, effectiveConfig, options.model, cwd)
+      let wasReused = this.#isSessionReusable(sessionId, effectiveConfig, options.model, cwd, agent)
       this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
       this.clearIdleTimer(sessionId)
       const turnState = { session: this.sessions.get(sessionId), commitPromise: undefined }
@@ -979,7 +1034,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         })
         yield* this.#runTurnWithAutoHeal({
           turnState, options, sessionId, agent, cwd, binding,
-          effectiveConfig, generation, previousCount, pendingHumanMessages, promptBlocks, wasReused,
+          effectiveConfig, generation, previousCount, pendingHumanMessages, promptBlocks, wasReused, isPromptMessage, isSteerMessage,
         })
       } finally {
         if (turnState.commitPromise) await turnState.commitPromise
@@ -1033,8 +1088,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const configMismatch = Boolean(session)
       && Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)
     const wantsSubagentBridge = !isOrchestratorModel(model)
-    const bridgeMismatch = Boolean(session)
-      && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) !== wantsSubagentBridge
+    const wantsTimelineBridge = this.#wantsTimelineBridge(agent)
+    const bridgeMismatch = Boolean(session) && (
+      Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) !== wantsSubagentBridge
+      || Boolean(this.sessionMeta.get(sessionId)?.timelineBridgeRequested) !== wantsTimelineBridge
+    )
     const additionalDirectories = this.#resolveAdditionalDirectories(sessionId, cwd)
     const additionalDirectoriesKey = JSON.stringify(additionalDirectories)
     const additionalDirectoriesMismatch = Boolean(session)
@@ -1099,6 +1157,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.sessionMeta.set(sessionId, {
         isSubagent: isSubagentSession(agent, this.ctx),
         subagentBridgeRequested: wantsSubagentBridge,
+        timelineBridgeRequested: wantsTimelineBridge,
         additionalDirectoriesKey,
         additionalDirectoriesCount: additionalDirectories.length,
       })
