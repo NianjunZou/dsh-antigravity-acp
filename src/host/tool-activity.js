@@ -1,4 +1,4 @@
-import { isInteractionPlaceholder } from './process-updates.js'
+import { isInteractionPlaceholder, isSubagentSessionToolName, summarizeOrchestratorToolInput } from './process-updates.js'
 
 /**
  * The only persisted artifact of the read-only Antigravity tool activity view.
@@ -24,12 +24,13 @@ const MAX_EVENT_BYTES = 4096
 const MAX_DIFF_TEXT_BYTES = 512
 
 const INPUT_KEYS = [
+  'toolSummary',
   'command', 'CommandLine', 'cmd',
   'path', 'Path', 'file_path', 'filePath', 'file',
-  'cwd', 'dir', 'directory', 'target',
-  'pattern', 'query', 'url', 'toolSummary',
+  'target', 'pattern', 'query', 'url',
+  'cwd', 'dir', 'directory',
 ]
-const OUTPUT_KEYS = ['error', 'message', 'stderr', 'output', 'stdout', 'text', 'result']
+const OUTPUT_KEYS = ['error', 'message', 'stderr', 'output', 'stdout', 'text', 'result', 'reply', 'summary', 'status']
 
 function isTerminalStatus(status) {
   return status === 'completed' || status === 'failed'
@@ -66,7 +67,9 @@ function bytesOf(value) {
   }
 }
 
-function summarizeInput(rawInput) {
+function summarizeInput(rawInput, toolName) {
+  const structured = summarizeOrchestratorToolInput(rawInput, toolName)
+  if (structured) return structured
   if (typeof rawInput === 'string') return singleLine(rawInput) || undefined
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
   for (const key of INPUT_KEYS) {
@@ -74,6 +77,20 @@ function summarizeInput(rawInput) {
     if (typeof value === 'string' && value.trim()) return singleLine(value) || undefined
   }
   return undefined
+}
+
+function extractSessionRefs(rawOutput, toolName) {
+  if (!isSubagentSessionToolName(toolName) || !rawOutput) return []
+  const ids = []
+  if (typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
+    for (const candidate of [rawOutput.conversationId, rawOutput.sessionId, rawOutput.data?.conversationId, rawOutput.data?.sessionId]) {
+      if (typeof candidate === 'string' && candidate.trim()) ids.push(clipChars(candidate.trim(), 120))
+    }
+  } else if (typeof rawOutput === 'string') {
+    const match = /"(?:conversationId|sessionId)"\s*:\s*"([^"]{4,120})"/.exec(rawOutput)
+    if (match?.[1]) ids.push(clipChars(match[1].trim(), 120))
+  }
+  return [...new Set(ids)]
 }
 
 function summarizeOutput(rawOutput) {
@@ -226,7 +243,7 @@ export class ToolActivityTracker {
       else delete state.locations
     }
     if ('rawInput' in update) {
-      const inputSummary = summarizeInput(update.rawInput)
+      const inputSummary = summarizeInput(update.rawInput, state.name)
       if (inputSummary) state.inputSummary = inputSummary
       else delete state.inputSummary
     }
@@ -240,6 +257,18 @@ export class ToolActivityTracker {
       const errorMessage = extractErrorMessage(update.rawOutput)
       if (errorMessage) state.error = errorMessage
       else delete state.error
+      const sessionRefs = extractSessionRefs(update.rawOutput, state.name)
+      if (sessionRefs.length > 0) {
+        const existing = Array.isArray(state.content) ? [...state.content] : []
+        const seen = new Set(existing.filter(item => item?.type === 'session').map(item => item.sessionId))
+        for (const sessionId of sessionRefs) {
+          if (seen.has(sessionId) || existing.length >= MAX_CONTENT_ITEMS) continue
+          existing.push({ type: 'session', sessionId })
+          seen.add(sessionId)
+        }
+        const bounded = normalizeContent(existing)
+        if (bounded) state.content = bounded
+      }
     }
 
     const snapshot = this.#snapshot(state, now)

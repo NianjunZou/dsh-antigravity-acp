@@ -7,10 +7,11 @@ const MAX_SUMMARY_LENGTH = 200
 const MAX_PLAN_ENTRIES = 20
 const MAX_PLAN_MARKDOWN_LENGTH = 600
 const RAW_INPUT_KEYS = [
+  'toolSummary',
   'command', 'CommandLine', 'cmd',
   'path', 'Path', 'file_path', 'filePath', 'file',
-  'cwd', 'dir', 'directory', 'target',
-  'pattern', 'query', 'url',
+  'target', 'pattern', 'query', 'url',
+  'cwd', 'dir', 'directory',
 ]
 
 export function isInteractionPlaceholder(item) {
@@ -45,7 +46,113 @@ function formatTag(kind, name) {
   return cleanKind || cleanName || 'tool'
 }
 
-function extractInputSummary(rawInput) {
+const ORCHESTRATOR_TOOLS_WITH_SESSION_REFS = new Set([
+  'invoke_subagent',
+  'send_message',
+  'manage_subagents',
+  'define_subagent',
+  'run_workflow',
+  'swarm',
+])
+
+function readNonEmptyString(obj, ...keys) {
+  if (!obj || typeof obj !== 'object') return ''
+  for (const key of keys) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return ''
+}
+
+export function isSubagentSessionToolName(toolName) {
+  return typeof toolName === 'string' && ORCHESTRATOR_TOOLS_WITH_SESSION_REFS.has(toolName.trim().toLowerCase())
+}
+
+/**
+ * Extract compact single-line summary for Orchestrator / agy native planning & subagent tools.
+ * Returns undefined for other tools so callers fall back to generic path/command keys.
+ */
+export function summarizeOrchestratorToolInput(rawInput, toolName) {
+  const name = typeof toolName === 'string' ? toolName.trim().toLowerCase() : ''
+  if (!name || !rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
+
+  if (name === 'invoke_subagent') {
+    const role = readNonEmptyString(rawInput, 'Role', 'role')
+    const typeName = readNonEmptyString(rawInput, 'TypeName', 'typeName')
+    const model = readNonEmptyString(rawInput, 'Model', 'model')
+    const workspace = readNonEmptyString(rawInput, 'Workspace', 'workspace')
+    const prompt = readNonEmptyString(rawInput, 'Prompt', 'prompt')
+    const head = role || typeName || 'subagent'
+    const meta = [
+      typeName && role && typeName !== role ? typeName : '',
+      model && model !== 'inherit' ? model : '',
+      workspace && workspace !== 'inherit' ? workspace : '',
+    ].filter(Boolean).join(', ')
+    const promptFirst = prompt ? singleLine(prompt, 110) : ''
+    return singleLine(`${head}${meta ? ` (${meta})` : ''}${promptFirst ? ` — ${promptFirst}` : ''}`, MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'send_message') {
+    const recipient = readNonEmptyString(rawInput, 'Recipient', 'recipient')
+    const message = readNonEmptyString(rawInput, 'Message', 'message')
+    if (!recipient && !message) return undefined
+    const text = recipient && message
+      ? `→ ${recipient}: ${singleLine(message, 140)}`
+      : (recipient || singleLine(message, MAX_SUMMARY_LENGTH))
+    return singleLine(text, MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'manage_subagents' || name === 'manage_task') {
+    const action = readNonEmptyString(rawInput, 'Action', 'action')
+    const taskId = readNonEmptyString(rawInput, 'TaskId', 'taskId')
+    const rawIds = Array.isArray(rawInput.ConversationIds)
+      ? rawInput.ConversationIds
+      : (Array.isArray(rawInput.conversationIds) ? rawInput.conversationIds : [])
+    const ids = rawIds.filter(Boolean).join(', ')
+    const targets = taskId || ids
+    const input = readNonEmptyString(rawInput, 'Input', 'input')
+    return singleLine(`${action}${targets ? ` ${targets}` : ''}${input ? ` — ${singleLine(input, 80)}` : ''}`.trim(), MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'define_subagent') {
+    const defName = readNonEmptyString(rawInput, 'Name', 'name')
+    const desc = readNonEmptyString(rawInput, 'Description', 'description')
+    return singleLine(`${defName}${desc ? ` — ${singleLine(desc, 130)}` : ''}`.trim(), MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'run_workflow') {
+    return singleLine(readNonEmptyString(rawInput, 'Description', 'description') || readNonEmptyString(rawInput, 'ScriptPath', 'scriptPath'), MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'swarm') {
+    const action = readNonEmptyString(rawInput, 'action', 'Action')
+    const targetName = readNonEmptyString(rawInput, 'name', 'title')
+    const model = readNonEmptyString(rawInput, 'model')
+    const brief = readNonEmptyString(rawInput, 'brief')
+    return singleLine(`${action}${targetName ? ` ${targetName}` : ''}${model ? ` (${model})` : ''}${brief ? ` — ${singleLine(brief, 100)}` : ''}`.trim(), MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'update_steps' && Array.isArray(rawInput.steps)) {
+    const steps = rawInput.steps.filter(s => s && typeof s.title === 'string')
+    if (steps.length > 0) {
+      const done = steps.filter(s => s.status === 'done' || s.status === 'completed').length
+      const active = steps.find(s => s.status === 'in_progress') ?? steps.findLast?.(s => s.status === 'done' || s.status === 'completed')
+      return singleLine(`${done}/${steps.length} done${active ? ` · ${singleLine(active.title, 120)}` : ''}`, MAX_SUMMARY_LENGTH) || undefined
+    }
+  }
+  if (name === 'update_focus') {
+    return singleLine(readNonEmptyString(rawInput, 'focus'), MAX_SUMMARY_LENGTH) || undefined
+  }
+  if (name === 'exit_plan_mode') {
+    const plan = readNonEmptyString(rawInput, 'plan')
+    if (plan) {
+      const firstLine = plan.split(/\r?\n/).map(l => l.replace(/^#+\s*/, '').trim()).find(Boolean) ?? ''
+      return singleLine(firstLine, MAX_SUMMARY_LENGTH) || undefined
+    }
+  }
+  if (name === 'enter_plan_mode') {
+    return singleLine(readNonEmptyString(rawInput, 'reason'), MAX_SUMMARY_LENGTH) || undefined
+  }
+  return undefined
+}
+
+function extractInputSummary(rawInput, toolName) {
+  const structured = summarizeOrchestratorToolInput(rawInput, toolName)
+  if (structured) return structured
   if (typeof rawInput === 'string') {
     const normalized = rawInput.trim().startsWith('file://')
       ? (rewriteFileUri(rawInput.trim()) ?? rawInput.trim())
@@ -220,7 +327,7 @@ export class ProcessTracker {
     const nextName = typeof update.name === 'string' && update.name.trim() ? update.name.trim() : (prev?.name ?? '')
     const nextKind = typeof update.kind === 'string' && update.kind.trim() ? update.kind.trim() : (prev?.kind ?? '')
     const nextTitle = typeof update.title === 'string' && update.title.trim() ? update.title.trim() : (prev?.title ?? '')
-    const nextInput = extractInputSummary(update.rawInput) || prev?.inputSummary || ''
+    const nextInput = extractInputSummary(update.rawInput, nextName) || prev?.inputSummary || ''
     const nextDiffPaths = extractDiffPaths(update, prev?.diffPaths ?? [])
     const nextExitCode = extractExitCode(update, prev?.exitCode ?? null)
     const nextError = status === 'failed'

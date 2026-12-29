@@ -54,6 +54,68 @@ export function normalizeAcpUsage(raw) {
   }
 }
 
+/**
+ * Scale cumulative multi-step billed prompt usage down to the real instantaneous
+ * ACP context occupancy (`contextUsed`) while keeping cache-hit proportions intact.
+ * Returns `undefined` when scaling is unnecessary or inputs are invalid.
+ */
+export function scaleUsageToContextWindow(billedUsage, contextUsed) {
+  if (!billedUsage || typeof billedUsage !== 'object') return undefined
+  if (!isTokenCount(billedUsage.inputTokens) || !isTokenCount(billedUsage.outputTokens)) return undefined
+  if (!isTokenCount(contextUsed)) return undefined
+  const rawCacheRead = billedUsage.cacheReadTokens
+  const rawCacheWrite = billedUsage.cacheWriteTokens
+  const hasCacheRead = rawCacheRead !== undefined && isTokenCount(rawCacheRead)
+  const hasCacheWrite = rawCacheWrite !== undefined && isTokenCount(rawCacheWrite)
+  const billedPrompt = billedUsage.inputTokens
+    + (hasCacheRead ? rawCacheRead : 0)
+    + (hasCacheWrite ? rawCacheWrite : 0)
+  if (billedPrompt <= contextUsed) return undefined
+  const reasoningField = billedUsage.reasoningTokens !== undefined
+    && isTokenCount(billedUsage.reasoningTokens)
+    && billedUsage.reasoningTokens <= billedUsage.outputTokens
+    ? { reasoningTokens: billedUsage.reasoningTokens }
+    : {}
+  if (contextUsed === 0) {
+    return {
+      inputTokens: 0,
+      ...(hasCacheRead ? { cacheReadTokens: 0 } : {}),
+      ...(hasCacheWrite ? { cacheWriteTokens: 0 } : {}),
+      outputTokens: billedUsage.outputTokens,
+      ...reasoningField,
+      totalTokens: billedUsage.outputTokens,
+    }
+  }
+  const scale = contextUsed / billedPrompt
+  let cacheReadTokens = hasCacheRead ? Math.round(rawCacheRead * scale) : undefined
+  let cacheWriteTokens = hasCacheWrite ? Math.round(rawCacheWrite * scale) : undefined
+  const overflow = (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) - contextUsed
+  if (overflow > 0) {
+    if ((cacheReadTokens ?? 0) >= (cacheWriteTokens ?? 0) && cacheReadTokens !== undefined) {
+      const take = Math.min(cacheReadTokens, overflow)
+      cacheReadTokens -= take
+      if (overflow - take > 0 && cacheWriteTokens !== undefined) {
+        cacheWriteTokens = Math.max(0, cacheWriteTokens - (overflow - take))
+      }
+    } else if (cacheWriteTokens !== undefined) {
+      const take = Math.min(cacheWriteTokens, overflow)
+      cacheWriteTokens -= take
+      if (overflow - take > 0 && cacheReadTokens !== undefined) {
+        cacheReadTokens = Math.max(0, cacheReadTokens - (overflow - take))
+      }
+    }
+  }
+  const inputTokens = contextUsed - (cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0)
+  return {
+    inputTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    outputTokens: billedUsage.outputTokens,
+    ...reasoningField,
+    totalTokens: contextUsed + billedUsage.outputTokens,
+  }
+}
+
 export function isHumanMessage(message) {
   if (message.role !== 'user') return false
   const kind = message.source?.kind
@@ -67,6 +129,11 @@ export function isHumanMessage(message) {
 export function isAgentMessage(message) {
   if (message?.role !== 'user') return false
   return message.source?.kind === 'agent-message'
+}
+
+/** A host-injected Timeline priority notice (e.g. P0 change via agent.inject). */
+export function isTimelinePriorityNotice(message) {
+  return message?.role === 'user' && message?.source?.kind === 'timeline-priority'
 }
 
 /** A rewind plugin marker: a DSH user/message with its own source kind. */

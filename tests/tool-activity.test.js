@@ -317,3 +317,106 @@ test('a throwing tool activity observer never breaks the prompt', async () => {
   }
   assert.equal(sawText, true)
 })
+
+test('tool activity snapshot: extracts Orchestrator payloads cleanly within 4 KiB without polluting non-subagent tools', () => {
+  const tracker = new ToolActivityTracker({ now: () => 500 })
+
+  const subagentSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-sub-1',
+    name: 'invoke_subagent',
+    kind: 'other',
+    title: 'Run invoke_subagent',
+    status: 'completed',
+    rawInput: {
+      Role: 'Codebase Researcher',
+      TypeName: 'research',
+      Model: 'flash',
+      Workspace: 'inherit',
+      Prompt: 'Inspect the auth module\nand summarize callers.',
+    },
+    rawOutput: { conversationId: 'conv-agy-sub-42', status: 'launched' },
+  })
+  assert.ok(subagentSnap.inputSummary.includes('Codebase Researcher'))
+  assert.ok(subagentSnap.inputSummary.includes('flash'))
+  assert.equal(subagentSnap.inputDetail, undefined)
+  assert.deepEqual(subagentSnap.content, [{ type: 'session', sessionId: 'conv-agy-sub-42' }])
+
+  const stepsSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-steps-1',
+    name: 'update_steps',
+    kind: 'other',
+    title: 'Run update_steps',
+    status: 'completed',
+    rawInput: {
+      steps: [
+        { title: 'Inspect contracts', status: 'done' },
+        { title: 'Apply patch', status: 'in_progress' },
+        { title: 'Run tests', status: 'pending' },
+      ],
+    },
+  })
+  assert.equal(stepsSnap.inputSummary, '1/3 done · Apply patch')
+
+  const planSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-plan-1',
+    name: 'exit_plan_mode',
+    kind: 'other',
+    title: 'Run exit_plan_mode',
+    status: 'completed',
+    rawInput: { plan: '### Step 1: Upgrade\n' + 'x'.repeat(5000) },
+  })
+  assert.equal(planSnap.inputSummary, 'Step 1: Upgrade')
+  assert.ok(Buffer.byteLength(JSON.stringify(planSnap), 'utf8') <= 4096)
+
+  const msgSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-msg-1',
+    name: 'send_message',
+    kind: 'other',
+    title: 'Run send_message',
+    status: 'completed',
+    rawInput: { Recipient: 'conv-agy-sub-42', Message: 'Focus on token refresh' },
+  })
+  assert.equal(msgSnap.inputSummary, '→ conv-agy-sub-42: Focus on token refresh')
+
+  const taskSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-task-1',
+    name: 'manage_task',
+    kind: 'other',
+    title: 'Run manage_task',
+    status: 'completed',
+    rawInput: { Action: 'status', TaskId: 'task-9' },
+  })
+  assert.equal(taskSnap.inputSummary, 'status task-9')
+
+  const readSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-read-1',
+    name: 'read_file',
+    kind: 'read',
+    title: 'Read config',
+    status: 'completed',
+    rawInput: { Path: '/repo/config.json' },
+    rawOutput: '{"sessionId":"not-a-subagent-ref"}',
+  })
+  assert.equal(readSnap.content, undefined, 'non-subagent tool output must not be turned into session refs')
+
+  const mcpSnap = tracker.observe({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-mcp-1',
+    name: 'mcp_agy-fast_fast_apply_edits',
+    kind: 'other',
+    status: 'failed',
+    rawInput: {
+      cwd: '/repo/work',
+      toolSummary: 'Apply Orchestrator summary',
+    },
+    rawOutput: { error: 'Partial edit applied' },
+  })
+  assert.equal(mcpSnap.inputSummary, 'Apply Orchestrator summary', 'toolSummary must outrank cwd')
+  assert.equal(mcpSnap.error, 'Partial edit applied')
+})
