@@ -5,6 +5,7 @@ const bindingSchema = z.object({
   agySessionId: z.string().min(1),
   cwd: z.string().min(1),
   forwardedUserCount: z.number().int().nonnegative(),
+  sandbox: z.boolean().optional().catch(undefined),
   lastForwardedMessageId: z.string().min(1).optional().catch(undefined),
   lastUserSignature: z.string().optional().catch(undefined),
   lastAgyModel: z.string().min(1).optional().catch(undefined),

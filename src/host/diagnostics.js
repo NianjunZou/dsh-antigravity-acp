@@ -17,37 +17,53 @@ export class DiagnosticsService {
     this.disposed = false
   }
 
+  #formatEntry(sessionId, binding, home = currentAgyHome()) {
+    const status = this.statusService?.getSnapshot?.(sessionId)
+    const permissionAudit = this.adapter?.getPermissionAudit?.(sessionId) ?? null
+    const commandsCount = this.adapter?.latestCommandsBySession?.get?.(sessionId)?.count ?? null
+    const sandbox = typeof this.adapter?.effectiveSandbox === 'function'
+      ? Boolean(this.adapter.effectiveSandbox(sessionId))
+      : binding?.sandbox === true
+    const canToggleSandbox = typeof this.adapter?.canToggleSandbox === 'function'
+      ? Boolean(this.adapter.canToggleSandbox(sessionId))
+      : true
+    return {
+      sessionId,
+      agySessionId: binding?.agySessionId ?? null,
+      cwd: binding?.cwd ?? null,
+      forwardedUserCount: binding?.forwardedUserCount ?? 0,
+      sandbox,
+      canToggleSandbox,
+      lastAgyModel: binding?.lastAgyModel ?? null,
+      lastReasoningEffort: binding?.lastReasoningEffort ?? null,
+      agyHome: binding?.agyHome ?? null,
+      currentAgyHome: home,
+      homeChanged: hasRecordedStateChanged(binding),
+      useRecordedAgyHome: binding?.useRecordedAgyHome === true,
+      hasLiveSession: Boolean(this.adapter?.sessions?.has?.(sessionId)),
+      phase: status?.phase ?? 'idle',
+      lastErrorCode: status?.lastErrorCode ?? null,
+      delivery: status?.delivery ?? null,
+      permissionBypassed: status?.permissionBypassed === true,
+      permissionAudit,
+      commandsCount,
+      additionalDirectoriesCount: this.adapter?.sessionMeta?.get?.(sessionId)?.additionalDirectoriesCount ?? 0,
+      legacyTakeover: Boolean(binding?.legacyTakeover),
+      forkedFrom: binding?.forkedFrom ? { sessionId: binding.forkedFrom.sessionId ?? null, agySessionId: binding.forkedFrom.agySessionId ?? null } : null,
+      updatedAt: binding?.updatedAt ?? null,
+    }
+  }
+
+  get(sessionId) {
+    if (!sessionId) return null
+    const binding = this.store?.get?.(sessionId)
+    return binding ? this.#formatEntry(sessionId, binding) : null
+  }
+
   async list() {
     const entries = typeof this.store?.listBindings === 'function' ? this.store.listBindings() : []
     const home = currentAgyHome()
-    return entries.map(([sessionId, binding]) => {
-      const status = this.statusService?.getSnapshot?.(sessionId)
-      const permissionAudit = this.adapter?.getPermissionAudit?.(sessionId) ?? null
-      const commandsCount = this.adapter?.latestCommandsBySession?.get?.(sessionId)?.count ?? null
-      return {
-        sessionId,
-        agySessionId: binding?.agySessionId ?? null,
-        cwd: binding?.cwd ?? null,
-        forwardedUserCount: binding?.forwardedUserCount ?? 0,
-        lastAgyModel: binding?.lastAgyModel ?? null,
-        lastReasoningEffort: binding?.lastReasoningEffort ?? null,
-        agyHome: binding?.agyHome ?? null,
-        currentAgyHome: home,
-        homeChanged: hasRecordedStateChanged(binding),
-        useRecordedAgyHome: binding?.useRecordedAgyHome === true,
-        hasLiveSession: Boolean(this.adapter?.sessions?.has?.(sessionId)),
-        phase: status?.phase ?? 'idle',
-        lastErrorCode: status?.lastErrorCode ?? null,
-        delivery: status?.delivery ?? null,
-        permissionBypassed: status?.permissionBypassed === true,
-        permissionAudit,
-        commandsCount,
-        additionalDirectoriesCount: this.adapter?.sessionMeta?.get?.(sessionId)?.additionalDirectoriesCount ?? 0,
-        legacyTakeover: Boolean(binding?.legacyTakeover),
-        forkedFrom: binding?.forkedFrom ? { sessionId: binding.forkedFrom.sessionId ?? null, agySessionId: binding.forkedFrom.agySessionId ?? null } : null,
-        updatedAt: binding?.updatedAt ?? null,
-      }
-    })
+    return entries.map(([sessionId, binding]) => this.#formatEntry(sessionId, binding, home))
   }
 
   async handleRequest(request) {
@@ -62,6 +78,25 @@ export class DiagnosticsService {
     }
     try {
       if (request.method === 'GET') {
+        const url = new URL(request.url, 'http://localhost')
+        const sessionId = url.searchParams.get('sessionId') || ''
+        if (sessionId) {
+          const sandbox = typeof this.adapter?.effectiveSandbox === 'function'
+            ? Boolean(this.adapter.effectiveSandbox(sessionId))
+            : Boolean(this.store?.get?.(sessionId)?.sandbox)
+          const canToggleSandbox = typeof this.adapter?.canToggleSandbox === 'function'
+            ? Boolean(this.adapter.canToggleSandbox(sessionId))
+            : true
+          return Response.json({
+            ok: true,
+            value: {
+              session: this.get(sessionId),
+              sandbox,
+              canToggleSandbox,
+              currentAgyHome: currentAgyHome(),
+            },
+          }, { headers: { 'cache-control': 'no-store' } })
+        }
         return Response.json({ ok: true, value: { sessions: await this.list(), currentAgyHome: currentAgyHome() } }, { headers: { 'cache-control': 'no-store' } })
       }
       if (request.method !== 'POST') {
@@ -72,6 +107,16 @@ export class DiagnosticsService {
       const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
       if (!sessionId) {
         return Response.json({ ok: false, code: 'DIAGNOSTICS_BAD_REQUEST', message: 'sessionId is required.' }, { status: 400 })
+      }
+      if (body?.action === 'setSandbox') {
+        if (typeof body?.enabled !== 'boolean') {
+          return Response.json({ ok: false, code: 'DIAGNOSTICS_BAD_REQUEST', message: 'enabled must be a boolean.' }, { status: 400 })
+        }
+        if (typeof this.adapter?.canToggleSandbox === 'function' && !this.adapter.canToggleSandbox(sessionId)) {
+          return Response.json({ ok: false, code: 'ACP_SANDBOX_LOCKED', message: 'Sandbox is inherited and cannot be toggled for this session.' }, { status: 403 })
+        }
+        const value = await this.adapter.setSessionSandbox(sessionId, body.enabled)
+        return Response.json({ ok: true, value }, { headers: { 'cache-control': 'no-store' } })
       }
       const binding = this.store?.get?.(sessionId)
       if (!binding) {

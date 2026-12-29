@@ -34,6 +34,7 @@ export class RuntimeStatusService {
       compacted: state?.compacted === true,
       rewindNotice: state?.rewindNotice === true,
       permissionBypassed: state?.permissionBypassed === true,
+      sandbox: state?.sandbox === true,
       catalogStale: this.catalogStale,
       lastErrorCode: state?.lastErrorCode ?? null,
       delivery: state?.delivery ?? null,

@@ -127,6 +127,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.incompleteReconnectBySession = new Map()
     this.pendingEnvOverrides = new Map()
     this.recordedHomeActive = new Set()
+    this.sandboxOverrideBySession = new Map()
     this.lastCommandsKeyBySession = new Map()
     this.latestCommandsBySession = new Map()
     this.permissionAuditBySession = new Map()
@@ -360,15 +361,18 @@ export class AntigravityAcpAdapter extends LlmAdapter {
    * `config.dangerouslySkipPermissions` defaults to `true`.
    */
   #effectiveSessionConfig(config, agent) {
-    if (!config.dangerouslySkipPermissions) return config
-    const preset = this.ctx.get?.('permissionPresets')?.current?.(agent?.session)
-    const approval = this.ctx.get?.('approval')
-    const policy = approval?.overrideOf?.(agent?.session) ?? approval?.config?.policy
-    const restrictedPreset = typeof preset === 'string' && preset.length > 0 && preset !== 'danger-full-access'
-    if (restrictedPreset || policy === 'never') {
-      return Object.freeze({ ...config, dangerouslySkipPermissions: false })
+    let skipPermissions = config.dangerouslySkipPermissions === true
+    if (skipPermissions) {
+      const preset = this.ctx.get?.('permissionPresets')?.current?.(agent?.session)
+      const approval = this.ctx.get?.('approval')
+      const policy = approval?.overrideOf?.(agent?.session) ?? approval?.config?.policy
+      const restrictedPreset = typeof preset === 'string' && preset.length > 0 && preset !== 'danger-full-access'
+      if (restrictedPreset || policy === 'never') skipPermissions = false
     }
-    return config
+    const sessionId = agent?.session?.id ?? agent?.id
+    const sandbox = sessionId ? this.effectiveSandbox(sessionId, config) : Boolean(config.sandbox)
+    if (skipPermissions === config.dangerouslySkipPermissions && sandbox === config.sandbox) return config
+    return Object.freeze({ ...config, dangerouslySkipPermissions: skipPermissions, sandbox })
   }
 
   get catalog() { return this.catalogManager.catalog }
@@ -385,6 +389,69 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
   get discovery() { return this.catalogManager.discovery }
   set discovery(value) { this.catalogManager.discovery = value }
+
+  canToggleSandbox(sessionId) {
+    const agent = this.ctx?.agents?.get?.(sessionId)
+    return !isSubagentSession(agent, this.ctx)
+  }
+
+  /** Resolve the per-session effective `--sandbox` value with zero-migration fallback. */
+  effectiveSandbox(sessionId, config = snapshotConfig(this.config)) {
+    if (!sessionId) return Boolean(config.sandbox)
+    if (this.sandboxOverrideBySession.has(sessionId)) return this.sandboxOverrideBySession.get(sessionId)
+    const binding = this.store?.snapshotBinding?.(sessionId) ?? this.store?.get?.(sessionId)
+    if (typeof binding?.sandbox === 'boolean') return binding.sandbox
+    const agent = this.ctx?.agents?.get?.(sessionId)
+    if (isSubagentSession(agent, this.ctx)) {
+      try {
+        const root = this.ctx.get?.('subagents')?.rootOf?.(agent)
+        const parentId = root?.id ?? root?.session?.id
+        if (parentId && parentId !== sessionId) {
+          if (this.sandboxOverrideBySession.has(parentId)) return this.sandboxOverrideBySession.get(parentId)
+          const parentBinding = this.store?.snapshotBinding?.(parentId) ?? this.store?.get?.(parentId)
+          if (typeof parentBinding?.sandbox === 'boolean') return parentBinding.sandbox
+        }
+      } catch {
+        // Fall through to the global default.
+      }
+    }
+    return Boolean(config.sandbox)
+  }
+
+  /**
+   * Toggle agy terminal isolation for one DSH Session only. Preserves the
+   * agySessionId on process replacement so conversation context is retained.
+   */
+  async setSessionSandbox(sessionId, enabled) {
+    if (!sessionId || typeof enabled !== 'boolean') {
+      const error = new AntigravityError('DIAGNOSTICS_BAD_REQUEST', 'sessionId and boolean enabled are required.')
+      error.status = 400
+      throw error
+    }
+    if ((this.activePrompts.get(sessionId) ?? 0) > 0) {
+      const error = new AntigravityError(
+        'ACP_TURN_IN_PROGRESS',
+        'Cannot toggle agy sandbox while an Antigravity turn is actively running.',
+      )
+      error.status = 409
+      throw error
+    }
+    const binding = await this.store?.get?.(sessionId)
+    if (binding) {
+      await this.store.put(sessionId, { ...binding, sandbox: enabled, updatedAt: this.now() })
+      this.sandboxOverrideBySession.delete(sessionId)
+    } else {
+      this.sandboxOverrideBySession.set(sessionId, enabled)
+    }
+    const live = this.sessions.get(sessionId)
+    let hadLiveSession = false
+    if (live && Boolean(live.config?.sandbox) !== enabled) {
+      const result = await this.reconnectSession(sessionId)
+      hadLiveSession = result.hadLiveSession
+    }
+    this.statusService?.update?.(sessionId, { sandbox: enabled })
+    return { sessionId, sandbox: enabled, hadLiveSession }
+  }
 
   /** Diagnostics: close the live ACP process for one session but keep its binding. */
   async reconnectSession(sessionId, { force = false } = {}) {
@@ -665,6 +732,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           agySessionId: forkSource.binding.agySessionId,
           cwd,
           forwardedUserCount: forkSource.promptCount,
+          ...(typeof forkSource.binding.sandbox === 'boolean' ? { sandbox: forkSource.binding.sandbox } : {}),
           ...(forkSource.lastPromptId ? { lastForwardedMessageId: forkSource.lastPromptId } : {}),
           ...(forkSource.binding.lastAgyModel ? { lastAgyModel: forkSource.binding.lastAgyModel } : {}),
           ...(forkSource.binding.lastReasoningEffort ? { lastReasoningEffort: forkSource.binding.lastReasoningEffort } : {}),
@@ -819,10 +887,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         agySessionId: session.sessionId,
         cwd,
         forwardedUserCount: 0,
+        ...(this.sandboxOverrideBySession.has(sessionId)
+          ? { sandbox: this.sandboxOverrideBySession.get(sessionId) }
+          : {}),
         ...recordedAgyStateFields(),
         updatedAt: this.now(),
       }
       await this.store.put(sessionId, nextBinding)
+      this.sandboxOverrideBySession.delete(sessionId)
       this.assertGeneration(generation)
       return { binding: nextBinding, forkSource }
     }
@@ -1014,6 +1086,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       const effectiveConfig = this.#effectiveSessionConfig(config, agent)
       this.statusService?.update?.(sessionId, {
         permissionBypassed: effectiveConfig.dangerouslySkipPermissions === true,
+        sandbox: Boolean(effectiveConfig.sandbox),
       })
       let wasReused = this.#isSessionReusable(sessionId, effectiveConfig, options.model, cwd, agent)
       this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? 0) + 1)
@@ -1086,7 +1159,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const envOverrides = pendingOverrides ?? persistedOverrides
     let session = this.sessions.get(sessionId)
     const configMismatch = Boolean(session)
-      && Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)
+      && (
+        Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)
+        || Boolean(session.config?.sandbox) !== Boolean(config.sandbox)
+      )
     const wantsSubagentBridge = !isOrchestratorModel(model)
     const wantsTimelineBridge = this.#wantsTimelineBridge(agent)
     const bridgeMismatch = Boolean(session) && (
@@ -1308,6 +1384,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
     this.sessionMeta.clear()
+    this.sandboxOverrideBySession.clear()
 
     const deadline = Date.now() + DEFAULT_FORCE_EXIT_WAIT_MS
     const boundedWait = async promise => {

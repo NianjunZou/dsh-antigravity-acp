@@ -69,3 +69,22 @@ test('diagnostics POST reconnect and recoverState call the adapter and validate 
   const badMethod = await service.handleRequest(request(undefined, 'DELETE'))
   assert.equal(badMethod.status, 405)
 })
+
+test('diagnostics GET with sessionId performs single-session lookup without scanning all bindings', async () => {
+  const { service } = createService()
+  service.store.listBindings = () => { throw new Error('listBindings must not be called for single-session lookup') }
+
+  const hit = await service.handleRequest(new Request('http://127.0.0.1/api/antigravity-acp/diagnostics?sessionId=session-a'))
+  assert.equal(hit.status, 200)
+  const hitBody = await hit.json()
+  assert.equal(hitBody.ok, true)
+  assert.equal(hitBody.value.session.sessionId, 'session-a')
+  assert.equal(hitBody.value.session.agySessionId, 'agy-a')
+  assert.equal(hitBody.value.sessions, undefined)
+
+  const miss = await service.handleRequest(new Request('http://127.0.0.1/api/antigravity-acp/diagnostics?sessionId=unknown'))
+  assert.equal(miss.status, 200)
+  const missBody = await miss.json()
+  assert.equal(missBody.ok, true)
+  assert.equal(missBody.value.session, null)
+})
