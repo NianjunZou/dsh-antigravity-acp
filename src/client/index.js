@@ -1336,6 +1336,7 @@ window.__ModuleLoader__.load({
      * composer status pill subscribe to the same store so each session keeps
      * only one live connection.
      */
+    const MAX_STATUS_BUFFER_CHARS = 256 * 1024
     const statusStores = new Map()
     function createStatusStore(sessionId) {
       let state = null
@@ -1392,6 +1393,10 @@ window.__ModuleLoader__.load({
                 const chunk = await reader.read()
                 if (chunk?.done) break
                 buffer += decoder.decode(chunk.value, { stream: true })
+                if (buffer.length > MAX_STATUS_BUFFER_CHARS && !buffer.includes('\n')) {
+                  buffer = ''
+                  continue
+                }
                 const lines = buffer.split(/\r?\n/)
                 buffer = lines.pop() ?? ''
                 for (const line of lines) {
@@ -1553,7 +1558,7 @@ window.__ModuleLoader__.load({
       const isActive = isAntigravity && isActiveStatusPhase(status?.phase)
       React.useEffect(() => {
         if (!isActive || typeof setInterval !== 'function') return undefined
-        const timer = setInterval(() => setNow(Date.now()), 500)
+        const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => {
           if (typeof clearInterval === 'function') clearInterval(timer)
         }

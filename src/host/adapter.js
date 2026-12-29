@@ -58,9 +58,30 @@ const appendPluginRecord = typeof sessionStore?.appendPluginRecord === 'function
   ? sessionStore.appendPluginRecord
   : undefined
 
-const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
-const SUBAGENT_SESSION_IDLE_TTL_MS = 3 * 60 * 1000
-const DEFAULT_MAX_CACHED_SESSIONS = 12
+const DEFAULT_SESSION_IDLE_TTL_MS = 8 * 60 * 1000
+const SUBAGENT_SESSION_IDLE_TTL_MS = 60 * 1000
+const DEFAULT_MAX_CACHED_SESSIONS = 4
+const MAX_RETAINED_SESSION_STATE = 200
+
+function setBoundedMap(map, key, value, max = MAX_RETAINED_SESSION_STATE) {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function addBoundedSet(set, key, max = MAX_RETAINED_SESSION_STATE) {
+  set.delete(key)
+  set.add(key)
+  while (set.size > max) {
+    const oldest = set.values().next().value
+    if (oldest === undefined) break
+    set.delete(oldest)
+  }
+}
 
 const RESTART_CONFIG_KEYS = ['sandbox', 'stripHostProxyEnv', 'dangerouslySkipPermissions']
 
@@ -256,11 +277,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   #commandsSnapshotSink(sessionId, agent) {
     return snapshot => {
       if (!snapshot) return
-      this.latestCommandsBySession.set(sessionId, snapshot)
+      setBoundedMap(this.latestCommandsBySession, sessionId, snapshot)
       const synced = this.dynamicCommands?.sync?.(agent, snapshot) === true
       const key = JSON.stringify(snapshot)
       if (!synced && this.lastCommandsKeyBySession.get(sessionId) === key) return
-      this.lastCommandsKeyBySession.set(sessionId, key)
+      setBoundedMap(this.lastCommandsKeyBySession, sessionId, key)
     }
   }
 
@@ -382,7 +403,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         preset: decision.preset ?? null,
         at: this.now(),
       }
-      this.permissionAuditBySession.set(sessionId, current)
+      setBoundedMap(this.permissionAuditBySession, sessionId, current)
       sink(decision)
     }
   }
@@ -510,7 +531,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       await this.store.put(sessionId, { ...binding, sandbox: enabled, updatedAt: this.now() })
       this.sandboxOverrideBySession.delete(sessionId)
     } else {
-      this.sandboxOverrideBySession.set(sessionId, enabled)
+      setBoundedMap(this.sandboxOverrideBySession, sessionId, enabled)
     }
     const live = this.sessions.get(sessionId)
     let hadLiveSession = false
@@ -551,8 +572,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (!binding?.agyHome) return { armed: false, reason: 'no-recorded-home' }
     if (!hasRecordedStateChanged(binding)) return { armed: false, reason: 'home-unchanged', home: binding.agyHome }
     const overrides = buildRecordedStateEnvOverrides(binding)
-    this.pendingEnvOverrides.set(sessionId, overrides)
-    this.recordedHomeActive.add(sessionId)
+    setBoundedMap(this.pendingEnvOverrides, sessionId, overrides)
+    addBoundedSet(this.recordedHomeActive, sessionId)
     if (binding.useRecordedAgyHome !== true && typeof this.store?.put === 'function') {
       const updated = { ...binding, useRecordedAgyHome: true, updatedAt: this.now() }
       const persist = Promise.resolve(this.store.put(sessionId, updated))
@@ -990,7 +1011,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         const cooldownElapsed = lastReconnectAt === undefined
           || (this.now() - lastReconnectAt) >= this.incompleteReconnectCooldownMs
         if (cooldownElapsed) {
-          this.incompleteReconnectBySession.set(sessionId, this.now())
+          setBoundedMap(this.incompleteReconnectBySession, sessionId, this.now())
           await evictBrokenSession(session)
           session = undefined
           reused = false
@@ -1328,7 +1349,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         sharedRecords = this.subagentRecordsBySession.get(sessionId)
         if (!sharedRecords) {
           sharedRecords = new Map()
-          this.subagentRecordsBySession.set(sessionId, sharedRecords)
+          setBoundedMap(this.subagentRecordsBySession, sessionId, sharedRecords)
         }
       }
       const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store, sharedRecords, onAudit })
@@ -1575,7 +1596,15 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
     this.sessionMeta.clear()
+    this.activePrompts.clear()
     this.sandboxOverrideBySession.clear()
+    this.pendingEnvOverrides.clear()
+    this.recordedHomeActive.clear()
+    this.lastCommandsKeyBySession.clear()
+    this.latestCommandsBySession.clear()
+    this.permissionAuditBySession.clear()
+    this.subagentRecordsBySession.clear()
+    this.incompleteReconnectBySession.clear()
 
     const deadline = Date.now() + DEFAULT_FORCE_EXIT_WAIT_MS
     const boundedWait = async promise => {

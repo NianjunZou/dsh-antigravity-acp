@@ -11,6 +11,7 @@ import {
 import { isLocalDeployment } from './deployment.js'
 
 export const QUOTA_ROUTE = '/api/antigravity-acp/quota'
+export const MAX_QUOTA_STREAM_BYTES = 1024 * 1024
 
 function clampFraction(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
@@ -116,11 +117,18 @@ export function hasExpiredQuotaWindow(quota, now = Date.now()) {
   return false
 }
 
-async function readStreamText(stream) {
+export async function readStreamText(stream, maxBytes = MAX_QUOTA_STREAM_BYTES) {
   if (!stream) return ''
   const chunks = []
+  let total = 0
   for await (const chunk of stream) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+    if (total + buf.length >= maxBytes) {
+      if (maxBytes > total) chunks.push(buf.subarray(0, maxBytes - total))
+      break
+    }
+    chunks.push(buf)
+    total += buf.length
   }
   return Buffer.concat(chunks).toString('utf8')
 }
