@@ -43,7 +43,7 @@ import {
 import { resolveForkSource } from './fork-resolver.js'
 import { inheritedForkCount } from './fork-source.js'
 import { isLegacyAntigravityProvider } from './model-family-guard.js'
-import { NativeAcpSession } from './native-session.js'
+import { NativeAcpSession, resolveDesiredAcpMode } from './native-session.js'
 import { openSubagentBridge } from './subagent-bridge.js'
 import { TOOL_ACTIVITY_EVENT } from './tool-activity.js'
 import { PROVIDER } from './usage-projection.js'
@@ -138,6 +138,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.incompleteReconnectCooldownMs = options.incompleteReconnectCooldownMs ?? INCOMPLETE_RECONNECT_COOLDOWN_MS
     this.onModelsUpdated = options.onModelsUpdated
     this.statusService = options.statusService
+    this.dynamicCommands = options.dynamicCommands
     this.now = options.now ?? (() => Date.now())
     this.firstActivityTimeoutMs = options.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS
     this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
@@ -213,11 +214,80 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return snapshot => {
       if (!snapshot) return
       this.latestCommandsBySession.set(sessionId, snapshot)
+      const registeredNatively = this.dynamicCommands?.sync?.(agent, snapshot) === true
       const key = JSON.stringify(snapshot)
       if (this.lastCommandsKeyBySession.get(sessionId) === key) return
       this.lastCommandsKeyBySession.set(sessionId, key)
-      sink(snapshot)
+      // Only fall back to the log-only command catalog card when DSH's native
+      // `/` command registry is unavailable.
+      if (!registeredNatively) sink(snapshot)
     }
+  }
+
+  /** Sync agy-generated titles into DSH session/title without overriding user renames. */
+  #sessionTitleSink(agent, getModel) {
+    return rawTitle => {
+      if (typeof rawTitle !== 'string') return
+      const cleaned = rawTitle
+        .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+        .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const normalized = truncateSummary(cleaned, 120)
+      if (!normalized) return
+      try {
+        const current = this.ctx.get?.('sessionTitle')?.get?.(agent?.session)
+        if (current?.source?.kind === 'user' || current?.title === normalized) return
+        if (typeof agent?.session?.append !== 'function') return
+        const model = getModel?.()
+        agent.session.append('session/title', {
+          title: normalized,
+          messageSeqs: [],
+          source: {
+            kind: 'provider',
+            provider: PROVIDER,
+            ...(model ? { model: { provider: PROVIDER, model } } : {}),
+          },
+        })
+      } catch (error) {
+        this.ctx.logger?.warn?.(`antigravity-acp: failed to sync session title: ${String(error)}`)
+      }
+    }
+  }
+
+  /** Mirror agy current_mode_update transitions back into DSH ctx.planMode. */
+  #modeChangeSink(agent) {
+    return ({ prevMode, modeId } = {}) => {
+      try {
+        const planMode = this.ctx.get?.('planMode')
+        if (typeof planMode?.get !== 'function' || typeof planMode?.set !== 'function') return
+        const current = planMode.get(agent)
+        const effectiveActive = Boolean(current?.pending ?? current?.active)
+        if (modeId === 'plan' && !effectiveActive) {
+          planMode.set(agent, true)
+        } else if (prevMode === 'plan' && modeId !== 'plan' && effectiveActive) {
+          planMode.set(agent, false)
+        }
+      } catch (error) {
+        this.ctx.logger?.warn?.(`antigravity-acp: failed to sync plan mode from agy: ${String(error)}`)
+      }
+    }
+  }
+
+  /** Compute the desired ACP mode from DSH planMode and permissionPresets. */
+  #resolveDesiredMode(agent, session) {
+    const planState = this.ctx.get?.('planMode')?.get?.(agent)
+    const planActive = Boolean(planState?.pending ?? planState?.active)
+    const preset = this.ctx.get?.('permissionPresets')?.current?.(agent?.session)
+    const approval = this.ctx.get?.('approval')
+    const approvalPolicy = approval?.overrideOf?.(agent?.session) ?? approval?.config?.policy ?? 'ask'
+    return resolveDesiredAcpMode({
+      planActive,
+      preset,
+      approvalPolicy,
+      availableModes: session?.availableModes,
+      supportsAutoReview: session?.process?.supportsAutoReview,
+    })
   }
 
   /** Record permission audit both in-memory (for Diagnostics UI) and as log-only session record. */
@@ -1003,6 +1073,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           onCommandsSnapshot: this.#commandsSnapshotSink(sessionId, agent),
           onPlanSnapshot: this.#pluginRecordSink(agent, PLAN_EVENT, 'plan snapshot'),
           onPermissionDecision: this.#permissionDecisionSink(sessionId, agent),
+          onModeChange: this.#modeChangeSink(agent),
+          onSessionTitle: this.#sessionTitleSink(agent, () => session?.currentModel),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
           onDisconnect: exitedSession => {

@@ -37,6 +37,9 @@ export class RuntimeStatusService {
       catalogStale: this.catalogStale,
       lastErrorCode: state?.lastErrorCode ?? null,
       delivery: state?.delivery ?? null,
+      agyMode: state?.agyMode ?? null,
+      accountTier: state?.accountTier ?? null,
+      lastNotice: state?.lastNotice ? { ...state.lastNotice } : null,
       updatedAt: state?.updatedAt ?? this.now(),
     }
   }

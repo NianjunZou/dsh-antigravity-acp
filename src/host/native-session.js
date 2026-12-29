@@ -13,6 +13,7 @@ import { commandsSnapshot, planSnapshot } from './acp-snapshots.js'
 import {
   normalizeAcpUsage,
   optionValues,
+  scaleUsageToContextWindow,
 } from './model-utils.js'
 import {
   buildPermissionReason,
@@ -20,8 +21,31 @@ import {
   evaluatePermissionRequest,
   isInteractionPlaceholder,
 } from './permission-policy.js'
+import { evaluateElicitationRequest } from './elicitation-bridge.js'
 
 export { buildPermissionReason, isInteractionPlaceholder }
+
+export function resolveDesiredAcpMode({
+  planActive = false,
+  preset,
+  approvalPolicy,
+  availableModes,
+  supportsAutoReview = true,
+} = {}) {
+  if (!Array.isArray(availableModes) || availableModes.length === 0) return undefined
+  const valid = new Set(
+    availableModes
+      .map(entry => (typeof entry === 'string' ? entry : (entry?.id ?? entry?.value)))
+      .filter(id => typeof id === 'string' && id.length > 0),
+  )
+  if (valid.size === 0) return undefined
+  const pick = id => (valid.has(id) ? id : undefined)
+  if (planActive === true) return pick('plan')
+  if (preset === 'auto' && supportsAutoReview !== false) return pick('auto') ?? pick('default')
+  if (preset === 'workspace-write') return pick('accept-edits') ?? pick('default')
+  if (preset === 'read-only' || approvalPolicy === 'never') return pick('default')
+  return pick('default')
+}
 
 const SUBSTANTIVE_TURN_UPDATES = new Set([
   'agent_thought_chunk',
@@ -31,6 +55,8 @@ const SUBSTANTIVE_TURN_UPDATES = new Set([
   'plan',
   'plan_update',
   'plan_removed',
+  'compaction_update',
+  'compaction_summary_chunk',
 ])
 
 export function isSubstantiveTurnUpdate(update) {
@@ -43,7 +69,8 @@ export class NativeAcpSession {
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd, additionalDirectories = [],
-    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
+    bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
+    onModeChange, onSessionTitle, onNotice, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
@@ -60,6 +87,15 @@ export class NativeAcpSession {
     this.additionalDirectories = Array.isArray(additionalDirectories) ? [...additionalDirectories] : []
     this.configOptions = session.configOptions ?? []
     this.availableModels = session.models?.availableModels ?? []
+    this.availableModes = Array.isArray(session.modes?.availableModes)
+      ? session.modes.availableModes
+      : (this.configOptions.find(option => option.id === 'mode')?.options ?? [])
+    this.currentModeId = session.modes?.currentModeId
+      ?? this.configOptions.find(option => option.id === 'mode')?.currentValue
+      ?? undefined
+    this.accountTier = typeof session?._meta?.antigravity?.tier?.name === 'string' && session._meta.antigravity.tier.name.trim()
+      ? session._meta.antigravity.tier.name.trim()
+      : undefined
     this.promptCapabilities = process.promptCapabilities
     this.process = process
     this.bridges = bridges.filter(Boolean)
@@ -69,8 +105,12 @@ export class NativeAcpSession {
     this.onCommandsSnapshot = onCommandsSnapshot
     this.onPlanSnapshot = onPlanSnapshot
     this.onPermissionDecision = onPermissionDecision
+    this.onModeChange = onModeChange
+    this.onSessionTitle = onSessionTitle
+    this.onNotice = onNotice
     this.lastCommandsKey = ''
     this.lastPlanKey = ''
+    this.lastSessionTitle = ''
     this.planCounter = 0
     this.activePlanId = undefined
     this.estimateMessage = estimateMessage
@@ -87,9 +127,16 @@ export class NativeAcpSession {
     this.staleAfterSleep = false
     this.replaying = false
     this.pendingPermissions = 0
+    this.pendingElicitations = 0
     this.receivedAnyActivity = false
     this.hasSideEffects = false
     this.lastActivityAt = 0
+    if (this.accountTier || this.currentModeId) {
+      this.onStatusUpdate?.({
+        ...(this.accountTier ? { accountTier: this.accountTier } : {}),
+        ...(this.currentModeId ? { agyMode: this.currentModeId } : {}),
+      })
+    }
   }
 
   get currentModel() {
@@ -182,10 +229,18 @@ export class NativeAcpSession {
 
   static async start({
     runtime, config, ctx, agent, approval, cwd, additionalDirectories = [], systemPromptAppend, sessionId, forkFromSessionId, envOverrides,
-    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision, estimateMessage, logger,
+    bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
+    onModeChange, onSessionTitle, onNotice, enableElicitation, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, closeSessionTimeoutMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
+    const allowElicitation = typeof enableElicitation === 'boolean'
+      ? enableElicitation
+      : Boolean(
+          typeof ctx?.get?.('userQuestions')?.ask === 'function'
+          && agent
+          && agent?.session?.header?.origin !== 'subagent',
+        )
     const bridgePromptAppends = activeBridges
       .map(bridge => (typeof bridge.systemPromptAppend === 'string' ? bridge.systemPromptAppend.trim() : ''))
       .filter(Boolean)
@@ -218,6 +273,12 @@ export class NativeAcpSession {
         },
         onPermission: (params, rpcSignal) =>
           session ? session.onPermission(params, rpcSignal) : CANCELLED_PERMISSION,
+        ...(allowElicitation
+          ? {
+              onElicitation: (params, rpcSignal) =>
+                session ? session.onElicitation(params, rpcSignal) : { action: 'cancel' },
+            }
+          : {}),
         onExit: () => {
           if (session) {
             const err = new Error('Antigravity disconnected')
@@ -287,6 +348,9 @@ export class NativeAcpSession {
         onCommandsSnapshot,
         onPlanSnapshot,
         onPermissionDecision,
+        onModeChange,
+        onSessionTitle,
+        onNotice,
         estimateMessage,
         logger,
         firstActivityTimeoutMs,
@@ -315,11 +379,89 @@ export class NativeAcpSession {
     if (params.sessionId !== this.sessionId) return
     if (params.update?.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
       this.configOptions = params.update.configOptions
+      const modeOption = this.configOptions.find(option => option.id === 'mode')
+      if (modeOption) {
+        if (Array.isArray(modeOption.options)) this.availableModes = modeOption.options
+        if (typeof modeOption.currentValue === 'string' && modeOption.currentValue) {
+          this.currentModeId = modeOption.currentValue
+        }
+      }
     }
     if (params.update?.sessionUpdate === 'available_commands_update') this.#observeCommands(params.update)
     if (this.replaying) return
+    if (params.update?.sessionUpdate === 'current_mode_update') {
+      const prevMode = this.currentModeId
+      const nextMode = params.update.currentModeId
+      if (typeof nextMode === 'string' && nextMode && nextMode !== prevMode) {
+        this.currentModeId = nextMode
+        this.onStatusUpdate?.({ agyMode: nextMode })
+        try {
+          this.onModeChange?.({ prevMode, modeId: nextMode })
+        } catch {
+          // Mode sync callback errors must never disrupt streaming.
+        }
+      }
+    }
+    if (params.update?.sessionUpdate === 'session_info_update' && typeof params.update.title === 'string') {
+      const title = params.update.title.trim()
+      if (title && title !== this.lastSessionTitle) {
+        this.lastSessionTitle = title
+        try {
+          this.onSessionTitle?.(title)
+        } catch {
+          // Title sync errors must never disrupt streaming.
+        }
+      }
+    }
+    if (params.update?.sessionUpdate === 'compaction_update') {
+      const status = params.update.status
+      if (status === 'in_progress') {
+        this.onStatusUpdate?.({ phase: 'compacting', activeTool: null })
+      } else if (status === 'completed') {
+        this.onStatusUpdate?.({ phase: this.inTurn ? 'running' : 'idle', compacted: true })
+      } else if (status === 'failed' || status === 'cancelled') {
+        this.onStatusUpdate?.({ phase: this.inTurn ? 'running' : 'idle' })
+      }
+    }
+    if (params.update?.sessionUpdate === 'notice' && typeof params.update.title === 'string' && params.update.title.trim()) {
+      const notice = {
+        severity: String(params.update.severity || 'info'),
+        title: params.update.title.trim().slice(0, 200),
+        description: typeof params.update.description === 'string' ? params.update.description.trim().slice(0, 400) : '',
+        at: this.now(),
+      }
+      this.onStatusUpdate?.({ lastNotice: notice })
+      try {
+        this.onNotice?.(notice)
+      } catch {
+        // Notice callback errors must never disrupt streaming.
+      }
+    }
     if (params.update?.sessionUpdate === 'plan' || params.update?.sessionUpdate === 'plan_update' || params.update?.sessionUpdate === 'plan_removed') this.#observePlan(params.update)
     this.activeUpdate?.(params)
+  }
+
+  onElicitation(request, rpcSignal) {
+    const update = this.activeUpdate
+    return evaluateElicitationRequest({
+      request,
+      rpcSignal,
+      sessionId: this.sessionId,
+      hasActiveTurn: Boolean(update),
+      isCurrentTurn: () => this.activeUpdate === update,
+      promptSignal: this.promptSignal,
+      ctx: this.ctx,
+      agent: this.agent,
+      onActivity: () => {
+        this.receivedAnyActivity = true
+        this.lastActivityAt = this.now()
+      },
+      onPendingChange: delta => {
+        if (delta > 0) this.pendingElicitations += 1
+        else this.pendingElicitations = Math.max(0, this.pendingElicitations - 1)
+        this.lastActivityAt = this.now()
+      },
+    })
   }
 
   onPermission(request, rpcSignal) {
@@ -360,7 +502,7 @@ export class NativeAcpSession {
    * 2. Align `thought_level` against the new model's actual supported levels,
    *    gracefully degrading (e.g. `xhigh -> high`) or skipping when absent (Orchestrator).
    */
-  async applySelection(model, effort) {
+  async applySelection(model, effort, modeId) {
     if (model) {
       const option = this.configOptions.find(candidate => candidate.id === 'model')
       if (!option || !optionValues(option).includes(model)) {
@@ -392,6 +534,46 @@ export class NativeAcpSession {
         }
       }
     }
+    if (typeof modeId === 'string' && modeId && modeId !== this.currentModeId) {
+      const validModes = Array.isArray(this.availableModes) ? this.availableModes : []
+      const supported = validModes.some(entry =>
+        (typeof entry === 'string' ? entry : (entry?.id ?? entry?.value)) === modeId)
+      if (supported) {
+        let applied = false
+        if (typeof this.process.setMode === 'function') {
+          try {
+            await this.process.setMode(this.sessionId, modeId)
+            applied = true
+          } catch (error) {
+            const modeOption = this.configOptions.find(candidate => candidate.id === 'mode')
+            if (modeOption && typeof this.process.setConfigOption === 'function') {
+              try {
+                await this.process.setConfigOption(this.sessionId, modeOption.id, modeId)
+                applied = true
+              } catch (fallbackError) {
+                this.logger?.warn?.(`antigravity-acp: failed to switch ACP mode to ${modeId}: ${String(fallbackError)}`)
+              }
+            } else {
+              this.logger?.warn?.(`antigravity-acp: failed to switch ACP mode to ${modeId}: ${String(error)}`)
+            }
+          }
+        } else if (typeof this.process.setConfigOption === 'function') {
+          const modeOption = this.configOptions.find(candidate => candidate.id === 'mode')
+          if (modeOption) {
+            try {
+              await this.process.setConfigOption(this.sessionId, modeOption.id, modeId)
+              applied = true
+            } catch (error) {
+              this.logger?.warn?.(`antigravity-acp: failed to switch ACP mode to ${modeId}: ${String(error)}`)
+            }
+          }
+        }
+        if (applied) {
+          this.currentModeId = modeId
+          this.onStatusUpdate?.({ agyMode: modeId })
+        }
+      }
+    }
   }
 
   #startTurnWatchdog(
@@ -417,7 +599,7 @@ export class NativeAcpSession {
     const timer = setInterval(() => {
       if (watchdogError) return
       const cur = this.now()
-      const paused = this.pendingPermissions > 0 || this.bridges.some(bridge => (bridge.activeCallCount ?? 0) > 0)
+      const paused = this.pendingPermissions > 0 || this.pendingElicitations > 0 || this.bridges.some(bridge => (bridge.activeCallCount ?? 0) > 0)
       if (paused) {
         firstActivityDeadline += Math.max(0, cur - lastTick)
         this.lastActivityAt = cur
@@ -568,7 +750,16 @@ export class NativeAcpSession {
     })
   }
 
-  async *prompt(input, signal, { onFirstActivity, onTurnSummary } = {}) {
+  async *prompt(input, signal, { onFirstActivity, onTurnSummary, steerSignal, onSteered } = {}) {
+    if (steerSignal?.aborted) {
+      try {
+        onSteered?.({ beforePrompt: true, settled: true, hadActivity: false })
+      } catch {
+        // Caller hook must not fail clean steering handoff.
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     const mapper = new EventMapper({
       onProcessUpdate: event => {
         if (event?.type === 'tool') {
@@ -582,6 +773,11 @@ export class NativeAcpSession {
     let resultUsage
     let failure
     let firstActivityFired = false
+    let steered = false
+    let cancelRequested = false
+    let steerCancelTimedOut = false
+    let steerCancelTimer
+    let forceCloseNeeded = false
     const turn = this.#openTurnContext({
       phase: 'running',
       signal,
@@ -612,6 +808,25 @@ export class NativeAcpSession {
         turn.wakeUp()
       },
     })
+    const requestSteerCancel = () => {
+      if (cancelRequested || done || this.disconnected || !this.process) return
+      cancelRequested = true
+      void this.process.cancel(this.sessionId).catch(error => { this.disconnected ??= error })
+      steerCancelTimer = setTimeout(() => {
+        steerCancelTimedOut = true
+        turn.wakeUp()
+      }, this.cancelWaitMs)
+      steerCancelTimer.unref?.()
+    }
+    const onSteerAbort = () => {
+      steered = true
+      requestSteerCancel()
+      turn.wakeUp()
+    }
+    if (steerSignal) {
+      steerSignal.addEventListener('abort', onSteerAbort, { once: true })
+      if (steerSignal.aborted) onSteerAbort()
+    }
     // Do not race the RPC promise against effectiveSignal here: the generator
     // loop reacts to effectiveSignal immediately, while `pending` must track
     // whether the agy server itself genuinely settled after `session/cancel`.
@@ -634,16 +849,67 @@ export class NativeAcpSession {
           if (turn.effectiveSignal.aborted) {
             throw turn.watchdog.error ?? new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
           }
+          if (steered) {
+            queue.length = 0
+            break
+          }
           yield queue.shift()
         }
         if (turn.watchdog.error) throw turn.watchdog.error
         if (turn.effectiveSignal.aborted) {
           throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
         }
-        if (this.disconnected) throw this.disconnected
+        if (this.disconnected) break
+        if (steered) {
+          requestSteerCancel()
+          if (done || steerCancelTimedOut) break
+          await turn.waitWake()
+          continue
+        }
         if (!done) await turn.waitWake()
       }
       if (turn.watchdog.error) throw turn.watchdog.error
+      if (turn.effectiveSignal.aborted) {
+        throw new AntigravityError('ABORTED', 'Antigravity generation was interrupted.')
+      }
+      if (this.disconnected && !steered) throw this.disconnected
+      if (steered) {
+        if (steerCancelTimer !== undefined) {
+          clearTimeout(steerCancelTimer)
+          steerCancelTimer = undefined
+        }
+        if (!done) forceCloseNeeded = true
+        try {
+          onSteered?.({
+            beforePrompt: false,
+            settled: done,
+            hadActivity: firstActivityFired || this.hasSideEffects,
+          })
+        } catch {
+          // Caller hook must not fail clean steering handoff.
+        }
+        for (const chunk of mapper.end()) {
+          yield chunk
+        }
+        const summary = mapper.buildLastSummary()
+        if (summary) {
+          try {
+            onTurnSummary?.(summary)
+          } catch {
+            // Summary persistence is best-effort.
+          }
+        }
+        if (done && resultUsage) {
+          const billedUsage = normalizeAcpUsage(resultUsage)
+          if (billedUsage) {
+            yield { type: 'usage', usage: billedUsage }
+            const contextUsage = scaleUsageToContextWindow(billedUsage, this.lastUsage?.used)
+            if (contextUsage) yield { type: 'usage', usage: contextUsage }
+          }
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
       if (failure) throw failure
       await pending
       for (const chunk of mapper.end()) {
@@ -671,13 +937,23 @@ export class NativeAcpSession {
       }
       if (reason.kind !== 'error') {
         const billedUsage = normalizeAcpUsage(resultUsage)
-        if (billedUsage) yield { type: 'usage', usage: billedUsage }
+        if (billedUsage) {
+          yield { type: 'usage', usage: billedUsage }
+          const contextUsage = scaleUsageToContextWindow(billedUsage, this.lastUsage?.used)
+          if (contextUsage) yield { type: 'usage', usage: contextUsage }
+        }
       }
       yield { type: 'finish', reason }
     } catch (error) {
       throw this.#enrichError(error)
     } finally {
-      await this.#closeTurnContext(turn, { pending, done, signal })
+      if (steerCancelTimer !== undefined) {
+        clearTimeout(steerCancelTimer)
+        steerCancelTimer = undefined
+      }
+      steerSignal?.removeEventListener('abort', onSteerAbort)
+      await this.#closeTurnContext(turn, { pending, done: done || forceCloseNeeded, signal })
+      if (forceCloseNeeded) await this.forceClose()
     }
   }
 

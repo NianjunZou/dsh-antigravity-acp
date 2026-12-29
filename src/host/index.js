@@ -1,6 +1,7 @@
 import { AntigravityAcpAdapter, PROVIDER } from './adapter.js'
 import { BindingStore } from './binding-store.js'
 import { AntigravityCompactCommand } from './compact-command.js'
+import { AntigravityDynamicCommands } from './dynamic-commands.js'
 import { Config, resolveConfig } from './config.js'
 import { ModelFamilyGuard } from './model-family-guard.js'
 import { AntigravityQuotaService, QUOTA_ROUTE } from './quota-service.js'
@@ -28,8 +29,10 @@ export async function apply(ctx, input) {
   let compactCommand
   let active = true
   const statusService = new RuntimeStatusService(ctx)
+  const dynamicCommands = new AntigravityDynamicCommands(ctx)
   const adapter = new AntigravityAcpAdapter(config, ctx, store, {
     statusService,
+    dynamicCommands,
     onModelsUpdated: () => {
       if (active) ctx.emit?.('llm/models-updated', PROVIDER)
     },
@@ -100,6 +103,7 @@ export async function apply(ctx, input) {
             await compactCommand?.dispose()
           } finally {
             await Promise.allSettled([
+              dynamicCommands.dispose(),
               quotaService.dispose(),
               statusService.dispose(),
               legacyTakeover.dispose(),
@@ -120,6 +124,7 @@ export async function apply(ctx, input) {
         await compactCommand?.dispose?.()
       } finally {
         await Promise.allSettled([
+          dynamicCommands.dispose(),
           quotaService.dispose(),
           statusService.dispose(),
           legacyTakeover.dispose(),

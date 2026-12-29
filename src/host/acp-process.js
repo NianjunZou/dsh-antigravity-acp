@@ -183,7 +183,17 @@ export class AcpProcess {
     return caps?._meta?.antigravity?.systemPrompt?.append === true
   }
 
-  static async start({ runtime, config, cwd, onUpdate, onPermission, onExit, signal, envOverrides }) {
+  get supportsAutoReview() {
+    const caps = this.initializeResult?.agentCapabilities
+    return caps?._meta?.antigravity?.autoReview === true
+  }
+
+  get supportsTier() {
+    const caps = this.initializeResult?.agentCapabilities
+    return caps?._meta?.antigravity?.tier === true
+  }
+
+  static async start({ runtime, config, cwd, onUpdate, onPermission, onElicitation, onExit, signal, envOverrides }) {
     if (signal?.aborted) {
       throw new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.')
     }
@@ -241,6 +251,10 @@ export class AcpProcess {
         })
         .onRequest(methods.client.session.requestPermission, ({ params, signal: rpcSignal }) =>
           onPermission(params, rpcSignal))
+      if (typeof onElicitation === 'function') {
+        app.onRequest(methods.client.elicitation.create, ({ params, signal: rpcSignal }) =>
+          onElicitation(params, rpcSignal))
+      }
       connection = app.connect(
         ndJsonStream(
           Writable.toWeb(child.stdin),
@@ -256,6 +270,9 @@ export class AcpProcess {
           clientCapabilities: {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
+            plan: {},
+            session: { compaction: {}, notices: {} },
+            ...(typeof onElicitation === 'function' ? { elicitation: { form: {} } } : {}),
           },
         },
         DEFAULT_REQUEST_TIMEOUT_MS,
@@ -369,6 +386,15 @@ export class AcpProcess {
     return this.#request(
       methods.agent.session.setConfigOption,
       { sessionId, configId, value },
+      DEFAULT_REQUEST_TIMEOUT_MS,
+      signal,
+    )
+  }
+
+  setMode(sessionId, modeId, signal) {
+    return this.#request(
+      methods.agent.session.setMode,
+      { sessionId, modeId },
       DEFAULT_REQUEST_TIMEOUT_MS,
       signal,
     )
