@@ -20,6 +20,8 @@ window.__ModuleLoader__.load({
     const PLAN_KIND = 'antigravity-plan'
     const COMMANDS_EVENT = 'plugin:antigravity-acp/commands'
     const COMMANDS_KIND = 'antigravity-commands'
+    const MODEL_SWITCH_KIND = 'antigravity-model-switch'
+    const EMPTY_ARRAY = []
 
     /**
      * The provider the composer is currently pointed at. Same rule as the
@@ -51,11 +53,44 @@ window.__ModuleLoader__.load({
       return React.useSyncExternalStore(subscribe, getSnapshot)
     }
 
+    function useModelDirectoryGroups(getModelDirectories, sessionId) {
+      const store = React.useMemo(() => {
+        try {
+          return getModelDirectories?.()?.directoryFor?.(sessionId)?.store ?? null
+        } catch {
+          return null
+        }
+      }, [getModelDirectories, sessionId])
+      const subscribe = React.useCallback(callback => store?.subscribe(callback) ?? (() => {}), [store])
+      const getSnapshot = React.useCallback(() => store?.getSnapshot()?.groups ?? EMPTY_ARRAY, [store])
+      return React.useSyncExternalStore(subscribe, getSnapshot)
+    }
+
+    function isOrchestratorModelId(model) {
+      return typeof model === 'string' && /orchestrator/i.test(model)
+    }
+
+    function formatSelectionLabel(selection, groups = EMPTY_ARRAY) {
+      if (!selection || typeof selection !== 'object' || !selection.model) return ''
+      const group = Array.isArray(groups) ? groups.find(g => g?.id === selection.provider) : undefined
+      const entry = Array.isArray(group?.models) ? group.models.find(m => m?.id === selection.model) : undefined
+      const baseName = entry?.name || selection.model
+      const modelName = !entry?.name && selection.provider && selection.provider !== PROVIDER
+        ? `${selection.provider}/${baseName}`
+        : baseName
+      if (!selection.reasoningEffort) return modelName
+      const effortObj = Array.isArray(entry?.reasoning?.efforts)
+        ? entry.reasoning.efforts.find(e => e?.id === selection.reasoningEffort)
+        : undefined
+      const effortName = effortObj?.name || selection.reasoningEffort
+      return `${modelName} (${effortName})`
+    }
+
     const dictionaries = {
       en: {
         nav: 'Antigravity ACP',
         title: 'Antigravity ACP',
-        intro: 'Uses your existing official agy CLI login with native tools, all-model switching, curated DSH tools, and all-model subagents. Zero extra setup.',
+        intro: 'Reuse your local agy CLI login in DSH with native tools, model switching, permissions, quota & Timeline.',
         loading: 'Loading Antigravity ACP preferences',
         unavailable: 'Antigravity ACP preferences are unavailable. Enable the plugin and reload this page.',
         readOnly: 'This profile is read-only. You can review values but cannot save changes.',
@@ -64,12 +99,15 @@ window.__ModuleLoader__.load({
         discard: 'Discard changes',
         saveFailed: 'Could not save preferences. Your edits are preserved; try again.',
         externalChange: 'A field you edited changed elsewhere. Your draft is preserved; review before saving.',
-        sandbox: 'Enable agy sandbox',
-        sandboxHint: 'Pass --sandbox to agy acp for extra command isolation.',
         stripHostProxyEnv: 'Strip inherited proxy env vars',
-        stripHostProxyEnvHint: 'Clear HTTP_PROXY / HTTPS_PROXY when launching agy. Enable this when using Clash TUN to avoid region errors.',
-        dangerouslySkipPermissions: 'Skip agy permission prompts (dangerous)',
-        dangerouslySkipPermissionsHint: 'On by default. Passes --dangerously-skip-permissions to agy acp unless the session explicitly switches to a restricted DSH /permission preset (such as read-only or workspace-write) or approval policy "never". Turn off to always let DSH /permission decide.',
+        stripHostProxyEnvHint: 'Ignore system proxy variables when launching agy; enable under Clash TUN to avoid region 400 errors.',
+        settingsPermissionHint: 'Permissions and sandbox live in the input bar and apply per session.',
+        sandboxChipLabel: 'Sandbox',
+        sandboxChipEnableHint: 'Enable agy terminal sandbox for this session',
+        sandboxChipDisableHint: 'Sandbox enabled; click to turn off (applies next turn, keeps context)',
+        sandboxChipBusy: 'Updating agy sandbox…',
+        sandboxChipLocked: 'Sandbox cannot be changed while a turn is running',
+        sandboxChipError: 'Could not update agy sandbox: {message}',
         usageCacheHit: 'Cache hit',
         usageInput: 'Uncached input',
         usageCacheRead: 'Cached input',
@@ -80,19 +118,34 @@ window.__ModuleLoader__.load({
         turnUsageConsumed: 'Usage {total}',
         turnUsageModel: 'Provider / model',
         turnUsageReasoning: ' ({tokens} reasoning)',
-        statusIdle: 'Ready',
-        statusRunning: 'Running',
+        statusActionFormat: '{action} · {s}s',
+        statusActiveFallback: 'Running',
         statusCompacting: 'Compacting',
         statusReconnecting: 'Reconnecting',
-        statusCached: 'Cached',
-        statusError: 'Error',
-        statusContext: 'ACP ctx',
         statusCompacted: 'compacted',
-        statusContextHint: 'Real Antigravity context occupancy (DSH ring reflects cumulative per-turn billed input)',
+        statusNoticeCache: 'cache dir',
+        statusNoticeRewind: 'no rewind',
+        statusNoticeDelivery: 'result uncertain',
+        statusSandboxBadge: 'Sandbox',
+        statusPopoverTitle: 'Antigravity session',
+        statusCardContext: 'Context window',
+        statusCardBilling: 'Session billing',
+        statusBillingDetails: 'Breakdown ({count} turns)',
+        statusContextHighHint: 'Near limit; run /compact',
+        statusContextCompactedHint: 'Compacted; occupancy updates next turn.',
+        statusSessionTurns: '{count} turns',
+        turnUsageExplain: 'Cumulative multi-step billing, not current context window.',
+        statusSessionControls: 'Current session',
+        statusSessionNoBinding: 'Send a message to bind this session.',
+        statusModeLabel: 'Mode',
+        statusNoticeLabel: 'Notice',
+        statusModeDefault: 'Default',
+        statusModeAcceptEdits: 'Accept edits',
+        statusModeAuto: 'Auto',
+        statusModePlan: 'Plan',
         statusRewindNotice: 'Antigravity ACP does not support rewind',
         statusRewindHint: 'DSH rewind only hides the transcript; the Antigravity context was not rewound.',
         statusPermissionBypassed: 'Auto-approve',
-        statusPermissionBypassedHint: 'agy is running with --dangerously-skip-permissions. Switch DSH /permission to read-only or workspace-write, or disable the setting to require approval.',
         toolActivityLabel: 'Antigravity tool',
         toolActionRead: 'Read',
         toolActionEdit: 'Edit',
@@ -118,11 +171,14 @@ window.__ModuleLoader__.load({
         planCompletedOf: '{completed}/{total} completed',
         commandsTitle: 'Antigravity commands',
         commandsCount: '{count} commands',
-        commandsHint: 'Read-only catalog advertised by agy. DSH handles same-name commands first; type /name in the composer to let agy run it.',
+        commandsHint: 'Non-conflicting commands are also registered natively in DSH\'s / menu when available. DSH handles same-name commands first.',
         commandsSearchPlaceholder: 'Filter commands',
         commandsCopy: 'Copy',
         commandsCopied: 'Copied',
         commandsTruncated: 'Catalog truncated to the 16 KiB snapshot limit.',
+        modelSwitched: 'Model switched',
+        modelSwitchOrchestratorMode: 'Orchestrator mode',
+        modelSwitchStandardMode: 'Standard mode',
         legacyTitle: 'Old Antigravity ACP sessions',
         legacyHint: 'Old sessions from other Antigravity ACP plugins can be taken over to continue with the same agy session. You are asked once; after confirming, no more prompts.',
         legacyScanning: 'Checking old ACP sessions…',
@@ -137,10 +193,7 @@ window.__ModuleLoader__.load({
         legacyConfirmBusy: 'Taking over…',
         legacyConfirmFailed: 'Takeover failed: {message}',
         legacyConfirmDone: 'Sessions taken over.',
-        diagnosticsTitle: 'Antigravity sessions',
-        diagnosticsHint: 'Inspect bindings for Antigravity-bound sessions, reconnect a stuck live process, or retry with the data directory recorded when the binding was created.',
         diagnosticsRefresh: 'Refresh',
-        diagnosticsEmpty: 'No Antigravity-bound sessions yet.',
         diagnosticsReconnect: 'Reconnect',
         diagnosticsReconnectBusy: 'Reconnecting…',
         diagnosticsReconnectDone: 'Live process reset; the next message resumes this session.',
@@ -189,7 +242,7 @@ window.__ModuleLoader__.load({
       zh: {
         nav: 'Antigravity ACP',
         title: 'Antigravity ACP',
-        intro: '复用本机官方 agy 登录态，自动启用原生工具、全模型热切、精选 DSH 工具桥与全模型子智能体，开箱即用。',
+        intro: '在 DSH 中复用本机已登录的 agy CLI：保留原生工具与全部模型，联动权限、配额、任务树与单会话诊断。',
         loading: '正在加载 Antigravity ACP 偏好设置',
         unavailable: 'Antigravity ACP 偏好设置不可用，请启用插件后重新加载页面。',
         readOnly: '当前 Profile 为只读，可查看配置但不能保存修改。',
@@ -198,12 +251,15 @@ window.__ModuleLoader__.load({
         discard: '放弃更改',
         saveFailed: '无法保存偏好设置，草稿已保留，请重试。',
         externalChange: '你编辑过的字段已在其他地方发生变化，草稿已保留，请核对后保存。',
-        sandbox: '启用 agy 沙箱',
-        sandboxHint: '向 agy acp 传递 --sandbox，提供额外的命令隔离。',
         stripHostProxyEnv: '清理代理环境变量',
-        stripHostProxyEnvHint: '启动 agy 时清除 HTTP_PROXY / HTTPS_PROXY，Clash TUN 环境推荐开启以避免区域 400。',
-        dangerouslySkipPermissions: '跳过 agy 权限确认（危险）',
-        dangerouslySkipPermissionsHint: '默认开启。向 agy acp 传递 --dangerously-skip-permissions；若会话显式切换到受限的 DSH /permission 预设（如 read-only、workspace-write）或策略 never，插件会自动降级回 DSH 逐次裁决。关闭后始终由 DSH /permission 裁决。',
+        stripHostProxyEnvHint: '启动 agy 时忽略系统代理变量，Clash TUN 下报区域 400 时开启。',
+        settingsPermissionHint: '权限与沙箱已下沉至会话输入框，按会话独立生效。',
+        sandboxChipLabel: '沙箱',
+        sandboxChipEnableHint: '开启 agy 终端沙箱（仅当前会话）',
+        sandboxChipDisableHint: '已开启 agy 终端沙箱，点击关闭（下轮生效，保留上下文）',
+        sandboxChipBusy: '正在更新 agy 沙箱设置…',
+        sandboxChipLocked: '回合运行中暂不可切换 agy 沙箱',
+        sandboxChipError: '更新 agy 沙箱失败：{message}',
         usageCacheHit: '缓存命中率',
         usageInput: '未缓存输入',
         usageCacheRead: '缓存读取',
@@ -214,19 +270,34 @@ window.__ModuleLoader__.load({
         turnUsageConsumed: '用量 {total}',
         turnUsageModel: '提供方 / 模型',
         turnUsageReasoning: '（含推理 {tokens}）',
-        statusIdle: '就绪',
-        statusRunning: '运行中',
+        statusActionFormat: '{action} · {s}s',
+        statusActiveFallback: '生成中',
         statusCompacting: '压缩中',
         statusReconnecting: '重连中',
-        statusCached: '缓存',
-        statusError: '异常',
-        statusContext: 'ACP 上下文',
         statusCompacted: '已压缩',
-        statusContextHint: 'Antigravity 真实上下文占用（原生圆环显示单轮多步累计输入计费）',
+        statusNoticeCache: '缓存目录',
+        statusNoticeRewind: '不支持回退',
+        statusNoticeDelivery: '结果不明',
+        statusSandboxBadge: '沙箱',
+        statusPopoverTitle: 'Antigravity 会话',
+        statusCardContext: '当前窗口',
+        statusCardBilling: '累计计费',
+        statusBillingDetails: '多步明细（{count} 轮）',
+        statusContextHighHint: '接近上限，建议 /compact',
+        statusContextCompactedHint: '已压缩，最新占用将在下一轮更新。',
+        statusSessionTurns: '{count} 轮',
+        turnUsageExplain: '多步工具调用累计计费，非当前上下文窗口。',
+        statusSessionControls: '当前会话',
+        statusSessionNoBinding: '发送首条消息后建立会话绑定。',
+        statusModeLabel: '执行模式',
+        statusNoticeLabel: '通知',
+        statusModeDefault: '默认',
+        statusModeAcceptEdits: '自动接受编辑',
+        statusModeAuto: '自动',
+        statusModePlan: '计划',
         statusRewindNotice: 'Antigravity ACP 模式不支持回退',
         statusRewindHint: 'DSH 回退仅隐藏对话显示，Antigravity 的上下文没有被回退。',
         statusPermissionBypassed: '免审批',
-        statusPermissionBypassedHint: 'agy 正以 --dangerously-skip-permissions 运行；在 DSH 切换 /permission 为 read-only/workspace-write 或关闭该设置即可恢复审批。',
         toolActivityLabel: 'Antigravity 工具',
         toolActionRead: '读取',
         toolActionEdit: '编辑',
@@ -252,11 +323,14 @@ window.__ModuleLoader__.load({
         planCompletedOf: '已完成 {completed}/{total}',
         commandsTitle: 'Antigravity 命令',
         commandsCount: '{count} 条命令',
-        commandsHint: 'agy 公布的只读命令目录。同名命令由 DSH 优先处理；在输入框键入 /名称 即由 agy 执行。',
+        commandsHint: '无冲突命令会在支持时自动注册进 DSH 原生 / 补全菜单；同名命令仍由 DSH 优先处理。',
         commandsSearchPlaceholder: '筛选命令',
         commandsCopy: '复制',
         commandsCopied: '已复制',
         commandsTruncated: '目录已按 16 KiB 快照上限截断。',
+        modelSwitched: '已切换模型',
+        modelSwitchOrchestratorMode: '编排模式',
+        modelSwitchStandardMode: '普通模式',
         legacyTitle: '旧 Antigravity ACP 会话',
         legacyHint: '其他 Antigravity ACP 插件绑定的旧会话可以接管后继续使用同一个 agy 会话。首次会请你确认；确认后自动切换，不再提示。',
         legacyScanning: '正在检查旧 ACP 会话…',
@@ -271,10 +345,7 @@ window.__ModuleLoader__.load({
         legacyConfirmBusy: '正在接管…',
         legacyConfirmFailed: '接管失败：{message}',
         legacyConfirmDone: '已接管并切换。',
-        diagnosticsTitle: 'Antigravity 会话诊断',
-        diagnosticsHint: '查看 Antigravity 绑定会话，重置卡住的实时进程，或在数据目录变化后按 binding 记录的旧 HOME 重试。',
         diagnosticsRefresh: '刷新',
-        diagnosticsEmpty: '还没有 Antigravity 绑定会话。',
         diagnosticsReconnect: '重新连接',
         diagnosticsReconnectBusy: '正在重连…',
         diagnosticsReconnectDone: '实时进程已重置，下一条消息会恢复该会话。',
@@ -371,15 +442,16 @@ window.__ModuleLoader__.load({
       return LEGACY_TAKEOVER_ROUTE
     }
 
-    function diagnosticsUrl() {
+    function diagnosticsUrl(sessionId) {
+      const path = sessionId ? `${DIAGNOSTICS_ROUTE}?sessionId=${encodeURIComponent(sessionId)}` : DIAGNOSTICS_ROUTE
       if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI) {
         try {
-          return new URL(DIAGNOSTICS_ROUTE, document.baseURI).toString()
+          return new URL(path, document.baseURI).toString()
         } catch {
-          return DIAGNOSTICS_ROUTE
+          return path
         }
       }
-      return DIAGNOSTICS_ROUTE
+      return path
     }
 
     function createQuotaStore() {
@@ -622,42 +694,13 @@ window.__ModuleLoader__.load({
         height: 14,
         fill: 'none',
         stroke: 'currentColor',
-        strokeWidth: 1.35,
+        strokeWidth: 1.5,
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
         'aria-hidden': true,
         style: { width: '14px', height: '14px', flex: 'none' },
       },
-      h('circle', { cx: 8, cy: 8, r: 5.5 }),
-      h('path', { d: 'M8 5v3.25l2.25 1.5' }))
-    }
-
-    /** Compact remaining-percent ring (same geometry as the native ContextMeter ring). */
-    function QuotaRing({ percent }) {
-      const value = Number(percent)
-      const clamped = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
-      const radius = 5.5
-      const circumference = 2 * Math.PI * radius
-      const dash = (clamped / 100) * circumference
-      return h('svg', {
-        viewBox: '0 0 14 14',
-        width: 14,
-        height: 14,
-        fill: 'none',
-        'aria-hidden': true,
-        style: { width: '14px', height: '14px', flex: 'none' },
-      },
-      h('circle', { cx: 7, cy: 7, r: radius, stroke: 'var(--dsw-alias-border-l2)', strokeWidth: 2 }),
-      h('circle', {
-        cx: 7,
-        cy: 7,
-        r: radius,
-        stroke: 'currentColor',
-        strokeWidth: 2,
-        strokeLinecap: 'round',
-        strokeDasharray: `${dash} ${circumference}`,
-        transform: 'rotate(-90 7 7)',
-      }))
+      h('path', { d: 'M9.25 1.75 4 9h3.5l-.75 5.25L12 7H8.5l.75-5.25Z' }))
     }
 
     function DatabaseIcon() {
@@ -809,14 +852,6 @@ window.__ModuleLoader__.load({
 
       h('section', { className: 'dsh-agy-acp-group' },
         h(SwitchField, {
-          id: 'dsh-agy-acp-sandbox',
-          label: t('sandbox'),
-          hint: t('sandboxHint'),
-          checked: draft.sandbox,
-          disabled,
-          onChange: value => edit('sandbox', value),
-        }),
-        h(SwitchField, {
           id: 'dsh-agy-acp-stripHostProxyEnv',
           label: t('stripHostProxyEnv'),
           hint: t('stripHostProxyEnvHint'),
@@ -824,14 +859,7 @@ window.__ModuleLoader__.load({
           disabled,
           onChange: value => edit('stripHostProxyEnv', value),
         }),
-        h(SwitchField, {
-          id: 'dsh-agy-acp-dangerouslySkipPermissions',
-          label: t('dangerouslySkipPermissions'),
-          hint: t('dangerouslySkipPermissionsHint'),
-          checked: draft.dangerouslySkipPermissions,
-          disabled,
-          onChange: value => edit('dangerouslySkipPermissions', value),
-        }),
+        h('p', { className: 'dsh-agy-acp-hint' }, t('settingsPermissionHint')),
       ),
 
       h('div', { className: 'dsh-agy-acp-footer' },
@@ -934,6 +962,8 @@ window.__ModuleLoader__.load({
 
       const pending = state.items.filter(item => !item.alreadyTakenByUs && !item.alreadyBoundByUs).length
       const taken = state.items.filter(item => item.alreadyTakenByUs).length
+      if (state.status === 'loading' && !state.error && !state.notice) return null
+      if (state.status === 'ready' && pending === 0 && taken === 0 && !state.error && !state.notice) return null
       return h('section', { style: { marginTop: '18px', paddingTop: '14px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
         h('h3', { style: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } }, t('legacyTitle')),
         h('p', { style: { margin: '4px 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyHint')),
@@ -964,96 +994,6 @@ window.__ModuleLoader__.load({
             : taken > 0
               ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyTakenCount', { count: taken }))
               : h('p', { style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyEmpty'))
-          : null,
-      )
-    }
-
-    function DiagnosticsSection({ t }) {
-      const [state, setState] = React.useState({ status: 'loading', sessions: [], error: '', busy: '', notice: '' })
-      const load = React.useCallback(async () => {
-        try {
-          const carrier = resolveFetchCarrier()
-          if (!carrier) throw new Error('fetch unavailable')
-          const response = await carrier(diagnosticsUrl(), { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' } })
-          const payload = await response.json().catch(() => null)
-          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
-          setState(prev => ({ ...prev, status: 'ready', sessions: Array.isArray(payload.value?.sessions) ? payload.value.sessions : [], error: '' }))
-        } catch (error) {
-          setState(prev => ({ ...prev, status: 'error', error: String(error?.message ?? error) }))
-        }
-      }, [])
-      React.useEffect(() => { void load() }, [load])
-      const act = async (sessionId, action, doneKey) => {
-        setState(prev => ({ ...prev, busy: `${action}:${sessionId}`, notice: '', error: '' }))
-        try {
-          const carrier = resolveFetchCarrier()
-          if (!carrier) throw new Error('fetch unavailable')
-          const response = await carrier(diagnosticsUrl(), {
-            method: 'POST', credentials: 'same-origin',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ sessionId, action }),
-          })
-          const payload = await response.json().catch(() => null)
-          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
-          let notice = doneKey ? t(doneKey) : ''
-          if (action === 'probeSessions') {
-            const probe = payload.value || {}
-            notice = !probe.supported
-              ? t('diagnosticsProbeUnsupported')
-              : probe.found
-                ? t('diagnosticsProbeFound', { id: probe.agySessionId ?? '', total: probe.total ?? 0 })
-                : t('diagnosticsProbeMissing', { id: probe.agySessionId ?? '', total: probe.total ?? 0 })
-          }
-          setState(prev => ({ ...prev, busy: '', notice }))
-          await load()
-        } catch (error) {
-          setState(prev => ({ ...prev, busy: '', error: t('diagnosticsError', { message: String(error?.message ?? error) }) }))
-        }
-      }
-      const copySummary = () => {
-        try {
-          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
-          if (!clipboard || typeof clipboard.writeText !== 'function') return
-          void clipboard.writeText(JSON.stringify({ sessions: state.sessions }, null, 2)).then(() => {
-            setState(prev => ({ ...prev, notice: t('diagnosticsCopied') }))
-          }, () => {})
-        } catch {
-          // Clipboard is best-effort.
-        }
-      }
-      return h('section', { style: { marginTop: '18px', paddingTop: '14px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-          h('h3', { style: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } }, t('diagnosticsTitle')),
-          h('button', { type: 'button', onClick: () => { void load() }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsRefresh')),
-          h('button', { type: 'button', onClick: copySummary, disabled: state.status !== 'ready', style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsCopy')),
-        ),
-        h('p', { style: { margin: '4px 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsHint')),
-        state.error ? h('p', { role: 'alert', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error) : null,
-        state.notice ? h('p', { role: 'status', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, state.notice) : null,
-        state.status === 'ready' && state.sessions.length === 0
-          ? h('p', { style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsEmpty'))
-          : null,
-        state.status === 'ready'
-          ? state.sessions.map(item => h('div', { key: item.sessionId, style: { margin: '6px 0', padding: '6px 8px', border: '0.5px solid var(--dsw-alias-border-l2)', borderRadius: 'var(--dsw-radius-md, 8px)', fontSize: '12px', lineHeight: '18px' } },
-              h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
-                h('code', { style: { color: 'var(--dsw-alias-label-primary)' } }, item.sessionId),
-                item.hasLiveSession ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('diagnosticsLive')) : null,
-                item.permissionBypassed ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('diagnosticsPermBypassed')) : null,
-                item.useRecordedAgyHome ? h('span', { style: { color: 'var(--dsw-alias-brand-primary)' } }, t('diagnosticsUsingRecordedHome')) : null,
-                item.lastErrorCode ? h('span', { role: 'status', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `${t('diagnosticsErrorCode')}: ${item.lastErrorCode}`) : null,
-                item.homeChanged ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('diagnosticsHomeChanged')) : null,
-              ),
-              h('div', { style: { color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, `${t('diagnosticsModel')}: ${item.lastAgyModel ?? '—'}${item.lastReasoningEffort ? ` / ${item.lastReasoningEffort}` : ''} · ${item.cwd ?? ''}`),
-              item.permissionAudit
-                ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('diagnosticsPermAudit', { allowed: item.permissionAudit.allowed, denied: item.permissionAudit.denied }))
-                : null,
-              h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' } },
-                h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'reconnect', 'diagnosticsReconnectDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, state.busy === `reconnect:${item.sessionId}` ? t('diagnosticsReconnectBusy') : t('diagnosticsReconnect')),
-                item.hasLiveSession ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'probeSessions', '') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsProbe')) : null,
-                item.homeChanged ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'recoverState', 'diagnosticsRecoverDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsRecoverHome')) : null,
-                item.useRecordedAgyHome ? h('button', { type: 'button', disabled: Boolean(state.busy), onClick: () => { void act(item.sessionId, 'clearRecoverState', 'diagnosticsClearRecoverDone') }, style: { border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)', padding: '2px 8px', font: 'inherit', fontSize: '12px', cursor: 'pointer' } }, t('diagnosticsClearRecoverHome')) : null,
-              ),
-            ))
           : null,
       )
     }
@@ -1196,7 +1136,6 @@ window.__ModuleLoader__.load({
         props.quota ? h(QuotaCard, { quota: props.quota, t }) : null,
         content,
         h(LegacyTakeoverSection, { t }),
-        h(DiagnosticsSection, { t }),
       )
     }
 
@@ -1341,6 +1280,157 @@ window.__ModuleLoader__.load({
       return path
     }
 
+    /**
+     * Shared per-session NDJSON status stream. Both the sandbox chip and the
+     * composer status pill subscribe to the same store so each session keeps
+     * only one live connection.
+     */
+    const statusStores = new Map()
+    function createStatusStore(sessionId) {
+      let state = null
+      let subscribers = 0
+      let cancelled = false
+      let reconnectTimer = null
+      let activeController = null
+      let activeReader = null
+      const listeners = new Set()
+
+      function publish(next) {
+        if (cancelled) return
+        state = { ...next, _receivedAt: Date.now() }
+        for (const listener of [...listeners]) listener()
+      }
+
+      function consumeNdjsonText(text) {
+        if (!text) return
+        for (const line of text.split(/\r?\n/)) {
+          const trimmed = line.trim()
+          if (!trimmed) continue
+          try {
+            const payload = JSON.parse(trimmed)
+            publish(payload?.status && typeof payload.status === 'object' ? payload.status : payload)
+          } catch {
+            // Ignore malformed NDJSON lines.
+          }
+        }
+      }
+
+      const connect = async () => {
+        if (cancelled || subscribers === 0) return
+        const carrier = resolveFetchCarrier()
+        if (!carrier) return
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        activeController = controller
+        let retryDelayMs = 3000
+        try {
+          const response = await carrier(statusRouteUrl(sessionId), {
+            method: 'GET',
+            credentials: 'same-origin',
+            ...(controller ? { signal: controller.signal } : {}),
+          })
+          if (cancelled || subscribers === 0) return
+          if (!response?.ok) {
+            retryDelayMs = response?.status === 403 ? 15000 : 4000
+          } else {
+            const reader = response.body?.getReader?.()
+            if (reader && typeof TextDecoder === 'function') {
+              activeReader = reader
+              const decoder = new TextDecoder()
+              let buffer = ''
+              while (!cancelled && subscribers > 0) {
+                const chunk = await reader.read()
+                if (chunk?.done) break
+                buffer += decoder.decode(chunk.value, { stream: true })
+                const lines = buffer.split(/\r?\n/)
+                buffer = lines.pop() ?? ''
+                for (const line of lines) {
+                  const trimmed = line.trim()
+                  if (!trimmed) continue
+                  try {
+                    const payload = JSON.parse(trimmed)
+                    publish(payload?.status && typeof payload.status === 'object' ? payload.status : payload)
+                  } catch {
+                    // Ignore malformed NDJSON lines.
+                  }
+                }
+              }
+              buffer += decoder.decode()
+              consumeNdjsonText(buffer)
+              retryDelayMs = 2000
+            } else if (typeof response.text === 'function') {
+              consumeNdjsonText(await response.text())
+              retryDelayMs = 5000
+            }
+          }
+        } catch {
+          // Reconnect on transient stream failures unless disposed.
+        } finally {
+          if (activeController === controller) activeController = null
+          activeReader = null
+        }
+        if (!cancelled && subscribers > 0) {
+          reconnectTimer = setTimeout(() => { void connect() }, retryDelayMs)
+        }
+      }
+
+      const self = {
+        getSnapshot: () => state,
+        publish,
+        subscribe(listener) {
+          listeners.add(listener)
+          subscribers += 1
+          if (subscribers === 1) {
+            cancelled = false
+            void connect()
+          }
+          return () => {
+            listeners.delete(listener)
+            subscribers -= 1
+            if (subscribers === 0) {
+              cancelled = true
+              if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+              reconnectTimer = null
+              try { activeController?.abort?.() } catch {}
+              try { void activeReader?.cancel?.().catch?.(() => {}) } catch {}
+              activeController = null
+              activeReader = null
+              if (statusStores.get(sessionId) === self) statusStores.delete(sessionId)
+            }
+          }
+        },
+      }
+      return self
+    }
+
+    function statusStoreFor(sessionId) {
+      if (!sessionId) return null
+      let store = statusStores.get(sessionId)
+      if (!store) {
+        store = createStatusStore(sessionId)
+        statusStores.set(sessionId, store)
+      }
+      return store
+    }
+
+    function useAntigravityStatus(sessionId) {
+      const store = React.useMemo(() => sessionId ? statusStoreFor(sessionId) : null, [sessionId])
+      const subscribe = React.useCallback(callback => store?.subscribe(callback) ?? (() => {}), [store])
+      const getSnapshot = React.useCallback(() => store?.getSnapshot() ?? null, [store])
+      return React.useSyncExternalStore(subscribe, getSnapshot)
+    }
+
+    /** Convert a technical tool name into a compact Chinese/English action label. */
+    function compactActionLabel(name, t) {
+      if (!name) return ''
+      const lower = String(name).toLowerCase()
+      if (/read|view|cat|file/.test(lower)) return t('toolActionRead')
+      if (/edit|write|patch|replace/.test(lower)) return t('toolActionEdit')
+      if (/search|grep|glob|find/.test(lower)) return t('toolActionSearch')
+      if (/exec|command|shell|bash|run/.test(lower)) return t('toolActionExecute')
+      if (/web|fetch|http|browse/.test(lower)) return t('toolActionFetch')
+      return t('toolActionTool')
+    }
+
     function formatActiveTool(activeTool) {
       if (!activeTool) return ''
       if (typeof activeTool === 'string') return activeTool.trim()
@@ -1355,115 +1445,59 @@ window.__ModuleLoader__.load({
       return phase === 'running' || phase === 'compacting' || phase === 'reconnecting'
     }
 
-    /** Additive composer dock pill showing live Antigravity runtime phase, elapsed time, context occupancy, and health. */
-    function ComposerStatusPill({ useProjection, t, getModelDirectories, sessionId }) {
+    /** Additive composer dock pill: active action + timer, otherwise a minimal ACP anchor. */
+    function ComposerStatusPill({ useProjection, useDocumentPortal, t, getModelDirectories, sessionId }) {
       const selection = useProjection?.('modelSelection')
+      const turnUsageMap = useProjection?.(TURN_USAGE_PROJECTION)
       const directoryCurrent = useModelDirectoryCurrent(getModelDirectories, sessionId)
       const activeRoute = selection?.next ?? selection?.lastUsed ?? directoryCurrent ?? undefined
       const isAntigravity = selectedProviderOf({ next: activeRoute }) === PROVIDER
-      const [status, setStatus] = React.useState(null)
+      const status = useAntigravityStatus(sessionId)
       const [now, setNow] = React.useState(() => Date.now())
+      const [open, setOpen] = React.useState(false)
+      const [hovered, setHovered] = React.useState(false)
+      const [billingOpen, setBillingOpen] = React.useState(false)
+      const [diag, setDiag] = React.useState({ status: 'idle', session: null, error: '', busy: '', notice: '' })
+      const rootRef = React.useRef(null)
+      const panelRef = React.useRef(null)
 
-      React.useEffect(() => {
-        if (!isAntigravity || !sessionId) {
-          setStatus(null)
-          return undefined
-        }
-        const carrier = resolveFetchCarrier()
-        if (!carrier) return undefined
-
-        let cancelled = false
-        let reconnectTimer = null
-        let activeController = null
-        let activeReader = null
-
-        const applySnapshot = payload => {
-          if (cancelled || !payload || typeof payload !== 'object') return
-          const next = payload.status && typeof payload.status === 'object' ? payload.status : payload
-          if (typeof next !== 'object' || next === null) return
-          const receivedAt = Date.now()
-          setStatus({ ...next, _receivedAt: receivedAt })
-          setNow(receivedAt)
-        }
-
-        const consumeNdjsonText = text => {
-          if (!text) return
-          for (const line of text.split(/\r?\n/)) {
-            const trimmed = line.trim()
-            if (!trimmed) continue
-            try {
-              applySnapshot(JSON.parse(trimmed))
-            } catch {
-              // Ignore malformed NDJSON lines.
-            }
+      const sessionBilling = React.useMemo(() => {
+        const entries = turnUsageMap && typeof turnUsageMap === 'object' ? Object.values(turnUsageMap) : []
+        let uncachedInputTokens = 0
+        let cacheReadTokens = 0
+        let cacheWriteTokens = 0
+        let outputTokens = 0
+        let totalTokens = 0
+        let hasCacheRead = false
+        let hasCacheWrite = false
+        for (const entry of entries) {
+          if (!entry || typeof entry !== 'object') continue
+          uncachedInputTokens += Number(entry.uncachedInputTokens) || 0
+          outputTokens += Number(entry.outputTokens) || 0
+          totalTokens += Number(entry.totalTokens) || 0
+          if (entry.cacheReadTokens !== undefined) {
+            hasCacheRead = true
+            cacheReadTokens += Number(entry.cacheReadTokens) || 0
+          }
+          if (entry.cacheWriteTokens !== undefined) {
+            hasCacheWrite = true
+            cacheWriteTokens += Number(entry.cacheWriteTokens) || 0
           }
         }
-
-        const connect = async () => {
-          if (cancelled) return
-          const controller = typeof AbortController === 'function' ? new AbortController() : null
-          activeController = controller
-          let retryDelayMs = 3000
-          try {
-            const response = await carrier(statusRouteUrl(sessionId), {
-              method: 'GET',
-              credentials: 'same-origin',
-              ...(controller ? { signal: controller.signal } : {}),
-            })
-            if (cancelled) return
-            if (!response?.ok) {
-              retryDelayMs = response?.status === 403 ? 15000 : 4000
-            } else {
-              const reader = response.body?.getReader?.()
-              if (reader && typeof TextDecoder === 'function') {
-                activeReader = reader
-                const decoder = new TextDecoder()
-                let buffer = ''
-                while (!cancelled) {
-                  const chunk = await reader.read()
-                  if (chunk?.done) break
-                  buffer += decoder.decode(chunk.value, { stream: true })
-                  const lines = buffer.split(/\r?\n/)
-                  buffer = lines.pop() ?? ''
-                  for (const line of lines) {
-                    const trimmed = line.trim()
-                    if (!trimmed) continue
-                    try {
-                      applySnapshot(JSON.parse(trimmed))
-                    } catch {
-                      // Ignore malformed NDJSON lines.
-                    }
-                  }
-                }
-                buffer += decoder.decode()
-                consumeNdjsonText(buffer)
-                retryDelayMs = 2000
-              } else if (typeof response.text === 'function') {
-                const text = await response.text()
-                consumeNdjsonText(text)
-                retryDelayMs = 5000
-              }
-            }
-          } catch {
-            // Reconnect on transient stream failures unless disposed.
-          } finally {
-            if (activeController === controller) activeController = null
-            activeReader = null
-          }
-          if (!cancelled) {
-            reconnectTimer = setTimeout(() => { void connect() }, retryDelayMs)
-          }
+        const promptTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+        const cacheHit = hasCacheRead ? formatCacheHitPercent(cacheReadTokens, promptTokens, 1) : null
+        return {
+          turns: entries.length,
+          uncachedInputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          outputTokens,
+          totalTokens,
+          hasCacheRead,
+          hasCacheWrite,
+          cacheHit,
         }
-
-        void connect()
-
-        return () => {
-          cancelled = true
-          if (reconnectTimer !== null) clearTimeout(reconnectTimer)
-          try { activeController?.abort?.() } catch {}
-          try { void activeReader?.cancel?.().catch?.(() => {}) } catch {}
-        }
-      }, [isAntigravity, sessionId])
+      }, [turnUsageMap])
 
       const isActive = isAntigravity && isActiveStatusPhase(status?.phase)
       React.useEffect(() => {
@@ -1474,95 +1508,418 @@ window.__ModuleLoader__.load({
         }
       }, [isActive])
 
+      const loadDiag = React.useCallback(async signal => {
+        if (!sessionId) return
+        const carrier = resolveFetchCarrier()
+        if (!carrier) {
+          setDiag(prev => ({ ...prev, status: 'error', error: 'fetch unavailable' }))
+          return
+        }
+        setDiag(prev => ({ ...prev, status: prev.session ? prev.status : 'loading', error: '' }))
+        try {
+          const response = await carrier(diagnosticsUrl(sessionId), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+            ...(signal ? { signal } : {}),
+          })
+          const payload = await response.json().catch(() => null)
+          if (signal?.aborted) return
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          setDiag(prev => ({ ...prev, status: 'ready', session: payload.value?.session ?? null, error: '' }))
+        } catch (error) {
+          if (signal?.aborted) return
+          setDiag(prev => ({ ...prev, status: 'error', error: String(error?.message ?? error) }))
+        }
+      }, [sessionId])
+
+      React.useEffect(() => {
+        if (!open || !isAntigravity || !sessionId) return undefined
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        void loadDiag(controller?.signal)
+        return () => { try { controller?.abort?.() } catch {} }
+      }, [open, isAntigravity, sessionId, loadDiag])
+
+      const act = async (action, doneKey) => {
+        if (!sessionId) return
+        setDiag(prev => ({ ...prev, busy: action, notice: '', error: '' }))
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(diagnosticsUrl(), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ sessionId, action }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          let notice = doneKey ? t(doneKey) : ''
+          if (action === 'probeSessions') {
+            const probe = payload.value || {}
+            notice = !probe.supported
+              ? t('diagnosticsProbeUnsupported')
+              : probe.found
+                ? t('diagnosticsProbeFound', { id: probe.agySessionId ?? '', total: probe.total ?? 0 })
+                : t('diagnosticsProbeMissing', { id: probe.agySessionId ?? '', total: probe.total ?? 0 })
+          }
+          setDiag(prev => ({ ...prev, busy: '', notice }))
+          await loadDiag()
+        } catch (error) {
+          setDiag(prev => ({ ...prev, busy: '', error: t('diagnosticsError', { message: String(error?.message ?? error) }) }))
+        }
+      }
+
+      const copySummary = () => {
+        try {
+          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+          if (!clipboard || typeof clipboard.writeText !== 'function') return
+          void clipboard.writeText(JSON.stringify({ session: diag.session, status, sessionBilling }, null, 2)).then(() => {
+            setDiag(prev => ({ ...prev, notice: t('diagnosticsCopied') }))
+          }, () => {})
+        } catch {
+          // Clipboard is best-effort.
+        }
+      }
+
+      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, 340)
       if (!isAntigravity || !sessionId || !status) return null
 
-      const phaseLabels = {
-        idle: t('statusIdle'),
-        running: t('statusRunning'),
-        compacting: t('statusCompacting'),
-        reconnecting: t('statusReconnecting'),
-      }
-      const phaseLabel = phaseLabels[status.phase] || t('statusIdle')
-      const parts = []
-
+      const baseElapsed = Number.isFinite(Number(status?.elapsedMs)) ? Math.max(0, Number(status.elapsedMs)) : 0
+      const drift = Math.max(0, now - (status?._receivedAt ?? now))
+      const elapsedSeconds = Math.floor((baseElapsed + drift) / 1000)
+      const ph = status?.phase
+      let summary = 'ACP'
+      let tone = status?._receivedAt ? 'success' : 'muted'
+      let pulsing = false
       if (isActive) {
-        const baseElapsed = Number.isFinite(Number(status.elapsedMs)) ? Math.max(0, Number(status.elapsedMs)) : 0
-        const drift = Math.max(0, now - (status._receivedAt ?? now))
-        const elapsedSeconds = Math.floor((baseElapsed + drift) / 1000)
-        const activity = formatActiveTool(status.activeTool) || phaseLabel
-        parts.push(`${activity} ${elapsedSeconds}s`)
+        const action = ph === 'compacting' ? t('statusCompacting')
+          : ph === 'reconnecting' ? t('statusReconnecting')
+          : compactActionLabel(formatActiveTool(status?.activeTool), t) || t('statusActiveFallback')
+        summary = t('statusActionFormat', { action, s: elapsedSeconds })
+        tone = ph === 'reconnecting' ? 'warn' : 'brand'
+        pulsing = true
+      } else if (status?.lastErrorCode) {
+        summary = `ACP · ${status.lastErrorCode}`
+        tone = 'error'
+      } else if (status?.rewindNotice) {
+        summary = `ACP · ${t('statusNoticeRewind')}`
+        tone = 'warn'
+      } else if (status?.delivery === 'uncertain' || status?.delivery === 'not-delivered') {
+        summary = `ACP · ${t('statusNoticeDelivery')}`
+        tone = 'warn'
+      } else if (status?.catalogStale) {
+        summary = `ACP · ${t('statusNoticeCache')}`
+        tone = 'warn'
+      } else if (status?.compacted && status?.contextUsed === null) {
+        summary = `ACP · ${t('statusCompacted')}`
       }
 
-      const contextSize = Number(status.contextSize)
-      const hasContextUsed = status.contextUsed !== null
-        && status.contextUsed !== undefined
-        && Number.isFinite(Number(status.contextUsed))
-      let hasContextPart = false
+      const dotColor = {
+        brand: 'var(--dsw-alias-brand-primary)',
+        warn: 'var(--dsw-alias-state-warn-label)',
+        error: 'var(--dsw-alias-state-error-primary)',
+        success: 'var(--dsw-alias-state-success-primary)',
+        muted: 'var(--dsw-alias-label-tertiary)',
+      }[tone]
+      const textColor = tone === 'error'
+        ? 'var(--dsw-alias-state-error-primary)'
+        : tone === 'warn'
+          ? 'var(--dsw-alias-state-warn-label)'
+          : open || hovered
+            ? 'var(--dsw-alias-label-secondary)'
+            : 'var(--dsw-alias-label-tertiary)'
+
+      const contextSize = Number(status?.contextSize)
+      const hasContextUsed = status?.contextUsed !== null
+        && status?.contextUsed !== undefined
+        && Number.isFinite(Number(status?.contextUsed))
+      let contextUsedValue = 0
+      let contextPct = null
+      let contextPctText = ''
       if (Number.isFinite(contextSize) && contextSize > 0 && hasContextUsed) {
-        const contextUsed = Math.max(0, Number(status.contextUsed))
-        const pct = (contextUsed / contextSize) * 100
-        const pctText = pct > 0 && pct < 10 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
-        parts.push(`${t('statusContext')} ${formatCompactTokens(contextUsed)}/${formatCompactTokens(contextSize)} (${pctText})`)
-        hasContextPart = true
-      } else if (status.compacted) {
-        parts.push(`${t('statusContext')} ${t('statusCompacted')}`)
-        hasContextPart = true
+        contextUsedValue = Math.max(0, Number(status.contextUsed))
+        contextPct = (contextUsedValue / contextSize) * 100
+        contextPctText = contextPct > 0 && contextPct < 10 ? `${contextPct.toFixed(1)}%` : `${Math.round(contextPct)}%`
       }
 
-      if (status.rewindNotice) {
-        parts.push(t('statusRewindNotice'))
+      const actionBtnStyle = {
+        border: '0.5px solid var(--dsw-alias-border-l4)',
+        background: 'var(--dsw-alias-bg-layer-3)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 'var(--dsw-radius-md, 8px)',
+        padding: '2px 8px',
+        font: 'inherit',
+        fontSize: '12px',
+        lineHeight: '18px',
+        cursor: diag.busy ? 'default' : 'pointer',
+        opacity: diag.busy ? 0.6 : 1,
       }
-
-      if (status.permissionBypassed) {
-        parts.push(t('statusPermissionBypassed'))
+      const billingRows = sessionBilling.turns > 0
+        ? [
+            sessionBilling.cacheHit !== null && [t('usageCacheHit'), `${sessionBilling.cacheHit}%`],
+            [t('usageInput'), t('usageCount', { count: formatExactTokens(sessionBilling.uncachedInputTokens) })],
+            sessionBilling.hasCacheRead && [t('usageCacheRead'), t('usageCount', { count: formatExactTokens(sessionBilling.cacheReadTokens) })],
+            sessionBilling.hasCacheWrite && [t('usageCacheWrite'), t('usageCount', { count: formatExactTokens(sessionBilling.cacheWriteTokens) })],
+            [t('usageOutput'), t('usageCount', { count: formatExactTokens(sessionBilling.outputTokens) })],
+          ].filter(Boolean)
+        : []
+      const diagItem = diag.session
+      const sectionHeadingStyle = {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '12px',
+        fontWeight: 500,
+        color: 'var(--dsw-alias-label-primary)',
       }
-
-      if (status.catalogStale) {
-        parts.push(t('statusCached'))
+      const cardStyle = {
+        boxSizing: 'border-box',
+        padding: '10px 12px',
+        border: '0.5px solid var(--dsw-alias-border-l2)',
+        borderRadius: 'var(--dsw-radius-md, 8px)',
+        background: 'var(--dsw-alias-bg-layer-2, transparent)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '6px',
+        minWidth: 0,
       }
+      const modeLabel = ({ default: t('statusModeDefault'), 'accept-edits': t('statusModeAcceptEdits'), auto: t('statusModeAuto'), plan: t('statusModePlan') })[status?.agyMode] || status?.agyMode
+      const audit = diagItem?.permissionAudit
 
-      if (status.lastErrorCode) {
-        parts.push(`${t('statusError')}: ${status.lastErrorCode}`)
-      }
-
-      if (status.delivery === 'uncertain') {
-        parts.push(t('statusDeliveryUncertain'))
-      } else if (status.delivery === 'not-delivered') {
-        parts.push(t('statusDeliveryNotDelivered'))
-      }
-
-      if (parts.length === 0) return null
-
-      const summary = parts.join(' · ')
-      const tooltipLines = [summary]
-      if (hasContextPart) tooltipLines.push(t('statusContextHint'))
-      if (status.rewindNotice) tooltipLines.push(t('statusRewindHint'))
-      if (status.permissionBypassed) tooltipLines.push(t('statusPermissionBypassedHint'))
-      const tooltip = tooltipLines.join('\n')
-      return h('span', {
-        'data-composer-stat': 'antigravity-acp-status',
-        title: tooltip,
-        'aria-label': summary,
-        style: {
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '1px 8px',
-          borderRadius: 'var(--dsw-radius-sm, 6px)',
-          color: status.lastErrorCode
-            ? 'var(--dsw-alias-state-error-primary)'
-            : status.catalogStale || status.rewindNotice
-              ? 'var(--dsw-alias-state-warn-label)'
-              : 'var(--dsw-alias-label-tertiary)',
-          font: 'inherit',
-          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
-          fontVariantNumeric: 'tabular-nums',
-          whiteSpace: 'nowrap',
-          maxWidth: '320px',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
+      return h('span', { ref: rootRef, style: { display: 'inline-flex', minWidth: 0 }, 'data-composer-stat': 'antigravity-acp-status' },
+        h('button', {
+          type: 'button',
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open,
+          'aria-label': summary,
+          title: open ? undefined : summary,
+          onMouseEnter: () => setHovered(true),
+          onMouseLeave: () => setHovered(false),
+          onClick: () => setOpen(current => !current),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '1px 8px',
+            border: 'none',
+            borderRadius: 'var(--dsw-radius-sm, 6px)',
+            background: open || hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
+            color: textColor,
+            font: 'inherit',
+            fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
+            fontVariantNumeric: 'tabular-nums',
+            whiteSpace: 'nowrap',
+            maxWidth: '340px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            cursor: 'pointer',
+          },
         },
-      }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, summary))
+          h('span', {
+            className: pulsing ? 'dsh-agy-acp-status-dot is-pulsing' : 'dsh-agy-acp-status-dot',
+            'aria-hidden': true,
+            style: { width: '6px', height: '6px', borderRadius: '50%', flex: 'none', background: dotColor },
+          }),
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, summary)),
+        open ? h(PortalOverlay, { useDocumentPortal },
+          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), style: popoverPanelStyle(pos, 332, 356) },
+            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '10px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } },
+              h('span', null, t('statusPopoverTitle')),
+              h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '11px', fontWeight: 400 } },
+                status?.accountTier ? h('span', { style: { padding: '0 6px', borderRadius: '999px', background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' } }, status.accountTier) : null,
+                modeLabel ? h('span', { style: { padding: '0 6px', borderRadius: '999px', border: '0.5px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)' } }, modeLabel) : null,
+                status?.sandbox === true ? h('span', { style: { padding: '0 6px', borderRadius: '999px', border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent)', color: 'var(--dsw-alias-state-business-primary)' } }, t('statusSandboxBadge')) : null,
+                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--dsw-alias-label-tertiary)' } },
+                  h('span', { 'aria-hidden': true, style: { width: '6px', height: '6px', borderRadius: '50%', background: dotColor } }), t('diagnosticsLive')))),
+            status?.lastNotice?.title
+              ? h('div', {
+                  role: 'status',
+                  style: {
+                    marginBottom: '10px',
+                    padding: '6px 10px',
+                    borderRadius: 'var(--dsw-radius-md, 8px)',
+                    border: `0.5px solid ${status.lastNotice.severity === 'error' ? 'var(--dsw-alias-state-error-primary)' : status.lastNotice.severity === 'warning' ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-border-l2)'}`,
+                    background: 'var(--dsw-alias-bg-layer-2, transparent)',
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                  },
+                },
+                h('div', { style: { fontWeight: 500, color: status.lastNotice.severity === 'error' ? 'var(--dsw-alias-state-error-primary)' : status.lastNotice.severity === 'warning' ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-primary)' } }, `${t('statusNoticeLabel')} · ${status.lastNotice.title}`),
+                status.lastNotice.description ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', marginTop: '2px', overflowWrap: 'anywhere' } }, status.lastNotice.description) : null)
+              : null,
+            diag.status === 'ready' && !diagItem
+              ? h('p', { style: { margin: '0 0 10px', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusSessionNoBinding'))
+              : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' } },
+                  h('div', { style: cardStyle },
+                    h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusCardContext')),
+                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '14px', fontWeight: 500, fontVariantNumeric: 'tabular-nums' } },
+                      contextPct !== null
+                        ? h('span', null, `${formatCompactTokens(contextUsedValue)} / ${formatCompactTokens(contextSize)}`)
+                        : h('span', null, status?.compacted ? t('statusCompacted') : '—'),
+                      contextPctText ? h('span', { style: { fontSize: '12px', color: contextPct >= 75 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-secondary)' } }, contextPctText) : null),
+                    contextPct !== null
+                      ? h('div', { 'aria-hidden': true, style: { height: '5px', borderRadius: '999px', background: 'var(--dsw-alias-border-l2)', overflow: 'hidden' } },
+                          h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, contextPct))}%`, borderRadius: '999px', background: contextPct >= 75 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-brand-primary)' } }))
+                      : null,
+                    contextPct !== null && contextPct >= 75
+                      ? h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-state-warn-label)' } }, t('statusContextHighHint'))
+                      : status?.compacted && contextPct === null
+                        ? h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusContextCompactedHint'))
+                        : null),
+                  h('div', { style: cardStyle },
+                    h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusCardBilling')),
+                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '14px', fontWeight: 500, fontVariantNumeric: 'tabular-nums' } },
+                      h('span', null, sessionBilling.turns > 0 ? formatCompactTokens(sessionBilling.totalTokens) : '—'),
+                      sessionBilling.cacheHit !== null ? h('span', { style: { fontSize: '11px', fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' } }, `${t('usageCacheHit')} ${sessionBilling.cacheHit}%`) : null),
+                    billingRows.length > 0
+                      ? h('button', {
+                          type: 'button',
+                          'aria-expanded': billingOpen,
+                          onClick: () => setBillingOpen(current => !current),
+                          style: { border: 0, padding: 0, background: 'transparent', color: 'var(--dsw-alias-state-business-primary)', font: 'inherit', fontSize: '11px', lineHeight: '16px', textAlign: 'left', cursor: 'pointer' },
+                        }, `${billingOpen ? '▾' : '▸'} ${t('statusBillingDetails', { count: sessionBilling.turns })}`)
+                      : null,
+                    billingOpen && billingRows.length > 0
+                      ? h('dl', { style: { display: 'grid', gridTemplateColumns: 'minmax(60px, auto) minmax(0, 1fr)', gap: '3px 8px', margin: 0, paddingTop: '4px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', fontSize: '11px' } },
+                          billingRows.flatMap(([label, val], idx) => [
+                            h('dt', { key: `bdt-${idx}`, style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, label),
+                            h('dd', { key: `bdd-${idx}`, style: { margin: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, val),
+                          ]))
+                      : null))),
+            h('div', { style: { marginTop: '10px', paddingTop: '10px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '6px' } },
+              h('div', { style: sectionHeadingStyle },
+                h('span', null, t('statusSessionControls')),
+                h('button', {
+                  type: 'button',
+                  onClick: () => { void loadDiag() },
+                  style: {
+                    border: 0, padding: 0, background: 'transparent', font: 'inherit', fontSize: '12px',
+                    color: 'var(--dsw-alias-state-business-primary)', cursor: 'pointer',
+                  },
+                }, t('diagnosticsRefresh'))),
+              diag.error ? h('p', { role: 'alert', style: { margin: 0, fontSize: '11px', color: 'var(--dsw-alias-state-error-primary)' } }, diag.error) : null,
+              diag.notice ? h('p', { role: 'status', style: { margin: 0, fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' } }, diag.notice) : null,
+              diagItem
+                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', lineHeight: '16px' } },
+                    h('div', { style: { color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } },
+                      `${t('diagnosticsModel')}: ${diagItem.lastAgyModel ?? '—'}${diagItem.lastReasoningEffort ? ` / ${diagItem.lastReasoningEffort}` : ''}${audit ? ` · ${t('diagnosticsPermAudit', { allowed: audit.allowed, denied: audit.denied })}` : ''}${diagItem.permissionBypassed ? ` · ${t('diagnosticsPermBypassed')}` : ''}`),
+                    h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' } },
+                      h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('reconnect', 'diagnosticsReconnectDone') }, style: actionBtnStyle }, diag.busy === 'reconnect' ? t('diagnosticsReconnectBusy') : t('diagnosticsReconnect')),
+                      diagItem.hasLiveSession ? h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('probeSessions', '') }, style: actionBtnStyle }, t('diagnosticsProbe')) : null,
+                      diagItem.homeChanged ? h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('recoverState', 'diagnosticsRecoverDone') }, style: actionBtnStyle }, t('diagnosticsRecoverHome')) : null,
+                      diagItem.useRecordedAgyHome ? h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('clearRecoverState', 'diagnosticsClearRecoverDone') }, style: actionBtnStyle }, t('diagnosticsClearRecoverHome')) : null,
+                      h('button', { type: 'button', onClick: copySummary, style: actionBtnStyle }, t('diagnosticsCopy'))))
+                : null),
+        ) : null,
+      )
+    }
+
+    function SandboxIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        style: { width: '14px', height: '14px', flex: 'none' },
+      },
+      h('path', { d: 'M4.5 2.75h7v2.5H4.5z' }),
+      h('path', { d: 'M5.5 5.25v5.5a2.5 2.5 0 0 0 5 0v-5.5' }),
+      h('path', { d: 'M8 7.5v2' }))
+    }
+
+    /** Input-bar left chip toggling per-session agy terminal isolation (Option B). */
+    function ComposerSandboxChip({ useProjection, t, getModelDirectories, sessionId }) {
+      const selection = useProjection?.('modelSelection')
+      const directoryCurrent = useModelDirectoryCurrent(getModelDirectories, sessionId)
+      const activeRoute = selection?.next ?? selection?.lastUsed ?? directoryCurrent ?? undefined
+      const isAntigravity = selectedProviderOf({ next: activeRoute }) === PROVIDER
+      const status = useAntigravityStatus(sessionId)
+      const [sandbox, setSandbox] = React.useState(false)
+      const [canToggleSandbox, setCanToggleSandbox] = React.useState(true)
+      const [busy, setBusy] = React.useState(false)
+      const [errorText, setErrorText] = React.useState('')
+
+      React.useEffect(() => {
+        if (!isAntigravity || !sessionId) return undefined
+        const carrier = resolveFetchCarrier()
+        if (!carrier) return undefined
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        let cancelled = false
+        const load = async () => {
+          try {
+            const response = await carrier(diagnosticsUrl(sessionId), {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json' },
+              ...(controller ? { signal: controller.signal } : {}),
+            })
+            const payload = await response.json().catch(() => null)
+            if (cancelled || !payload || payload.ok !== true) return
+            const value = payload.value || {}
+            setSandbox(value.sandbox === true)
+            setCanToggleSandbox(value.canToggleSandbox !== false)
+          } catch {
+            // Keep the last known state on transient failures.
+          }
+        }
+        void load()
+        return () => { cancelled = true; try { controller?.abort?.() } catch {} }
+      }, [isAntigravity, sessionId])
+
+      React.useEffect(() => {
+        if (status && typeof status.sandbox === 'boolean') setSandbox(status.sandbox === true)
+      }, [status?.sandbox])
+
+      const isActive = isAntigravity && isActiveStatusPhase(status?.phase)
+      const toggle = async () => {
+        if (!isAntigravity || !sessionId || busy || isActive || !canToggleSandbox) return
+        const next = !sandbox
+        setBusy(true)
+        setErrorText('')
+        try {
+          const carrier = resolveFetchCarrier()
+          if (!carrier) throw new Error('fetch unavailable')
+          const response = await carrier(diagnosticsUrl(), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ sessionId, action: 'setSandbox', enabled: next }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!payload || payload.ok !== true) throw new Error(payload?.message || `HTTP ${response.status}`)
+          setSandbox(payload.value?.sandbox === true)
+        } catch (error) {
+          setErrorText(t('sandboxChipError', { message: String(error?.message ?? error) }))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      if (!isAntigravity || !canToggleSandbox) return null
+      const disabled = busy || isActive
+      const tooltip = busy ? t('sandboxChipBusy')
+        : isActive ? t('sandboxChipLocked')
+          : errorText || (sandbox ? t('sandboxChipDisableHint') : t('sandboxChipEnableHint'))
+      return h('span', { 'data-composer-stat': 'antigravity-acp-sandbox' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-agy-acp-sandbox-chip',
+          disabled,
+          'aria-pressed': sandbox,
+          'aria-busy': busy,
+          title: tooltip,
+          'aria-label': tooltip,
+          onClick: () => { void toggle() },
+          style: {
+            opacity: isActive ? 0.5 : busy ? 0.7 : 1,
+          },
+        }, h(SandboxIcon), h('span', null, t('sandboxChipLabel'))))
     }
 
     /** Additive composer dock pill showing 5h / 7d remaining quota with SWR refresh. */
@@ -1613,7 +1970,19 @@ window.__ModuleLoader__.load({
       const primaryGroup = selectPrimaryQuotaGroup(groups, activeModel)
       const fiveHour = primaryGroup?.buckets?.find(isFiveHourBucket)
       const weekly = primaryGroup?.buckets?.find(isWeeklyBucket)
-      const ringPercent = fiveHour ? fiveHour.remainingPercent : weekly ? weekly.remainingPercent : null
+      const visibleBuckets = (primaryGroup?.buckets ?? []).filter(bucket => isFiveHourBucket(bucket) || isWeeklyBucket(bucket))
+      const minPct = visibleBuckets.length > 0
+        ? Math.min(...visibleBuckets.map(bucket => Number(bucket.remainingPercent)).filter(Number.isFinite))
+        : null
+      const warningColor = snapshot.error
+        ? 'var(--dsw-alias-state-error-primary)'
+        : minPct !== null && minPct <= 10
+          ? 'var(--dsw-alias-state-error-primary)'
+          : minPct !== null && minPct <= 30
+            ? 'var(--dsw-alias-state-warn-label)'
+            : open || hovered
+              ? 'var(--dsw-alias-label-secondary)'
+              : 'var(--dsw-alias-label-tertiary)'
       const parts = []
       if (fiveHour) parts.push(`5h ${fiveHour.remainingPercent}%`)
       if (weekly) parts.push(`7d ${weekly.remainingPercent}%`)
@@ -1624,6 +1993,11 @@ window.__ModuleLoader__.load({
           : snapshot.error
             ? t('quotaPillError')
             : t('quotaPillLabel')
+      const tooltipLines = [`${t('quotaTitle')}: ${pillText}`]
+      for (const bucket of visibleBuckets) {
+        const reset = formatQuotaReset(bucket.resetTime, t)
+        tooltipLines.push(`${quotaBucketLabel(bucket, t)}: ${reset || `${bucket.remainingPercent}%`}`)
+      }
 
       const buttonStyle = {
         display: 'inline-flex',
@@ -1633,7 +2007,7 @@ window.__ModuleLoader__.load({
         border: 'none',
         borderRadius: 'var(--dsw-radius-sm, 6px)',
         background: open || hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
-        color: open || hovered ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-tertiary)',
+        color: warningColor,
         font: 'inherit',
         fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
         fontVariantNumeric: 'tabular-nums',
@@ -1648,11 +2022,11 @@ window.__ModuleLoader__.load({
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
           'aria-label': `${t('quotaTitle')}: ${pillText}`,
-          title: open ? undefined : `${t('quotaTitle')}: ${pillText}`,
+          title: open ? undefined : tooltipLines.join('\n'),
           onMouseEnter: () => setHovered(true),
           onMouseLeave: () => setHovered(false),
           onClick: () => setOpen(current => !current),
-        }, ringPercent !== null ? h(QuotaRing, { percent: ringPercent }) : h(QuotaIcon), h('span', null, pillText)),
+        }, h(QuotaIcon), h('span', null, pillText)),
         open ? h(PortalOverlay, { useDocumentPortal },
           h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('quotaTitle'), style: popoverPanelStyle(pos, 320, 420) },
             h('div', {
@@ -1763,7 +2137,8 @@ window.__ModuleLoader__.load({
               rows.flatMap(([label, val], idx) => [
                 h('dt', { key: `dt-${idx}`, style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, label),
                 h('dd', { key: `dd-${idx}`, style: { margin: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' } }, val),
-              ]))),
+              ])),
+            h('p', { style: { margin: '10px 0 0', paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('turnUsageExplain'))),
         ) : null,
       )
     }
@@ -1831,11 +2206,23 @@ window.__ModuleLoader__.load({
         .replace(WIN_HOME_PREFIX_RE, '$1~\\')
     }
 
-    function firstLocationLabel(locations) {
+    function formatDisplayPath(rawPath, cwd) {
+      if (typeof rawPath !== 'string' || !rawPath) return ''
+      const normalizedPath = rawPath.trim()
+      if (typeof cwd === 'string' && cwd.trim()) {
+        const cleanCwd = cwd.trim().replace(/[\\/]+$/, '')
+        if (cleanCwd && (normalizedPath.startsWith(`${cleanCwd}/`) || normalizedPath.startsWith(`${cleanCwd}\\`))) {
+          return normalizedPath.slice(cleanCwd.length + 1)
+        }
+      }
+      return shortenHomePaths(normalizedPath)
+    }
+
+    function firstLocationLabel(locations, cwd) {
       if (!Array.isArray(locations) || locations.length === 0) return ''
       const first = locations[0]
       if (!first || typeof first.path !== 'string' || !first.path.trim()) return ''
-      const shortPath = shortenHomePaths(first.path.trim())
+      const shortPath = formatDisplayPath(first.path, cwd)
       return Number.isSafeInteger(first.line) && first.line >= 0 ? `${shortPath}:${first.line}` : shortPath
     }
 
@@ -1850,7 +2237,7 @@ window.__ModuleLoader__.load({
       return trimmed
     }
 
-    function classifyToolPresentation(data, t) {
+    function classifyToolPresentation(data, t, cwd) {
       const kind = typeof data?.kind === 'string' ? data.kind.trim().toLowerCase() : ''
       const name = typeof data?.name === 'string' ? data.name.trim() : ''
       const title = typeof data?.title === 'string' ? data.title.trim() : ''
@@ -1882,9 +2269,9 @@ window.__ModuleLoader__.load({
         tool: t('toolActionTool'),
       }
       const verb = verbMap[category] || t('toolActionTool')
-      const locTarget = firstLocationLabel(data?.locations)
-      const shortInput = shortenHomePaths(inputSummary)
-      const shortTitle = shortenHomePaths(title)
+      const locTarget = firstLocationLabel(data?.locations, cwd)
+      const shortInput = formatDisplayPath(inputSummary, cwd)
+      const shortTitle = formatDisplayPath(title, cwd)
       const cleanTitle = stripActionPrefix(shortTitle, category)
 
       let toolName = ''
@@ -1957,9 +2344,10 @@ window.__ModuleLoader__.load({
       return 'var(--dsw-alias-label-tertiary)'
     }
 
-    function renderDiffPreview(item, key) {
+    function renderDiffPreview(item, key, { cwd, openFile } = {}) {
       const oldLines = typeof item.oldText === 'string' && item.oldText ? item.oldText.split(/\r?\n/) : []
       const newLines = typeof item.newText === 'string' && item.newText ? item.newText.split(/\r?\n/) : []
+      const displayPath = formatDisplayPath(item.path, cwd)
       return h('div', {
         key,
         style: {
@@ -1971,7 +2359,13 @@ window.__ModuleLoader__.load({
           lineHeight: '1.45',
         },
       },
-      h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 500 } }, shortenHomePaths(item.path)),
+      typeof openFile === 'function' && typeof item.path === 'string' && item.path.trim()
+        ? h('button', {
+            type: 'button',
+            className: 'dsh-agy-file-link-btn',
+            onClick: () => openFile(item.path, Number.isSafeInteger(item.line) ? { line: item.line } : undefined),
+          }, displayPath)
+        : h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 500 } }, displayPath),
       oldLines.map((line, idx) => h('div', {
         key: `old-${idx}`,
         style: {
@@ -1996,169 +2390,377 @@ window.__ModuleLoader__.load({
       }, `+ ${line}`)))
     }
 
+    const TOOL_STYLE_ID = 'dsh-agy-tool-styles'
+    const toolStyles = `
+      .dsh-agy-tool-root { margin: 1px 0; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-tool-row {
+        display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+        min-height: calc(24px + var(--dsh-content-font-delta, 0px));
+        padding: 0; border: none; background: transparent; color: inherit; font: inherit;
+        font-size: var(--dsh-content-font-size-secondary, 13px);
+        line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+        text-align: left; cursor: default; transition: color 100ms ease;
+      }
+      .dsh-agy-tool-row[data-expandable="true"] { cursor: pointer; }
+      @media (hover: hover) {
+        .dsh-agy-tool-row:hover { color: var(--dsw-alias-label-secondary); }
+        .dsh-agy-tool-row[data-expandable="true"]:hover .dsh-agy-tool-icon { opacity: 0; }
+        .dsh-agy-tool-row[data-expandable="true"]:hover .dsh-agy-tool-chevron { opacity: 1; }
+      }
+      .dsh-agy-tool-row[aria-expanded="true"] { color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-tool-row[aria-expanded="true"] .dsh-agy-tool-icon,
+      .dsh-agy-tool-row[data-expandable="true"]:focus-visible .dsh-agy-tool-icon { opacity: 0; }
+      .dsh-agy-tool-row[aria-expanded="true"] .dsh-agy-tool-chevron,
+      .dsh-agy-tool-row[data-expandable="true"]:focus-visible .dsh-agy-tool-chevron { opacity: 1; }
+      .dsh-agy-tool-leading {
+        position: relative; flex: none;
+        width: calc(16px + var(--dsh-content-font-delta, 0px));
+        height: calc(16px + var(--dsh-content-font-delta, 0px));
+        display: inline-flex; align-items: center; justify-content: center;
+      }
+      .dsh-agy-tool-icon, .dsh-agy-tool-chevron {
+        position: absolute; inset: 0; display: inline-flex; align-items: center; justify-content: center;
+        transition: opacity 100ms ease;
+      }
+      .dsh-agy-tool-icon { opacity: 1; }
+      .dsh-agy-tool-chevron { opacity: 0; }
+      .dsh-agy-tool-verb { flex: 0 0 auto; font-weight: 400; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+      .dsh-agy-tool-dot {
+        flex: none; width: 2px; height: 2px; border-radius: 1px;
+        margin: 0 2px; background: var(--dsw-alias-label-caption);
+      }
+      .dsh-agy-tool-name {
+        flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        color: var(--dsw-alias-label-tertiary);
+      }
+      .dsh-agy-tool-target {
+        flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        color: inherit;
+      }
+      .dsh-agy-tool-target[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+      .dsh-agy-tool-target[data-tone="warn"] { color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-tool-trail {
+        flex: 0 0 auto; margin-left: auto; padding-left: 8px; white-space: nowrap;
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
+        font-variant-numeric: tabular-nums;
+      }
+      .dsh-agy-tool-io-card {
+        margin: 4px 0 6px 22px;
+        border: 0.5px solid var(--dsw-alias-border-l1);
+        border-radius: var(--dsw-radius-lg, 10px);
+        background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2));
+        font: var(--dsw-font-markdown-code-block-small, 12px/1.5 var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace));
+        overflow: hidden;
+      }
+      .dsh-agy-tool-io-section {
+        display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; align-items: baseline;
+        padding: 8px 12px; max-height: 160px; overflow-y: auto;
+      }
+      .dsh-agy-tool-io-section + .dsh-agy-tool-io-section {
+        border-top: 0.5px solid var(--dsw-alias-border-l2);
+      }
+      .dsh-agy-tool-io-label {
+        position: sticky; top: 0; align-self: start;
+        font-family: var(--ds-font-family-sans, inherit);
+        font-size: var(--dsh-code-font-size, 11px);
+        line-height: calc(16px + var(--dsh-code-font-delta, 0px));
+        color: var(--dsw-alias-label-caption);
+        user-select: none;
+      }
+      .dsh-agy-tool-io-body {
+        min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .dsh-agy-tool-io-body[data-mono="true"] {
+        font-family: var(--ds-font-family-code, var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace));
+      }
+      .dsh-agy-tool-io-body[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+      .dsh-agy-model-switch {
+        display: flex; align-items: center; gap: 8px; margin: 8px 0;
+        color: var(--dsw-alias-label-tertiary);
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 20px; min-width: 0;
+      }
+      .dsh-agy-model-switch-line {
+        flex: 1 1 20px; height: 0.5px; background: var(--dsw-alias-border-l2);
+      }
+      .dsh-agy-model-switch-pill {
+        display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0;
+        padding: 1px 10px; border-radius: 999px;
+        border: 0.5px solid var(--dsw-alias-border-l2);
+        background: var(--dsw-alias-bg-layer-2, transparent);
+        color: var(--dsw-alias-label-tertiary);
+      }
+      .dsh-agy-model-switch-text {
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .dsh-agy-model-switch-target { color: var(--dsw-alias-label-secondary); font-weight: 500; }
+      .dsh-agy-model-switch-mode {
+        flex: none; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px;
+        background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary);
+      }
+      .dsh-agy-card-root {
+        margin: 2px 0; color: var(--dsw-alias-label-secondary);
+        font-size: var(--dsh-content-font-size-secondary, 13px);
+        line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+      }
+      .dsh-agy-card-header {
+        display: flex; align-items: center; gap: 6px; width: 100%;
+        min-height: calc(24px + var(--dsh-content-font-delta, 0px));
+        padding: 0; border: none; background: transparent; color: inherit; font: inherit;
+        font-size: var(--dsh-content-font-size-secondary, 13px);
+        line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+        text-align: left; cursor: pointer;
+      }
+      .dsh-agy-card-body {
+        margin: 4px 0 6px 20px; padding: 8px 12px;
+        border: 0.5px solid var(--dsw-alias-border-l1);
+        border-radius: var(--dsw-radius-lg, 10px);
+        background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2));
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 18px; color: var(--dsw-alias-label-secondary);
+        display: flex; flex-direction: column; gap: 5px;
+      }
+      .dsh-agy-commands-list {
+        display: flex; flex-direction: column; gap: 4px;
+        max-height: 220px; overflow-y: auto; padding-right: 2px;
+      }
+      .dsh-agy-command-row {
+        display: flex; gap: 8px; align-items: baseline;
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 18px;
+      }
+      .dsh-agy-command-name {
+        flex: 0 0 auto;
+        font-family: var(--ds-font-family-code, var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace));
+        font-size: var(--dsh-code-font-size, 11px);
+        color: var(--dsw-alias-label-primary);
+      }
+      .dsh-agy-file-link { cursor: pointer; }
+      .dsh-agy-file-link:hover, .dsh-agy-file-link:focus-visible { text-decoration: underline; outline: none; }
+      .dsh-agy-file-link-btn {
+        border: 0; padding: 0; background: transparent; font: inherit; font-weight: 500;
+        color: var(--dsw-alias-label-secondary); text-align: left; cursor: pointer;
+      }
+      .dsh-agy-file-link-btn:hover, .dsh-agy-file-link-btn:focus-visible { text-decoration: underline; outline: none; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-acp-sandbox-chip {
+        display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px;
+        border: 0.5px solid transparent; border-radius: var(--dsw-radius-sm, 6px);
+        background: transparent; color: var(--dsw-alias-label-tertiary);
+        font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; cursor: pointer;
+      }
+      .dsh-agy-acp-sandbox-chip[aria-pressed='true'] {
+        border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
+        background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-interactive-bg-hover));
+        color: var(--dsw-alias-state-business-primary);
+      }
+      @media (hover: hover) {
+        .dsh-agy-acp-sandbox-chip[aria-pressed='false']:not(:disabled):hover {
+          background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary);
+        }
+      }
+      .dsh-agy-acp-sandbox-chip:disabled { cursor: default; }
+      .dsh-agy-acp-sandbox-chip[aria-busy='true'] { cursor: wait; }
+      @container (max-width: 560px) { .dsh-agy-acp-sandbox-chip { padding: 0 6px; } }
+      @keyframes dsh-agy-acp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+      .dsh-agy-acp-status-dot.is-pulsing { animation: dsh-agy-acp-pulse 1.4s ease-in-out infinite; }
+    `
+
+    function ensureToolStyles() {
+      if (typeof document === 'undefined' || !document.head) return
+      if (document.getElementById(TOOL_STYLE_ID)) return
+      const el = document.createElement('style')
+      el.id = TOOL_STYLE_ID
+      el.textContent = toolStyles
+      document.head.appendChild(el)
+    }
+
+    function formatMcpToolLabel(name) {
+      if (typeof name !== 'string' || !name.startsWith('mcp_')) return name
+      const rest = name.slice(4)
+      if (rest.startsWith('agy-fast_fast_')) return `agy-fast · ${rest.slice('agy-fast_fast_'.length)}`
+      if (rest.startsWith('dsh_tools_')) return `dsh_tools · ${rest.slice('dsh_tools_'.length)}`
+      if (rest.startsWith('dsh_subagents_')) return `dsh_subagents · ${rest.slice('dsh_subagents_'.length)}`
+      const idx = rest.indexOf('_')
+      if (idx > 0 && idx < rest.length - 1) return `${rest.slice(0, idx)} · ${rest.slice(idx + 1)}`
+      return rest
+    }
+
+    function ToolChevronIcon({ open }) {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        style: { width: '14px', height: '14px', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 100ms ease' },
+      }, h('path', { d: 'M6 4l4 4-4 4' }))
+    }
+
+    function normalizeDedupText(text) {
+      return typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
+    }
+
     /** Read-only chat row for an ACP tool snapshot. Never executes or approves anything. */
-    function ToolActivityRow({ node, t }) {
+    function ToolActivityRow({ node, t, cwd, openFile, useDisclosure, usePresentation, stepRunsGrouped }) {
       const data = node?.data
       const isRunning = data?.ended !== true && (data?.status === 'in_progress' || data?.status === 'pending')
       const isFailed = data?.status === 'failed'
       const isInterrupted = data?.ended === true && data?.status !== 'completed' && data?.status !== 'failed'
-      const [manualOpen, setManualOpen] = React.useState(null)
-      const open = manualOpen === null ? isFailed : manualOpen
+      const [localOpen, setLocalOpen] = React.useState(false)
+      const disclosure = typeof useDisclosure === 'function' ? useDisclosure() : null
+      const verboseOpen = typeof usePresentation === 'function' ? Boolean(usePresentation(policy => policy?.mode === 'verbose')) : false
+      const open = verboseOpen || (disclosure ? Boolean(disclosure.expanded) : localOpen)
+      const toggleOpen = () => {
+        if (verboseOpen) return
+        if (disclosure) disclosure.toggle()
+        else setLocalOpen(current => !current)
+      }
       if (!data || typeof data !== 'object') return null
 
-      const presentation = classifyToolPresentation(data, t)
+      const presentation = classifyToolPresentation(data, t, cwd)
+      const displayToolName = presentation.toolName ? formatMcpToolLabel(presentation.toolName) : ''
       const statusText = toolActivityStatusText(t, data)
       const duration = Number(data.durationMs)
       const contentItems = Array.isArray(data.content) ? data.content : []
       const diffItems = contentItems.filter(item => item?.type === 'diff')
       const nonDiffText = toolActivityContentText(contentItems.filter(item => item?.type !== 'diff'))
-      const filesText = Array.isArray(data.locations)
-        ? data.locations.map(location => {
-            const p = shortenHomePaths(location.path)
-            return location.line === undefined ? p : `${p}:${location.line}`
-          }).join('\n')
-        : ''
+      const locations = Array.isArray(data.locations)
+        ? data.locations.filter(location => location && typeof location.path === 'string' && location.path.trim())
+        : []
+      const primaryLoc = (presentation.category === 'read' || presentation.category === 'edit') ? locations[0] : undefined
+      const normNonDiff = normalizeDedupText(nonDiffText)
+      const normOutSummary = normalizeDedupText(data.outputSummary)
+      const normError = normalizeDedupText(data.error)
       const rows = []
-      if (data.inputSummary) rows.push({ label: t('toolActivityInput'), text: shortenHomePaths(data.inputSummary), mono: presentation.category === 'execute' })
+      if (data.inputSummary) rows.push({ label: t('toolActivityInput'), text: formatDisplayPath(data.inputSummary, cwd), mono: presentation.category === 'execute' })
       if (diffItems.length > 0) rows.push({ label: t('toolActivityFiles'), diffs: diffItems })
-      if (nonDiffText) rows.push({ label: t('toolActivityOutput'), text: nonDiffText, mono: presentation.category === 'execute' })
-      if (data.outputSummary && data.outputSummary !== nonDiffText) rows.push({ label: t('toolActivityOutput'), text: data.outputSummary })
-      if (filesText && diffItems.length === 0) rows.push({ label: t('toolActivityFiles'), text: filesText, mono: true })
+      if (nonDiffText && (!isFailed || !normError || normNonDiff !== normError)) {
+        rows.push({ label: t('toolActivityOutput'), text: nonDiffText, mono: presentation.category === 'execute' || isFailed })
+      }
+      if (data.outputSummary && normOutSummary !== normNonDiff && normOutSummary !== normError) {
+        rows.push({ label: t('toolActivityOutput'), text: data.outputSummary })
+      }
+      if (locations.length > 0 && diffItems.length === 0) rows.push({ label: t('toolActivityFiles'), locations, mono: true })
       if (Number.isSafeInteger(data.exitCode)) rows.push({ label: t('toolActivityExitCode'), text: String(data.exitCode), mono: true })
       if (Number.isFinite(duration) && duration >= 0) rows.push({ label: t('toolActivityDuration'), text: formatActivityDuration(duration), mono: true })
-      if (data.error) rows.push({ label: t('toolActivityError'), text: data.error, error: true })
+      if (data.error) rows.push({ label: t('toolActivityError'), text: data.error, error: true, mono: true })
       const hasDetails = rows.length > 0
       const showTrailingStatus = isRunning || isFailed || isInterrupted
       const showTrailingDuration = !showTrailingStatus && Number.isFinite(duration) && duration >= 1000
 
-      const dot = key => h('span', {
-        key,
-        'aria-hidden': true,
-        style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', opacity: 0.65 },
-      }, '·')
+      const failureHint = isFailed
+        ? (data.error || data.outputSummary || '').split(/\r?\n/)[0]?.trim()
+        : ''
+      const formattedInput = formatDisplayPath(data.inputSummary, cwd)
+      const summaryTarget = isFailed && failureHint && (!presentation.target || presentation.target === formattedInput)
+        ? (presentation.target ? `${presentation.target} · ${failureHint}` : failureHint)
+        : presentation.target
+      const canOpenPrimary = Boolean(typeof openFile === 'function' && primaryLoc?.path)
+
+      const dot = key => h('span', { key, className: 'dsh-agy-tool-dot', 'aria-hidden': true })
 
       const segments = [
-        h('span', {
-          key: 'verb',
-          style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-secondary)', fontWeight: 450 },
-        }, presentation.verb),
+        h('span', { key: 'verb', className: 'dsh-agy-tool-verb' }, presentation.verb),
       ]
-      if (presentation.toolName) {
+      if (displayToolName) {
         segments.push(dot('dot-tool'))
         segments.push(h('span', {
           key: 'toolName',
-          style: {
-            flex: presentation.target ? '0 1 auto' : '1 1 auto',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            color: 'var(--dsw-alias-label-tertiary)',
-          },
-        }, presentation.toolName))
+          className: summaryTarget ? 'dsh-agy-tool-name' : 'dsh-agy-tool-target',
+          title: presentation.toolName !== displayToolName ? presentation.toolName : undefined,
+        }, displayToolName))
       }
-      if (presentation.target) {
+      if (summaryTarget) {
         segments.push(dot('dot-target'))
-        segments.push(h('span', {
-          key: 'target',
-          style: {
-            flex: '1 1 auto',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            color: 'var(--dsw-alias-label-tertiary)',
-          },
-        }, presentation.target))
+        if (canOpenPrimary) {
+          const openPrimary = event => {
+            event?.stopPropagation?.()
+            openFile(primaryLoc.path, Number.isSafeInteger(primaryLoc.line) ? { line: primaryLoc.line } : undefined)
+          }
+          segments.push(h('span', {
+            key: 'target',
+            role: 'link',
+            tabIndex: 0,
+            className: 'dsh-agy-tool-target dsh-agy-file-link',
+            'data-tone': isFailed ? 'error' : isInterrupted ? 'warn' : undefined,
+            onClick: openPrimary,
+            onKeyDown: event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                openPrimary(event)
+              }
+            },
+          }, summaryTarget))
+        } else {
+          segments.push(h('span', {
+            key: 'target',
+            className: 'dsh-agy-tool-target',
+            'data-tone': isFailed ? 'error' : isInterrupted ? 'warn' : undefined,
+          }, summaryTarget))
+        }
       }
 
       return h('div', {
+        className: 'dsh-agy-tool-root',
         'data-antigravity-tool-activity': presentation.category,
-        style: { margin: '2px 0', color: 'var(--dsw-alias-label-secondary)' },
+        'data-grouped': stepRunsGrouped ? 'true' : undefined,
       },
       h('button', {
         type: 'button',
+        className: 'dsh-agy-tool-row',
+        'data-expandable': hasDetails ? 'true' : 'false',
         'aria-expanded': hasDetails ? open : undefined,
         title: hasDetails ? t(open ? 'toolActivityHideDetails' : 'toolActivityShowDetails') : undefined,
-        onClick: hasDetails ? () => setManualOpen(!open) : undefined,
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          width: '100%',
-          minHeight: '24px',
-          padding: '2px 0',
-          border: 'none',
-          background: 'transparent',
-          color: 'inherit',
-          font: 'inherit',
-          fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-          lineHeight: '20px',
-          textAlign: 'left',
-          cursor: hasDetails ? 'pointer' : 'default',
-          minWidth: 0,
-        },
+        onClick: hasDetails && !verboseOpen ? toggleOpen : undefined,
       },
-      h(ToolCategoryIcon, { category: presentation.category, color: toolCategoryIconColor(data) }),
+      h('span', { className: 'dsh-agy-tool-leading' },
+        h('span', { className: 'dsh-agy-tool-icon' },
+          h(ToolCategoryIcon, { category: presentation.category, color: toolCategoryIconColor(data) })),
+        hasDetails ? h('span', { className: 'dsh-agy-tool-chevron' }, h(ToolChevronIcon, { open })) : null),
       ...segments,
       showTrailingStatus
         ? h('span', {
-            style: {
-              flex: '0 0 auto',
-              marginLeft: 'auto',
-              color: toolActivityStatusColor(data),
-              fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
-            },
+            className: 'dsh-agy-tool-trail',
+            style: { color: toolActivityStatusColor(data) },
           }, statusText)
         : showTrailingDuration
           ? h('span', {
-              style: {
-                flex: '0 0 auto',
-                marginLeft: 'auto',
-                color: 'var(--dsw-alias-label-tertiary)',
-                fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
-                fontVariantNumeric: 'tabular-nums',
-                opacity: 0.75,
-              },
+              className: 'dsh-agy-tool-trail',
+              style: { color: 'var(--dsw-alias-label-tertiary)', opacity: 0.75 },
             }, formatActivityDuration(duration))
           : null,
       ),
       hasDetails && open
-        ? h('div', {
-            style: {
-              margin: '4px 0 6px 6px',
-              paddingLeft: '12px',
-              borderLeft: '1px solid var(--dsw-alias-border-l2)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '5px',
-            },
-          },
-          rows.map((row, index) => h('div', {
-            key: index,
-            style: { display: 'grid', gridTemplateColumns: '64px minmax(0, 1fr)', gap: '8px', alignItems: 'start' },
-          },
-          h('span', {
-            style: {
-              color: 'var(--dsw-alias-label-tertiary)',
-              fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
-            },
-          }, row.label),
-          row.diffs
-            ? h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
-                row.diffs.map((item, diffIdx) => renderDiffPreview(item, diffIdx)))
-            : h('span', {
-                style: {
-                  minWidth: 0,
-                  whiteSpace: 'pre-wrap',
-                  overflowWrap: 'anywhere',
-                  color: row.error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)',
-                  ...(row.mono ? {
-                    fontFamily: 'var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                    fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
-                  } : {}),
-                },
-              }, row.text))))
+        ? h('div', { className: 'dsh-agy-tool-io-card' },
+          rows.map((row, index) => h('div', { key: index, className: 'dsh-agy-tool-io-section' },
+            h('span', { className: 'dsh-agy-tool-io-label' }, row.label),
+            row.diffs
+              ? h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
+                  row.diffs.map((item, diffIdx) => renderDiffPreview(item, diffIdx, { cwd, openFile })))
+              : row.locations
+                ? h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' } },
+                    row.locations.map((location, locIdx) => {
+                      const label = formatDisplayPath(location.path, cwd)
+                      const fullLabel = Number.isSafeInteger(location.line) && location.line >= 0 ? `${label}:${location.line}` : label
+                      return typeof openFile === 'function'
+                        ? h('button', {
+                            key: locIdx,
+                            type: 'button',
+                            className: 'dsh-agy-file-link-btn',
+                            onClick: () => openFile(location.path, Number.isSafeInteger(location.line) ? { line: location.line } : undefined),
+                          }, fullLabel)
+                        : h('span', { key: locIdx, className: 'dsh-agy-tool-io-body', 'data-mono': 'true' }, fullLabel)
+                    }))
+                : h('span', {
+                    className: 'dsh-agy-tool-io-body',
+                    'data-mono': row.mono ? 'true' : undefined,
+                    'data-tone': row.error ? 'error' : undefined,
+                  }, row.text))))
         : null,
       )
     }
@@ -2176,23 +2778,20 @@ window.__ModuleLoader__.load({
       if (!data || typeof data !== 'object' || data.kind === 'removed') return null
       const entries = Array.isArray(data.entries) ? data.entries : []
       const completed = entries.filter(entry => entry?.status === 'completed').length
-      return h('div', { style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } },
+      return h('div', { className: 'dsh-agy-card-root' },
         h('button', {
           type: 'button',
+          className: 'dsh-agy-card-header',
           'aria-expanded': open,
           onClick: () => setOpen(!open),
-          style: {
-            display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '3px 0',
-            border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left',
-          },
         },
           h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '▣'),
           h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('planTitle')),
-          entries.length ? h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('planCompletedOf', { completed, total: entries.length })) : null,
+          entries.length ? h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)', fontVariantNumeric: 'tabular-nums' } }, t('planCompletedOf', { completed, total: entries.length })) : null,
           h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
         ),
         open
-          ? h('div', { style: { margin: '2px 0 4px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '3px' } },
+          ? h('div', { className: 'dsh-agy-card-body' },
             entries.length
               ? entries.map((entry, index) => h('div', { key: index, style: { display: 'flex', gap: '6px', alignItems: 'start' } },
                   h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', color: entry?.status === 'completed' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-tertiary)' } }, planEntryMark(entry?.status)),
@@ -2226,24 +2825,21 @@ window.__ModuleLoader__.load({
           // Clipboard is best-effort; the command name remains visible for manual typing.
         }
       }
-      return h('div', { style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } },
+      return h('div', { className: 'dsh-agy-card-root' },
         h('button', {
           type: 'button',
+          className: 'dsh-agy-card-header',
           'aria-expanded': open,
           onClick: () => setOpen(!open),
-          style: {
-            display: 'flex', alignItems: 'center', gap: '8px', width: '100%', padding: '3px 0',
-            border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left',
-          },
         },
           h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '⌘'),
           h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('commandsTitle')),
-          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, t('commandsCount', { count: allCommands.length })),
+          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)', fontVariantNumeric: 'tabular-nums' } }, t('commandsCount', { count: allCommands.length })),
           h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
         ),
         open
-          ? h('div', { style: { margin: '2px 0 4px 13px', paddingLeft: '10px', borderLeft: '1px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '3px' } },
-            h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } },
+          ? h('div', { className: 'dsh-agy-card-body' },
+            h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)', lineHeight: '16px' } },
               data.truncated ? `${t('commandsHint')} ${t('commandsTruncated')}` : t('commandsHint')),
             h('input', {
               type: 'search',
@@ -2252,26 +2848,27 @@ window.__ModuleLoader__.load({
               'aria-label': t('commandsSearchPlaceholder'),
               onChange: event => setQuery(event.currentTarget.value),
               style: {
-                width: '100%', boxSizing: 'border-box', padding: '3px 6px', font: 'inherit',
+                width: '100%', boxSizing: 'border-box', padding: '3px 8px', font: 'inherit', fontSize: '12px', lineHeight: '18px',
                 color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-layer-3)',
                 border: '0.5px solid var(--dsw-alias-border-l4)', borderRadius: 'var(--dsw-radius-sm, 6px)',
               },
             }),
-            commands.length
-              ? commands.map((command, index) => h('div', { key: index, style: { display: 'flex', gap: '8px', alignItems: 'baseline' } },
-                  h('code', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-primary)' } }, `/${command.name}`),
-                  h('span', { style: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, command.description ?? ''),
-                  command.acceptsInput ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)' } }, '…') : null,
-                  h('button', {
-                    type: 'button',
-                    onClick: () => copyCommand(command.name),
-                    title: t('commandsCopy'),
-                    style: {
-                      flex: '0 0 auto', marginLeft: 'auto', padding: '0 6px', border: 'none', background: 'transparent',
-                      color: 'var(--dsw-alias-label-tertiary)', font: 'inherit', cursor: 'pointer',
-                    },
-                  }, copied === command.name ? t('commandsCopied') : t('commandsCopy'))))
-              : h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, '—')
+            h('div', { className: 'dsh-agy-commands-list' },
+              commands.length
+                ? commands.map((command, index) => h('div', { key: index, className: 'dsh-agy-command-row' },
+                    h('code', { className: 'dsh-agy-command-name' }, `/${command.name}`),
+                    h('span', { style: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, command.description ?? ''),
+                    command.acceptsInput ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)' } }, '…') : null,
+                    h('button', {
+                      type: 'button',
+                      onClick: () => copyCommand(command.name),
+                      title: t('commandsCopy'),
+                      style: {
+                        flex: '0 0 auto', marginLeft: 'auto', padding: '0 6px', border: 'none', background: 'transparent',
+                        color: 'var(--dsw-alias-label-tertiary)', font: 'inherit', fontSize: 'var(--dsh-code-font-size, 11px)', cursor: 'pointer',
+                      },
+                    }, copied === command.name ? t('commandsCopied') : t('commandsCopy'))))
+                : h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, '—'))
           )
           : null,
       )
@@ -2336,6 +2933,130 @@ window.__ModuleLoader__.load({
           data: context.state,
         }
       },
+    }
+
+    function readSelectionSnapshot(raw) {
+      if (!raw || typeof raw !== 'object') return null
+      const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : ''
+      const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : ''
+      if (!provider || !model) return null
+      const reasoningEffort = typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim()
+        ? raw.reasoningEffort.trim()
+        : ''
+      return reasoningEffort ? { provider, model, reasoningEffort } : { provider, model }
+    }
+
+    const modelSwitchDefinition = {
+      kind: MODEL_SWITCH_KIND,
+      target: 'chat',
+      match: event => {
+        if (!event || !Number.isSafeInteger(event.seq)) return null
+        if (event.type === 'request/header') return { id: `rh:${event.seq}`, role: 'start' }
+        if (event.type === 'model/selection') return { id: `ms:${event.seq}`, role: 'start' }
+        return null
+      },
+      start: (_context, match, reader) => {
+        const prev = reader?.previous?.(MODEL_SWITCH_KIND)?.state
+        if (match.event.type === 'request/header') {
+          const sel = readSelectionSnapshot(match.event.data?.header?.config)
+          return sel ? { kind: 'header', hasActivity: true, ...sel } : { ...(prev ?? {}), kind: 'header', hasActivity: true }
+        }
+        const sel = readSelectionSnapshot(match.event.data)
+        if (!sel) {
+          return prev ? { ...prev, kind: 'selection' } : { kind: 'selection', hasActivity: false }
+        }
+        const inActiveTurn = match.location?.kind === 'turn' || match.location?.kind === 'step'
+        const hasActivity = Boolean(prev?.hasActivity) || inActiveTurn
+        const hasPrevSelection = Boolean(prev?.provider && prev?.model)
+        const involvesAntigravity = sel.provider === PROVIDER || prev?.provider === PROVIDER
+        const changed = hasPrevSelection
+          ? (prev.provider !== sel.provider
+            || prev.model !== sel.model
+            || (prev.reasoningEffort ?? '') !== (sel.reasoningEffort ?? ''))
+          : inActiveTurn
+        if (hasActivity && involvesAntigravity && changed) {
+          return {
+            kind: 'switch',
+            hasActivity: true,
+            ...sel,
+            ...(hasPrevSelection ? {
+              from: {
+                provider: prev.provider,
+                model: prev.model,
+                ...(prev.reasoningEffort ? { reasoningEffort: prev.reasoningEffort } : {}),
+              },
+            } : {}),
+            to: sel,
+            time: match.event.time,
+          }
+        }
+        return { kind: 'selection', hasActivity, ...sel }
+      },
+      update: context => context.state,
+      buildViewNode: context => {
+        if (context.state?.kind !== 'switch') return null
+        const first = context.matches?.[0]
+        return {
+          key: context.key,
+          kind: MODEL_SWITCH_KIND,
+          id: context.id,
+          target: 'chat',
+          anchorSeq: context.start?.event?.seq ?? first?.event?.seq ?? 0,
+          location: context.start?.location ?? first?.location ?? { kind: 'unresolved' },
+          groupTree: 'turn',
+          visibility: 'visible',
+          data: context.state,
+        }
+      },
+    }
+
+    function ModelSwitchIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 12,
+        height: 12,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.4,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        style: { width: '12px', height: '12px', flex: 'none' },
+      },
+      h('path', { d: 'M3 5.5h10M10.5 3L13 5.5 10.5 8' }),
+      h('path', { d: 'M13 10.5H3M5.5 8L3 10.5 5.5 13' }))
+    }
+
+    function ModelSwitchRow({ node, t, getModelDirectories, sessionId }) {
+      const data = node?.data
+      const groups = useModelDirectoryGroups(getModelDirectories, sessionId)
+      if (!data || data.kind !== 'switch' || !data.to) return null
+      const toLabel = formatSelectionLabel(data.to, groups)
+      const fromLabel = data.from ? formatSelectionLabel(data.from, groups) : ''
+      const modeBadge = data.from
+        && data.from.provider === PROVIDER
+        && data.to.provider === PROVIDER
+        && isOrchestratorModelId(data.from.model) !== isOrchestratorModelId(data.to.model)
+        ? (isOrchestratorModelId(data.to.model) ? t('modelSwitchOrchestratorMode') : t('modelSwitchStandardMode'))
+        : ''
+      const summary = `${t('modelSwitched')} · ${fromLabel ? `${fromLabel} → ` : ''}${toLabel}${modeBadge ? ` · ${modeBadge}` : ''}`
+      return h('div', {
+        role: 'status',
+        'data-antigravity-model-switch': 'true',
+        className: 'dsh-agy-model-switch',
+        'aria-label': summary,
+        title: summary,
+      },
+      h('span', { className: 'dsh-agy-model-switch-line', 'aria-hidden': true }),
+      h('span', { className: 'dsh-agy-model-switch-pill' },
+        h(ModelSwitchIcon),
+        h('span', { className: 'dsh-agy-model-switch-text' },
+          t('modelSwitched'),
+          ' · ',
+          fromLabel ? `${fromLabel} → ` : '',
+          h('span', { className: 'dsh-agy-model-switch-target' }, toLabel)),
+        modeBadge ? h('span', { className: 'dsh-agy-model-switch-mode' }, modeBadge) : null),
+      h('span', { className: 'dsh-agy-model-switch-line', 'aria-hidden': true }))
     }
 
     const TIMELINE_REGISTRANT = 'antigravity-acp-timeline'
@@ -3043,12 +3764,26 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'configForms', 'uiConversation'],
       __testHelpers: {
         shortenHomePaths,
+        formatDisplayPath,
+        formatMcpToolLabel,
+        formatSelectionLabel,
         classifyToolPresentation,
+        modelSwitchDefinition,
         interleaveAntigravityNodes,
         installTimelineInterleaver,
+        dictionaries,
+        statusStoreFor,
+        Editor,
+        ComposerSandboxChip,
+        ComposerStatusPill,
+        ComposerQuotaPill,
       },
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-acp: locale')
+        ensureToolStyles()
+        ctx.effect(() => () => {
+          if (typeof document !== 'undefined') document.getElementById(TOOL_STYLE_ID)?.remove()
+        }, 'antigravity-acp: tool styles')
         const form = ctx.configForms.get(configNamespace)
         const t = ctx.locale.bind(namespace)
         const quota = createQuotaStore()
@@ -3056,7 +3791,7 @@ window.__ModuleLoader__.load({
         // The model directory service may attach after us; read lazily.
         const getModelDirectories = () => ctx.get?.('modelDirectories')
 
-        // Additive dock pill showing live Antigravity runtime status, elapsed time, and context occupancy.
+        // Additive dock pill and left input-bar sandbox chip share one NDJSON status stream.
         ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock',
           id: 'antigravity-acp-status',
@@ -3065,8 +3800,7 @@ window.__ModuleLoader__.load({
           inject: () => ({ t, getModelDirectories }),
         }, ComposerStatusPill)), 'antigravity-acp: composer status pill')
 
-        // Quota shows as a compact ring on the composer tool row, next to the
-        // permission and model controls (rendered in hero and composer alike).
+        // Quota shows as a compact bolt pill on the composer tool row, next to the model control.
         ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
           name: 'conversation.input.right',
           id: 'antigravity-acp-quota',
@@ -3074,6 +3808,14 @@ window.__ModuleLoader__.load({
           locale: namespace,
           inject: () => ({ quota, t, getModelDirectories }),
         }, ComposerQuotaPill)), 'antigravity-acp: input quota ring')
+
+        ctx.effect(() => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'antigravity-acp-sandbox',
+          order: 5,
+          locale: namespace,
+          inject: () => ({ t, getModelDirectories }),
+        }, ComposerSandboxChip)), 'antigravity-acp: input sandbox chip')
 
         ctx.effect(() => ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
           name: 'conversation.chat.assistant-actions',
@@ -3109,6 +3851,15 @@ window.__ModuleLoader__.load({
           inject: () => ({ t }),
         }, CommandCatalogRow)), 'antigravity-acp: commands chat node')
 
+        // Inline read-only notice for mid-session model/effort switches.
+        ctx.effect(() => ctx.uiConversation.events.register(modelSwitchDefinition), 'antigravity-acp: model switch definition')
+        ctx.effect(() => ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+          name: 'conversation.chat.node',
+          key: MODEL_SWITCH_KIND,
+          locale: namespace,
+          inject: () => ({ t, getModelDirectories }),
+        }, ModelSwitchRow)), 'antigravity-acp: model switch chat node')
+
         // Defensive chronological interleaver (Plan B): weaves antigravity-tool-activity
         // rows between segmented reasoning/text blocks, failing open to standard
         // non-interleaved rendering whenever host view internals differ.
@@ -3121,21 +3872,17 @@ window.__ModuleLoader__.load({
           inject: () => ({ t }),
         }, LegacyTakeoverConfirm)), 'antigravity-acp: legacy takeover confirmation')
 
-        ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
-          id: configNamespace,
-          order: 62,
-          label: () => t('nav'),
-          // DSH 0.4's plugin page associates a settings section with its
-          // owning bundle by this package name.
-          module: '@pianner/dsh-antigravity-acp',
+        ctx.effect(() => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: '@pianner/dsh-antigravity-acp',
+          locale: namespace,
           inject: () => ({
             hooks: { settings: form },
             save: (ops, revision) => form.mutate(ops, revision),
             quota,
             t,
           }),
-        }, SettingsSection)), 'antigravity-acp: settings section')
+        }, SettingsSection)), 'antigravity-acp: plugin bundle config')
       },
     }
   },

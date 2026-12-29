@@ -85,6 +85,30 @@ test('Case 3: lastSummary is strictly <= 2048 bytes and chars even with large mu
   assert.ok(summary && summary.length > 0)
   assert.ok(summary.length <= 2048)
   assert.ok(Buffer.byteLength(summary, 'utf8') <= 2048)
+
+  const orchTracker = new ProcessTracker()
+  orchTracker.consume({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-sub',
+    name: 'invoke_subagent',
+    kind: 'other',
+    title: 'Run invoke_subagent',
+    rawInput: { Role: 'QA Auditor', Prompt: 'Check tests\n' + 'z'.repeat(1000) },
+    status: 'completed',
+  })
+  orchTracker.consume({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-focus',
+    name: 'update_focus',
+    kind: 'other',
+    title: 'Run update_focus',
+    rawInput: { focus: 'Verifying orchestrator audit' },
+    status: 'completed',
+  })
+  const orchSummary = orchTracker.buildLastSummary()
+  assert.ok(orchSummary.includes('QA Auditor'))
+  assert.ok(orchSummary.includes('Verifying orchestrator audit'))
+  assert.ok(orchSummary.length <= 320)
 })
 
 test('Case 4: RuntimeStatusService serves JSON snapshots, NDJSON live stream, and cleans up on abort/dispose', async () => {
@@ -184,12 +208,62 @@ test('Case 5: NativeAcpSession.prompt emits only single real billedUsage chunk (
   assert.equal(summaries.length, 0)
 })
 
+test('Case 5b: NativeAcpSession.prompt emits [billedUsage, contextUsage] when multi-step billed prompt exceeds lastUsage.used', async () => {
+  const session = new NativeAcpSession({
+    runtime: {},
+    config: {},
+    agent: undefined,
+    approval: undefined,
+    cwd: '/tmp',
+    session: { sessionId: 'agy-multi', configOptions: [] },
+    process: {
+      promptCapabilities: { image: false },
+      async prompt() {
+        return {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 100_000,
+            cachedReadTokens: 1_680_000,
+            cachedWriteTokens: 20_000,
+            outputTokens: 15_000,
+            totalTokens: 1_815_000,
+          },
+        }
+      },
+      async dispose() {},
+    },
+  })
+
+  const chunks = []
+  const gen = session.prompt([{ type: 'text', text: 'inspect repo' }])
+  const firstStep = gen.next()
+  session.handleUpdate({
+    sessionId: 'agy-multi',
+    update: { sessionUpdate: 'usage_update', used: 467_000, size: 1_048_576 },
+  })
+  session.handleUpdate({
+    sessionId: 'agy-multi',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } },
+  })
+  chunks.push((await firstStep).value)
+  for await (const c of gen) chunks.push(c)
+
+  const usageChunks = chunks.filter(c => c?.type === 'usage')
+  assert.equal(usageChunks.length, 2)
+  assert.equal(usageChunks[0].usage.totalTokens, 1_815_000)
+  assert.equal(usageChunks[0].usage.cacheReadTokens, 1_680_000)
+  const scaled = usageChunks[1].usage
+  assert.equal(scaled.inputTokens + scaled.cacheReadTokens + scaled.cacheWriteTokens, 467_000)
+  assert.ok(Math.abs(scaled.cacheReadTokens / 467_000 - 1_680_000 / 1_800_000) < 0.001)
+})
+
 test('Case 6: Client module only adds its own chat node key, never shadows native slots, and has a clean root inject', () => {
   const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
   assert.equal(source.includes('antigravity-tool-activity'), true)
   assert.equal(source.includes('antigravity-plan'), true)
   assert.equal(source.includes('antigravity-commands'), true)
-  assert.equal((source.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length, 3)
+  assert.equal(source.includes('antigravity-model-switch'), true)
+  assert.equal((source.match(/name:\s*'conversation\.chat\.node'/g) ?? []).length, 4)
   assert.equal(source.includes("key: 'tool-call'"), false)
   assert.equal(source.includes("id: 'usage'"), false)
   assert.equal(source.includes('conversation.input.model.label'), false)

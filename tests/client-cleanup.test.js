@@ -30,7 +30,15 @@ test('client module registers expected slots/locale and cleans up completely on 
   assert.equal(loadedModule.id, '@pianner/dsh-antigravity-acp')
 
   const plugin = loadedModule.factory(name => {
-    if (name === 'react') return { createElement: () => null, useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) }
+    if (name === 'react') return {
+      createElement: () => null,
+      useState: () => [null, () => {}],
+      useEffect: () => {},
+      useRef: () => ({ current: null }),
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+      useSyncExternalStore: (_sub, getSnap) => getSnap(),
+    }
     if (name === 'react-dom') return { createPortal: () => null }
     throw new Error(`Unexpected require: ${name}`)
   })
@@ -81,9 +89,11 @@ test('client module registers expected slots/locale and cleans up completely on 
   assert.equal(activeDefinitions.has('antigravity-tool-activity'), true)
   assert.equal(activeDefinitions.has('antigravity-plan'), true)
   assert.equal(activeDefinitions.has('antigravity-commands'), true)
+  assert.equal(activeDefinitions.has('antigravity-model-switch'), true)
   assert.equal(activeSlots.has('conversation.chat.node:antigravity-tool-activity'), true)
   assert.equal(activeSlots.has('conversation.chat.node:antigravity-plan'), true)
   assert.equal(activeSlots.has('conversation.chat.node:antigravity-commands'), true)
+  assert.equal(activeSlots.has('conversation.chat.node:antigravity-model-switch'), true)
   assert.equal(activeSlots.has('shell.overlay:antigravity-acp-legacy-takeover-confirm'), true)
   assert.equal(activeSlots.has('conversation.chat.node:tool-call'), false)
   assert.equal(activeSlots.has('conversation.composer.dock:usage'), false)
@@ -92,8 +102,11 @@ test('client module registers expected slots/locale and cleans up completely on 
   assert.equal(activeSlots.get('conversation.composer.dock:antigravity-acp-status')?.order, 20)
   assert.equal(activeSlots.get('conversation.input.right:antigravity-acp-quota')?.order, 3)
   assert.equal(activeSlots.get('conversation.chat.assistant-actions:antigravity-acp-turn-usage')?.order, 25)
-  assert.equal(activeSlots.get('settings.section:antigravity-acp')?.order, 62)
-  assert.equal(activeSlots.get('settings.section:antigravity-acp')?.module, '@pianner/dsh-antigravity-acp', 'DSH 0.4 plugin page associates sections by module')
+  assert.equal(activeSlots.has('settings.section:antigravity-acp'), false, 'plugin config lives in plugins.bundle.config, not global settings sidebar')
+  assert.equal(activeSlots.has('plugins.bundle.config:@pianner/dsh-antigravity-acp'), true)
+  assert.equal(source.includes('function DiagnosticsSection'), false, 'global session list DiagnosticsSection must be removed')
+  assert.equal(source.includes('pending === 0 && taken === 0 && !state.error && !state.notice'), true, 'empty LegacyTakeoverSection must stay hidden')
+  assert.equal(source.includes('diagnosticsUrl(sessionId)'), true, 'ComposerStatusPill must load single-session diagnostics only')
   assert.equal(activeSlots.has('conversation.composer.dock:antigravity-acp-usage'), false)
   assert.equal(activeSlots.has('conversation.hero.options:antigravity-acp-hero-quota'), false)
 
@@ -180,13 +193,21 @@ test('client presentation helpers format native action labels, shorten home path
     if (name === 'react-dom') return { createPortal: () => null }
     throw new Error(`Unexpected require: ${name}`)
   })
-  const { shortenHomePaths, classifyToolPresentation, interleaveAntigravityNodes, installTimelineInterleaver } = plugin.__testHelpers
+  const { shortenHomePaths, formatDisplayPath, formatMcpToolLabel, classifyToolPresentation, interleaveAntigravityNodes, installTimelineInterleaver } = plugin.__testHelpers
+
+  assert.equal(formatMcpToolLabel('mcp_agy-fast_fast_batch_search'), 'agy-fast · batch_search')
+  assert.equal(formatMcpToolLabel('mcp_dsh_subagents_start_subagent'), 'dsh_subagents · start_subagent')
 
   // Home path shortening works for POSIX and Windows without hardcoding a machine user.
   const posixSample = ['/', 'Users', '/', 'alice', '/code/repo/a.js'].join('')
   assert.equal(shortenHomePaths(posixSample), '~/code/repo/a.js')
+  assert.equal(formatDisplayPath(posixSample, ['/', 'Users', '/', 'alice', '/code/repo'].join('')), 'a.js')
+  assert.equal(formatDisplayPath(posixSample, '/other/root'), '~/code/repo/a.js')
   const winSample = ['C:\\', 'Users', '\\', 'alice', '\\repo\\b.js'].join('')
   assert.equal(shortenHomePaths(winSample), '~\\repo\\b.js')
+  assert.equal(source.includes('openFile(primaryLoc.path'), true, 'ToolActivityRow must wire DSH openFile for clickable paths')
+  assert.equal(source.includes('useDisclosure'), true, 'ToolActivityRow must bind DSH useDisclosure')
+  assert.equal(source.includes('usePresentation'), true, 'ToolActivityRow must bind DSH usePresentation')
 
   const zhT = key => ({
     toolActionRead: '读取',
@@ -333,4 +354,125 @@ test('client presentation helpers format native action labels, shorten home path
 
   // Missing views API degrades gracefully to Plan A (returns undefined, never throws).
   assert.equal(installTimelineInterleaver({ uiConversation: {}, slots: richCtx.slots }), undefined)
+})
+
+test('modelSwitchDefinition records active Antigravity switches without disturbing Hero or non-Antigravity sessions', () => {
+  const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
+  let loadedModule
+  const sandbox = {
+    window: { __ModuleLoader__: { load(entry) { loadedModule = entry } } },
+    console, URL, Date, Math, Set, Map, WeakSet, Promise, setTimeout, clearTimeout,
+  }
+  vm.runInNewContext(source, sandbox)
+
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    createContext: value => ({ Provider: 'Provider', _defaultValue: value }),
+    useContext: () => undefined,
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useCallback: fn => fn,
+    useMemo: fn => fn(),
+    useRef: init => ({ current: init }),
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  }
+  const plugin = loadedModule.factory(name => {
+    if (name === 'react') return reactStub
+    if (name === 'react-dom') return { createPortal: () => null }
+    throw new Error(`Unexpected require: ${name}`)
+  })
+  const { modelSwitchDefinition, formatSelectionLabel, interleaveAntigravityNodes } = plugin.__testHelpers
+
+  const runSequence = events => {
+    let prevState
+    const outputs = []
+    for (const item of events) {
+      const matched = modelSwitchDefinition.match(item.event)
+      assert.equal(matched?.exclusive, undefined, 'modelSwitchDefinition must never claim events exclusively')
+      if (!matched) continue
+      const reader = { previous: kind => (kind === 'antigravity-model-switch' && prevState ? { state: prevState } : undefined) }
+      const match = { event: item.event, location: item.location, role: matched.role }
+      const state = modelSwitchDefinition.start({}, match, reader)
+      prevState = state
+      const node = modelSwitchDefinition.buildViewNode({
+        key: `antigravity-model-switch:${matched.id}`,
+        id: matched.id,
+        state,
+        start: match,
+        matches: [match],
+      })
+      outputs.push({ state, node })
+    }
+    return outputs
+  }
+
+  // Blank Hero session: model/selection before any request/header stays invisible.
+  const heroSeq = runSequence([
+    { event: { type: 'model/selection', seq: 1, time: 10, data: { provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' } }, location: { kind: 'session' } },
+    { event: { type: 'model/selection', seq: 2, time: 20, data: { provider: 'antigravity-acp', model: 'gemini-pro-orchestrator-neon' } }, location: { kind: 'session' } },
+  ])
+  assert.deepEqual(heroSeq.map(item => item.node), [null, null])
+
+  // Non-Antigravity session: stays invisible.
+  const otherSeq = runSequence([
+    { event: { type: 'request/header', seq: 1, time: 10, data: { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } } } }, location: { kind: 'step', turn: { turn: 0 }, step: { step: 0 } } },
+    { event: { type: 'model/selection', seq: 2, time: 20, data: { provider: 'workbuddy', model: 'hy4flash-free' } }, location: { kind: 'turn', turn: { turn: 0 } } },
+  ])
+  assert.deepEqual(otherSeq.map(item => item.node), [null, null])
+
+  // Active Antigravity session: model switch, effort-only switch, duplicate no-op, and subsequent header.
+  const activeSeq = runSequence([
+    { event: { type: 'request/header', seq: 1, time: 10, data: { header: { config: { provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' } } } }, location: { kind: 'step', turn: { turn: 0 }, step: { step: 0 } } },
+    { event: { type: 'model/selection', seq: 5, time: 50, data: { provider: 'antigravity-acp', model: 'gemini-pro-orchestrator-neon' } }, location: { kind: 'turn', turn: { turn: 0 } } },
+    { event: { type: 'model/selection', seq: 6, time: 60, data: { provider: 'antigravity-acp', model: 'gemini-pro-orchestrator-neon' } }, location: { kind: 'turn', turn: { turn: 0 } } },
+    { event: { type: 'model/selection', seq: 7, time: 70, data: { provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' } }, location: { kind: 'turn', turn: { turn: 0 } } },
+    { event: { type: 'model/selection', seq: 8, time: 80, data: { provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'medium' } }, location: { kind: 'turn', turn: { turn: 0 } } },
+    { event: { type: 'request/header', seq: 9, time: 90, data: { header: { config: { provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'medium' } } } }, location: { kind: 'step', turn: { turn: 1 }, step: { step: 0 } } },
+  ])
+  assert.equal(activeSeq[0].node, null)
+  assert.equal(activeSeq[1].node.kind, 'antigravity-model-switch')
+  assert.equal(activeSeq[1].node.groupTree, 'turn')
+  assert.equal(activeSeq[1].node.anchorSeq, 5)
+  assert.equal(activeSeq[1].node.data.from.model, 'gemini-4-hydrogen')
+  assert.equal(activeSeq[1].node.data.to.model, 'gemini-pro-orchestrator-neon')
+  assert.equal(activeSeq[2].node, null, 'repeating the same selection must not emit a duplicate switch node')
+  assert.equal(activeSeq[3].node.data.from.model, 'gemini-pro-orchestrator-neon')
+  assert.equal(activeSeq[3].node.data.to.model, 'gemini-4-hydrogen')
+  assert.equal(activeSeq[4].node.data.from.reasoningEffort, 'high')
+  assert.equal(activeSeq[4].node.data.to.reasoningEffort, 'medium')
+  assert.equal(activeSeq[5].node, null)
+
+  // Paginated mid-turn fallback without previous state still shows target model.
+  const paginated = runSequence([
+    { event: { type: 'model/selection', seq: 12, time: 120, data: { provider: 'antigravity-acp', model: 'gemini-pro-orchestrator-neon' } }, location: { kind: 'turn', turn: { turn: 2 } } },
+  ])
+  assert.equal(paginated[0].node.kind, 'antigravity-model-switch')
+  assert.equal(paginated[0].node.data.from, undefined)
+  assert.equal(paginated[0].node.data.to.model, 'gemini-pro-orchestrator-neon')
+
+  // Label formatting resolves directory names and effort labels, with safe fallbacks.
+  const groups = [{
+    id: 'antigravity-acp',
+    models: [{
+      id: 'gemini-4-hydrogen',
+      name: 'Gemini Hydrogen',
+      reasoning: { efforts: [{ id: 'high', name: 'High' }] },
+    }],
+  }]
+  assert.equal(formatSelectionLabel({ provider: 'antigravity-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' }, groups), 'Gemini Hydrogen (High)')
+  assert.equal(formatSelectionLabel({ provider: 'antigravity-acp', model: 'gemini-pro-orchestrator-neon' }, []), 'gemini-pro-orchestrator-neon')
+  assert.equal(formatSelectionLabel({ provider: 'deepseek', model: 'deepseek-chat' }, []), 'deepseek/deepseek-chat')
+
+  // interleaveAntigravityNodes leaves antigravity-model-switch nodes intact in place.
+  const switchNode = activeSeq[1].node
+  const stepLoc = { kind: 'step', turn: { turn: 0 }, step: { step: 0 } }
+  const mixed = [
+    switchNode,
+    { key: 't0', kind: 'antigravity-tool-activity', anchorSeq: 6, location: stepLoc, data: { toolCallId: 't0', contentIndex: 0, startedAt: 10 } },
+    { key: 'a1', id: 'a1', kind: 'assistant-step', anchorSeq: 7, location: stepLoc, data: { status: 'settled', blocks: [{ kind: 'text', text: 'ok' }] } },
+  ]
+  const interleaved = interleaveAntigravityNodes(mixed)
+  assert.equal(interleaved.interleaved, true)
+  assert.equal(interleaved.nodes[0], switchNode)
 })

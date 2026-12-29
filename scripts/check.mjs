@@ -37,6 +37,7 @@ const ownChatNodeKinds = [
   ['TOOL_ACTIVITY_KIND', 'antigravity-tool-activity'],
   ['PLAN_KIND', 'antigravity-plan'],
   ['COMMANDS_KIND', 'antigravity-commands'],
+  ['MODEL_SWITCH_KIND', 'antigravity-model-switch'],
 ]
 for (const [constant, kind] of ownChatNodeKinds) {
   if (!clientSource.includes(`const ${constant} = '${kind}'`)) {
