@@ -10,6 +10,7 @@ import { LEGACY_TAKEOVER_ROUTE, LegacyTakeoverService } from './legacy-takeover.
 import { DIAGNOSTICS_ROUTE, DiagnosticsService } from './diagnostics.js'
 import { createAntigravityInspectToolDefinitions } from './session-inspect-tools.js'
 import { antigravityTurnUsageProjectionDefinition } from './usage-projection.js'
+import { createAntigravitySearchDriver } from './web-search-driver.js'
 
 export const name = 'antigravity-acp'
 export const inject = [
@@ -76,6 +77,15 @@ export async function apply(ctx, input) {
         } catch (error) {
           ctx.logger?.warn?.(`antigravity-acp: failed to register session usage projections: ${String(error)}`)
         }
+      })
+
+      ctx.inject(['webSearchDrivers'], scope => {
+        if (typeof scope.webSearchDrivers?.register !== 'function') return
+        const driver = createAntigravitySearchDriver({ ctx: scope, config })
+        scope.effect(
+          () => scope.webSearchDrivers.register([PROVIDER], driver),
+          'antigravity-acp: web search driver',
+        )
       })
 
       ctx.inject(['connection'], scope => {
