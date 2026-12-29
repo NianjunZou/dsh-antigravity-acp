@@ -70,6 +70,32 @@ window.__ModuleLoader__.load({
       return typeof model === 'string' && /orchestrator/i.test(model)
     }
 
+    function modelFamilyOf(provider) {
+      if (typeof provider !== 'string' || !provider) return undefined
+      const base = provider.endsWith('-vision') ? provider.slice(0, -7) : provider
+      if (
+        base === PROVIDER
+        || base === 'antigravity'
+        || base === 'antigravity-native'
+        || base === 'acp-antigravity-acp'
+        || /^acp-.*antigravity/i.test(base)
+      ) {
+        return 'antigravity'
+      }
+      return 'dsh'
+    }
+
+    function detectCrossFamilySwitch(selection, directoryCurrent) {
+      const lastUsed = selection?.lastUsed ?? null
+      if (!lastUsed || typeof lastUsed.provider !== 'string' || !lastUsed.provider) return null
+      const next = selection?.next ?? directoryCurrent ?? null
+      if (!next || typeof next.provider !== 'string' || !next.provider) return null
+      const anchoredFamily = modelFamilyOf(lastUsed.provider)
+      const nextFamily = modelFamilyOf(next.provider)
+      if (!anchoredFamily || !nextFamily || anchoredFamily === nextFamily) return null
+      return { anchoredFamily, nextFamily, lastUsed, next }
+    }
+
     function formatSelectionLabel(selection, groups = EMPTY_ARRAY) {
       if (!selection || typeof selection !== 'object' || !selection.model) return ''
       const group = Array.isArray(groups) ? groups.find(g => g?.id === selection.provider) : undefined
@@ -179,6 +205,11 @@ window.__ModuleLoader__.load({
         modelSwitched: 'Model switched',
         modelSwitchOrchestratorMode: 'Orchestrator mode',
         modelSwitchStandardMode: 'Standard mode',
+        familyLockDshLabel: 'DSH-native models',
+        familyLockReason: 'This Session is bound to {anchored} and cannot send to {target}. Switch back or start a new Session.',
+        familyLockRestore: 'Switch back to {model}',
+        familyLockRestoring: 'Switching…',
+        familyLockRestoreFailed: 'Could not restore the previous model.',
         legacyTitle: 'Old Antigravity ACP sessions',
         legacyHint: 'Old sessions from other Antigravity ACP plugins can be taken over to continue with the same agy session. You are asked once; after confirming, no more prompts.',
         legacyScanning: 'Checking old ACP sessions…',
@@ -331,6 +362,11 @@ window.__ModuleLoader__.load({
         modelSwitched: '已切换模型',
         modelSwitchOrchestratorMode: '编排模式',
         modelSwitchStandardMode: '普通模式',
+        familyLockDshLabel: 'DSH 原生模型',
+        familyLockReason: '当前会话已绑定 {anchored}，不可混用 {target}。请切回原模型或新建会话。',
+        familyLockRestore: '切回 {model}',
+        familyLockRestoring: '切换中…',
+        familyLockRestoreFailed: '切回原模型失败，请手动从模型菜单切换。',
         legacyTitle: '旧 Antigravity ACP 会话',
         legacyHint: '其他 Antigravity ACP 插件绑定的旧会话可以接管后继续使用同一个 agy 会话。首次会请你确认；确认后自动切换，不再提示。',
         legacyScanning: '正在检查旧 ACP 会话…',
@@ -1208,7 +1244,13 @@ window.__ModuleLoader__.load({
       @keyframes dsh-agy-acp-spin { to { transform: rotate(360deg); } }
     `
 
-    function usePopoverPosition(open, rootRef, panelRef, setOpen, minWidth = 312) {
+    function usePopoverPosition(open, rootRef, panelRef, setOpen, optionsOrMinWidth = 312) {
+      const opts = typeof optionsOrMinWidth === 'object' && optionsOrMinWidth !== null
+        ? optionsOrMinWidth
+        : { minWidth: optionsOrMinWidth, maxWidth: optionsOrMinWidth }
+      const align = opts.align === 'end' ? 'end' : 'start'
+      const minWidth = Number.isFinite(Number(opts.minWidth)) ? Number(opts.minWidth) : 312
+      const maxWidth = Number.isFinite(Number(opts.maxWidth)) ? Number(opts.maxWidth) : Math.max(minWidth, 440)
       const [pos, setPos] = React.useState(null)
       React.useEffect(() => {
         if (!open) return undefined
@@ -1217,12 +1259,20 @@ window.__ModuleLoader__.load({
           if (!rect || typeof window === 'undefined') return
           const vw = window.innerWidth || 0
           const vh = window.innerHeight || 0
-          setPos({
-            left: Math.max(12, Math.min(rect.left, Math.max(12, vw - minWidth))),
-            bottom: Math.max(12, vh - rect.top + 8),
-          })
+          const availW = Math.max(0, vw - 24)
+          const measuredW = panelRef.current?.getBoundingClientRect?.()?.width
+          const panelW = measuredW && measuredW > 0
+            ? Math.min(measuredW, availW)
+            : Math.min(Math.max(minWidth, maxWidth), availW)
+          const rawLeft = align === 'end' ? rect.right - panelW : rect.left
+          const nextLeft = Math.round(Math.max(12, Math.min(rawLeft, Math.max(12, vw - panelW - 12))))
+          const nextBottom = Math.round(Math.max(12, vh - rect.top + 8))
+          setPos(prev => (prev && prev.left === nextLeft && prev.bottom === nextBottom
+            ? prev
+            : { left: nextLeft, bottom: nextBottom }))
         }
         update()
+        const rafId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(update) : null
         const onKeyDown = event => { if (event?.key === 'Escape') setOpen(false) }
         const onPointerDown = event => {
           const target = event?.target
@@ -1233,11 +1283,12 @@ window.__ModuleLoader__.load({
         document.addEventListener?.('pointerdown', onPointerDown)
         window.addEventListener?.('resize', update)
         return () => {
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
           document.removeEventListener?.('keydown', onKeyDown)
           document.removeEventListener?.('pointerdown', onPointerDown)
           window.removeEventListener?.('resize', update)
         }
-      }, [open, minWidth])
+      }, [open, align, minWidth, maxWidth])
       return pos
     }
 
@@ -1582,7 +1633,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, 340)
+      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, { align: 'start', minWidth: 360, maxWidth: 420 })
       if (!isAntigravity || !sessionId || !status) return null
 
       const baseElapsed = Number.isFinite(Number(status?.elapsedMs)) ? Math.max(0, Number(status.elapsedMs)) : 0
@@ -1687,7 +1738,7 @@ window.__ModuleLoader__.load({
       const modeLabel = ({ default: t('statusModeDefault'), 'accept-edits': t('statusModeAcceptEdits'), auto: t('statusModeAuto'), plan: t('statusModePlan') })[status?.agyMode] || status?.agyMode
       const audit = diagItem?.permissionAudit
 
-      return h('span', { ref: rootRef, style: { display: 'inline-flex', minWidth: 0 }, 'data-composer-stat': 'antigravity-acp-status' },
+      return h('span', { ref: rootRef, style: { display: 'inline-flex', alignItems: 'center', flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }, 'data-composer-stat': 'antigravity-acp-status' },
         h('button', {
           type: 'button',
           'aria-haspopup': 'dialog',
@@ -1701,6 +1752,7 @@ window.__ModuleLoader__.load({
             display: 'inline-flex',
             alignItems: 'center',
             gap: '6px',
+            boxSizing: 'border-box',
             padding: '1px 8px',
             border: 'none',
             borderRadius: 'var(--dsw-radius-sm, 6px)',
@@ -1708,9 +1760,10 @@ window.__ModuleLoader__.load({
             color: textColor,
             font: 'inherit',
             fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
+            lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
             fontVariantNumeric: 'tabular-nums',
             whiteSpace: 'nowrap',
-            maxWidth: '340px',
+            maxWidth: 'min(340px, 100%)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             cursor: 'pointer',
@@ -1721,9 +1774,9 @@ window.__ModuleLoader__.load({
             'aria-hidden': true,
             style: { width: '6px', height: '6px', borderRadius: '50%', flex: 'none', background: dotColor },
           }),
-          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, summary)),
+          h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, summary)),
         open ? h(PortalOverlay, { useDocumentPortal },
-          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), style: popoverPanelStyle(pos, 332, 356) },
+          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), style: popoverPanelStyle(pos, 360, 420) },
             h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '10px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } },
               h('span', null, t('statusPopoverTitle')),
               h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '11px', fontWeight: 400 } },
@@ -1750,10 +1803,10 @@ window.__ModuleLoader__.load({
               : null,
             diag.status === 'ready' && !diagItem
               ? h('p', { style: { margin: '0 0 10px', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusSessionNoBinding'))
-              : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' } },
+              : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(156px, 1fr))', gap: '8px' } },
                   h('div', { style: cardStyle },
                     h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusCardContext')),
-                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '14px', fontWeight: 500, fontVariantNumeric: 'tabular-nums' } },
+                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
                       contextPct !== null
                         ? h('span', null, `${formatCompactTokens(contextUsedValue)} / ${formatCompactTokens(contextSize)}`)
                         : h('span', null, status?.compacted ? t('statusCompacted') : '—'),
@@ -1769,7 +1822,7 @@ window.__ModuleLoader__.load({
                         : null),
                   h('div', { style: cardStyle },
                     h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusCardBilling')),
-                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '14px', fontWeight: 500, fontVariantNumeric: 'tabular-nums' } },
+                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
                       h('span', null, sessionBilling.turns > 0 ? formatCompactTokens(sessionBilling.totalTokens) : '—'),
                       sessionBilling.cacheHit !== null ? h('span', { style: { fontSize: '11px', fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' } }, `${t('usageCacheHit')} ${sessionBilling.cacheHit}%`) : null),
                     billingRows.length > 0
@@ -1822,15 +1875,15 @@ window.__ModuleLoader__.load({
         height: 14,
         fill: 'none',
         stroke: 'currentColor',
-        strokeWidth: 1.5,
+        strokeWidth: 1.4,
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
         'aria-hidden': true,
         style: { width: '14px', height: '14px', flex: 'none' },
       },
-      h('path', { d: 'M4.5 2.75h7v2.5H4.5z' }),
-      h('path', { d: 'M5.5 5.25v5.5a2.5 2.5 0 0 0 5 0v-5.5' }),
-      h('path', { d: 'M8 7.5v2' }))
+      h('rect', { x: 2.25, y: 2.75, width: 11.5, height: 10.5, rx: 2.25 }),
+      h('path', { d: 'M5.25 6.25 7.25 8l-2 1.75' }),
+      h('path', { d: 'M8.5 9.75h2.25' }))
     }
 
     /** Input-bar left chip toggling per-session agy terminal isolation (Option B). */
@@ -1906,7 +1959,7 @@ window.__ModuleLoader__.load({
       const tooltip = busy ? t('sandboxChipBusy')
         : isActive ? t('sandboxChipLocked')
           : errorText || (sandbox ? t('sandboxChipDisableHint') : t('sandboxChipEnableHint'))
-      return h('span', { 'data-composer-stat': 'antigravity-acp-sandbox' },
+      return h('span', { 'data-composer-stat': 'antigravity-acp-sandbox', style: { display: 'inline-flex', alignItems: 'center', minWidth: 0 } },
         h('button', {
           type: 'button',
           className: 'dsh-agy-acp-sandbox-chip',
@@ -1919,7 +1972,140 @@ window.__ModuleLoader__.load({
           style: {
             opacity: isActive ? 0.5 : busy ? 0.7 : 1,
           },
-        }, h(SandboxIcon), h('span', null, t('sandboxChipLabel'))))
+        }, h(SandboxIcon), h('span', { className: 'dsh-agy-acp-sandbox-label' }, t('sandboxChipLabel'))))
+    }
+
+    /** Blocks sending before dispatch when switching between Antigravity ACP and DSH-native models mid-session, and disables DSH Rewind on ACP sessions. */
+    function ModelFamilyLockDock({ sessionId, useProjection, getConversation, getModelDirectories, getRewindFace, subscribeRewindFace, t }) {
+      const selection = useProjection?.('modelSelection')
+      const directoryCurrent = useModelDirectoryCurrent(getModelDirectories, sessionId)
+      const groups = useModelDirectoryGroups(getModelDirectories, sessionId)
+      const [busy, setBusy] = React.useState(false)
+      const [errorText, setErrorText] = React.useState('')
+      const [rewindFaceVersion, setRewindFaceVersion] = React.useState(0)
+
+      React.useEffect(() => {
+        if (typeof subscribeRewindFace !== 'function') return undefined
+        return subscribeRewindFace(() => setRewindFaceVersion(v => v + 1))
+      }, [subscribeRewindFace])
+
+      const isAntigravitySession = Boolean(
+        sessionId && (
+          selectedProviderOf({ next: selection?.lastUsed ?? directoryCurrent }) === PROVIDER
+          || selectedProviderOf({ next: selection?.next }) === PROVIDER
+        ),
+      )
+
+      React.useEffect(() => {
+        if (!isAntigravitySession || !sessionId) return undefined
+        let active = true
+        let btnHandle = null
+        let cmdHandle = null
+        const face = getRewindFace?.()
+        if (face) {
+          try {
+            btnHandle = face.buttons?.takeover?.() ?? null
+          } catch {
+            // Best-effort takeover of dsh-rewind row action button.
+          }
+          if (typeof face.commands?.takeover === 'function') {
+            void Promise.resolve(face.commands.takeover()).then(handle => {
+              if (!active) {
+                try { handle?.dispose?.() } catch {}
+                return
+              }
+              cmdHandle = handle ?? null
+            }).catch(() => {})
+          }
+        }
+        let styleEl = null
+        if (typeof document !== 'undefined' && document.head) {
+          styleEl = document.createElement('style')
+          styleEl.setAttribute('data-antigravity-no-rewind', sessionId)
+          const rawEscape = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(sessionId)
+            : sessionId.replace(/[^a-zA-Z0-9_-]/g, '\\$&')
+          styleEl.textContent = `[data-conversation-session="${rawEscape}"] .dsh-rewind-action:not([data-pending-retract="true"]) { display: none !important; }`
+          document.head.appendChild(styleEl)
+        }
+        return () => {
+          active = false
+          try { btnHandle?.dispose?.() } catch {}
+          try { cmdHandle?.dispose?.() } catch {}
+          try { styleEl?.remove?.() } catch {}
+        }
+      }, [isAntigravitySession, sessionId, getRewindFace, rewindFaceVersion])
+
+      const conflict = detectCrossFamilySwitch(selection, directoryCurrent)
+      const anchoredLabel = conflict?.anchoredFamily === 'antigravity'
+        ? 'Antigravity ACP'
+        : t('familyLockDshLabel')
+      const targetLabel = conflict ? formatSelectionLabel(conflict.next, groups) : ''
+      const restoreLabel = conflict ? formatSelectionLabel(conflict.lastUsed, groups) : ''
+      const reasonText = conflict
+        ? t('familyLockReason', { anchored: anchoredLabel, target: targetLabel || conflict.next.model })
+        : ''
+
+      React.useEffect(() => {
+        if (!sessionId) return undefined
+        const blocks = getConversation?.()?.blocks
+        if (!blocks || typeof blocks.set !== 'function') return undefined
+        if (!reasonText) {
+          blocks.set(sessionId, undefined)
+          return undefined
+        }
+        blocks.set(sessionId, { reason: reasonText })
+        return () => {
+          try {
+            blocks.set(sessionId, undefined)
+          } catch {
+            // Ignore teardown errors if the session store has already been disposed.
+          }
+        }
+      }, [sessionId, reasonText, getConversation])
+
+      React.useEffect(() => {
+        setErrorText('')
+        setBusy(false)
+      }, [conflict?.next?.provider, conflict?.next?.model, sessionId])
+
+      if (!conflict || !sessionId) return null
+
+      const directory = getModelDirectories?.()?.directoryFor?.(sessionId)
+      const canRestore = typeof directory?.select === 'function'
+      const restore = async () => {
+        if (!canRestore || busy) return
+        setBusy(true)
+        setErrorText('')
+        try {
+          const result = await directory.select(conflict.lastUsed)
+          if (result && result.ok === false) {
+            setErrorText(result.error?.message || t('familyLockRestoreFailed'))
+          }
+        } catch (error) {
+          setErrorText(String(error?.message ?? error) || t('familyLockRestoreFailed'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h('div', {
+        className: 'dsh-agy-family-lock-dock',
+        'data-composer-block': 'antigravity-acp-family-lock',
+        role: 'status',
+        'aria-live': 'polite',
+      },
+      h('div', { className: 'dsh-agy-family-lock-panel' },
+        h('span', { className: 'dsh-agy-family-lock-dot', 'aria-hidden': true }),
+        h('div', { className: 'dsh-agy-family-lock-copy' },
+          h('span', { className: 'dsh-agy-family-lock-text' }, reasonText),
+          errorText ? h('span', { className: 'dsh-agy-family-lock-err' }, errorText) : null),
+        canRestore ? h('button', {
+          type: 'button',
+          className: 'dsh-agy-family-lock-btn',
+          disabled: busy,
+          onClick: () => { void restore() },
+        }, busy ? t('familyLockRestoring') : t('familyLockRestore', { model: restoreLabel || conflict.lastUsed.model })) : null))
     }
 
     /** Additive composer dock pill showing 5h / 7d remaining quota with SWR refresh. */
@@ -1963,7 +2149,7 @@ window.__ModuleLoader__.load({
         }
       }, [isAntigravity, sessionId, turnSignature, quota])
 
-      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, 332)
+      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, { align: 'end', minWidth: 320, maxWidth: 420 })
       if (!isAntigravity) return null
 
       const groups = snapshot.data?.groups ?? []
@@ -2000,24 +2186,14 @@ window.__ModuleLoader__.load({
       }
 
       const buttonStyle = {
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '6px',
-        padding: '1px 8px',
-        border: 'none',
-        borderRadius: 'var(--dsw-radius-sm, 6px)',
         background: open || hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
         color: warningColor,
-        font: 'inherit',
-        fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
-        fontVariantNumeric: 'tabular-nums',
-        whiteSpace: 'nowrap',
-        cursor: 'pointer',
       }
 
-      return h('span', { ref: rootRef, style: { display: 'inline-flex', minWidth: 0 }, 'data-composer-stat': 'antigravity-acp-quota' },
+      return h('span', { ref: rootRef, style: { display: 'inline-flex', alignItems: 'center', minWidth: 0 }, 'data-composer-stat': 'antigravity-acp-quota' },
         h('button', {
           type: 'button',
+          className: 'dsh-agy-acp-quota-pill',
           style: buttonStyle,
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
@@ -2087,7 +2263,7 @@ window.__ModuleLoader__.load({
       const visible = mode === 'detailed' && Boolean(usage)
 
       React.useEffect(() => { if (!visible && open) setOpen(false) }, [visible, open])
-      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, 312)
+      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, { align: 'start', minWidth: 300, maxWidth: 440 })
       if (!visible) return null
 
       const exactCount = value => t('usageCount', { count: formatExactTokens(value) })
@@ -2110,7 +2286,7 @@ window.__ModuleLoader__.load({
         [t('usageOutput'), outputContent],
       ].filter(Boolean)
 
-      return h('span', { ref: rootRef, style: { display: 'inline-flex', alignItems: 'center' } },
+      return h('span', { ref: rootRef, 'data-antigravity-turn-usage': 'true', style: { display: 'inline-flex', alignItems: 'center' } },
         h('button', {
           type: 'button',
           style: {
@@ -2243,7 +2419,7 @@ window.__ModuleLoader__.load({
       const title = typeof data?.title === 'string' ? data.title.trim() : ''
       const inputSummary = typeof data?.inputSummary === 'string' ? data.inputSummary.trim() : ''
       const hasDiff = Array.isArray(data?.content) && data.content.some(item => item?.type === 'diff')
-      const isMcp = /^mcp_/i.test(name) || /^mcp_/i.test(title)
+      const isMcp = /^(?:mcp_|mcp\s+tool\b)/i.test(name) || /^(?:mcp_|mcp\s+tool\b)/i.test(title)
 
       let category = 'tool'
       if (isMcp) {
@@ -2544,7 +2720,8 @@ window.__ModuleLoader__.load({
       }
       .dsh-agy-file-link-btn:hover, .dsh-agy-file-link-btn:focus-visible { text-decoration: underline; outline: none; color: var(--dsw-alias-label-primary); }
       .dsh-agy-acp-sandbox-chip {
-        display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px;
+        display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box;
+        height: 28px; padding: 0 8px;
         border: 0.5px solid transparent; border-radius: var(--dsw-radius-sm, 6px);
         background: transparent; color: var(--dsw-alias-label-tertiary);
         font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; cursor: pointer;
@@ -2561,9 +2738,63 @@ window.__ModuleLoader__.load({
       }
       .dsh-agy-acp-sandbox-chip:disabled { cursor: default; }
       .dsh-agy-acp-sandbox-chip[aria-busy='true'] { cursor: wait; }
-      @container (max-width: 560px) { .dsh-agy-acp-sandbox-chip { padding: 0 6px; } }
+      .dsh-agy-acp-quota-pill {
+        display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box;
+        height: 28px; padding: 0 8px; border: none; border-radius: var(--dsw-radius-sm, 6px);
+        background: transparent; font: inherit;
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+      }
+      @container (max-width: 560px) {
+        .dsh-agy-acp-sandbox-chip { padding: 0 6px; gap: 4px; }
+        .dsh-agy-acp-quota-pill { padding: 0 6px; gap: 4px; }
+      }
+      @container (max-width: 460px) {
+        .dsh-agy-acp-sandbox-label { display: none; }
+      }
       @keyframes dsh-agy-acp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
       .dsh-agy-acp-status-dot.is-pulsing { animation: dsh-agy-acp-pulse 1.4s ease-in-out infinite; }
+      [data-clock="end"]:has([data-antigravity-turn-usage="true"]) > span:last-child > span:has(> button[aria-haspopup="dialog"]) {
+        display: none;
+      }
+      .dsh-agy-family-lock-dock {
+        box-sizing: border-box; flex: none;
+        width: calc(100% - var(--dsh-composer-side-clearance, 32px) * 2 - var(--dsh-composer-dock-inset, 12px) * 2);
+        max-width: calc(var(--dsh-composer-card-max-width, 768px) - var(--dsh-composer-dock-inset, 12px) * 2);
+        margin: 0 auto calc(0px - var(--dsh-composer-stack-gap, 8px) - 3px);
+        padding: 0 var(--dsh-composer-dock-inset, 12px);
+      }
+      .dsh-agy-family-lock-panel {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        padding: 7px 12px 10px;
+        border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-label) 40%, var(--dsw-alias-border-l2));
+        border-bottom: none;
+        border-radius: var(--dsw-radius-lg, 12px) var(--dsw-radius-lg, 12px) 0 0;
+        background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
+        backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 18px;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .dsh-agy-family-lock-dot {
+        width: 6px; height: 6px; border-radius: 50%; flex: none;
+        background: var(--dsw-alias-state-warn-label);
+      }
+      .dsh-agy-family-lock-copy {
+        flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+      }
+      .dsh-agy-family-lock-text { overflow-wrap: anywhere; }
+      .dsh-agy-family-lock-err { font-size: 11px; color: var(--dsw-alias-state-error-primary); }
+      .dsh-agy-family-lock-btn {
+        flex: 0 0 auto; margin-left: auto;
+        height: 24px; padding: 0 10px;
+        border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent);
+        border-radius: var(--dsw-radius-sm, 6px);
+        background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+        color: var(--dsw-alias-state-business-primary);
+        font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
+      }
+      .dsh-agy-family-lock-btn:disabled { opacity: 0.6; cursor: default; }
     `
 
     function ensureToolStyles() {
@@ -2801,77 +3032,9 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Read-only command catalog card. Commands are still executed by agy through the prompt. */
-    function CommandCatalogRow({ node, t }) {
-      const data = node?.data
-      const [open, setOpen] = React.useState(false)
-      const [query, setQuery] = React.useState('')
-      const [copied, setCopied] = React.useState('')
-      if (!data || typeof data !== 'object') return null
-      const allCommands = Array.isArray(data.commands) ? data.commands : []
-      const needle = query.trim().toLowerCase()
-      const commands = needle
-        ? allCommands.filter(command => `${command.name} ${command.description ?? ''}`.toLowerCase().includes(needle))
-        : allCommands
-      const copyCommand = name => {
-        try {
-          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
-          if (!clipboard || typeof clipboard.writeText !== 'function') return
-          void clipboard.writeText(`/${name} `).then(() => {
-            setCopied(name)
-            setTimeout(() => setCopied(current => current === name ? '' : current), 1500)
-          }, () => {})
-        } catch {
-          // Clipboard is best-effort; the command name remains visible for manual typing.
-        }
-      }
-      return h('div', { className: 'dsh-agy-card-root' },
-        h('button', {
-          type: 'button',
-          className: 'dsh-agy-card-header',
-          'aria-expanded': open,
-          onClick: () => setOpen(!open),
-        },
-          h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '⌘'),
-          h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('commandsTitle')),
-          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)', fontVariantNumeric: 'tabular-nums' } }, t('commandsCount', { count: allCommands.length })),
-          h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
-        ),
-        open
-          ? h('div', { className: 'dsh-agy-card-body' },
-            h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)', lineHeight: '16px' } },
-              data.truncated ? `${t('commandsHint')} ${t('commandsTruncated')}` : t('commandsHint')),
-            h('input', {
-              type: 'search',
-              value: query,
-              placeholder: t('commandsSearchPlaceholder'),
-              'aria-label': t('commandsSearchPlaceholder'),
-              onChange: event => setQuery(event.currentTarget.value),
-              style: {
-                width: '100%', boxSizing: 'border-box', padding: '3px 8px', font: 'inherit', fontSize: '12px', lineHeight: '18px',
-                color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-layer-3)',
-                border: '0.5px solid var(--dsw-alias-border-l4)', borderRadius: 'var(--dsw-radius-sm, 6px)',
-              },
-            }),
-            h('div', { className: 'dsh-agy-commands-list' },
-              commands.length
-                ? commands.map((command, index) => h('div', { key: index, className: 'dsh-agy-command-row' },
-                    h('code', { className: 'dsh-agy-command-name' }, `/${command.name}`),
-                    h('span', { style: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } }, command.description ?? ''),
-                    command.acceptsInput ? h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)' } }, '…') : null,
-                    h('button', {
-                      type: 'button',
-                      onClick: () => copyCommand(command.name),
-                      title: t('commandsCopy'),
-                      style: {
-                        flex: '0 0 auto', marginLeft: 'auto', padding: '0 6px', border: 'none', background: 'transparent',
-                        color: 'var(--dsw-alias-label-tertiary)', font: 'inherit', fontSize: 'var(--dsh-code-font-size, 11px)', cursor: 'pointer',
-                      },
-                    }, copied === command.name ? t('commandsCopied') : t('commandsCopy'))))
-                : h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, '—'))
-          )
-          : null,
-      )
+    /** Historical command catalog events stay hidden so startup never clutters the chat timeline; non-conflicting commands live in `/`. */
+    function CommandCatalogRow() {
+      return null
     }
 
     function snapshotViewNode(kind, context) {
@@ -2908,7 +3071,10 @@ window.__ModuleLoader__.load({
         : null,
       start: (_context, match) => match.event.data,
       update: (_context, match) => match.event.data,
-      buildViewNode: context => snapshotViewNode(COMMANDS_KIND, context),
+      buildViewNode: context => {
+        const node = snapshotViewNode(COMMANDS_KIND, context)
+        return node ? { ...node, visibility: 'hidden' } : null
+      },
     }
 
     const toolActivityDefinition = {
@@ -3773,10 +3939,13 @@ window.__ModuleLoader__.load({
         installTimelineInterleaver,
         dictionaries,
         statusStoreFor,
+        detectCrossFamilySwitch,
+        ModelFamilyLockDock,
         Editor,
         ComposerSandboxChip,
         ComposerStatusPill,
         ComposerQuotaPill,
+        AssistantTurnUsageAction,
       },
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-acp: locale')
@@ -3788,8 +3957,34 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(namespace)
         const quota = createQuotaStore()
         const chatForm = ctx.configForms?.get?.('ui-chat')
-        // The model directory service may attach after us; read lazily.
+        // The model directory and conversation block services may attach after us; read lazily.
         const getModelDirectories = () => ctx.get?.('modelDirectories')
+        const getConversation = () => ctx.get?.('conversation')
+        const getRewindFace = () => ctx.get?.('dshRewind')
+        const rewindFaceListeners = new Set()
+        const notifyRewindFace = () => {
+          for (const listener of [...rewindFaceListeners]) {
+            try { listener() } catch {}
+          }
+        }
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['dshRewind'], scope => {
+            notifyRewindFace()
+            scope.effect(() => () => { notifyRewindFace() }, 'antigravity-acp: dsh-rewind observer')
+          })
+        }
+        const subscribeRewindFace = listener => {
+          rewindFaceListeners.add(listener)
+          return () => { rewindFaceListeners.delete(listener) }
+        }
+
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: 'antigravity-acp-family-lock',
+          order: 0,
+          locale: namespace,
+          inject: () => ({ t, getConversation, getModelDirectories, getRewindFace, subscribeRewindFace }),
+        }, ModelFamilyLockDock)), 'antigravity-acp: input cross-family blocker')
 
         // Additive dock pill and left input-bar sandbox chip share one NDJSON status stream.
         ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({

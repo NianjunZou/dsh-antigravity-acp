@@ -161,6 +161,11 @@ test('client module registers expected slots/locale and cleans up completely on 
   }
   assert.equal(commandsDefinition.match(commandsEvent).id, 'antigravity-commands')
   assert.equal(commandsDefinition.start({}, { event: commandsEvent }).commands[0].name, 'boost')
+  const commandsView = commandsDefinition.buildViewNode({
+    key: 'antigravity-commands:antigravity-commands', id: 'antigravity-commands', state: commandsEvent.data,
+    start: { event: commandsEvent, location: { kind: 'unresolved' } }, matches: [{ event: commandsEvent }],
+  })
+  assert.equal(commandsView.visibility, 'hidden')
 
   for (const dispose of effects) dispose?.()
   assert.equal(activeLocales.size, 0)
@@ -228,6 +233,13 @@ test('client presentation helpers format native action labels, shorten home path
     toolName: 'mcp_agy-fast_fast_batch_search',
     target: '~/code/repo/a.js',
   })
+
+  const mcpTitleRow = classifyToolPresentation({
+    kind: 'execute',
+    title: 'MCP Tool cordis_inspect',
+  }, zhT)
+  assert.equal(mcpTitleRow.category, 'tool')
+  assert.equal(mcpTitleRow.verb, '工具调用')
 
   const readRow = classifyToolPresentation({
     kind: 'read',
