@@ -40,7 +40,14 @@ updated: 2026-12-29
 - **调用边界**：`ctx.approval.request()` 只能在活跃 turn 内调用，并须传递 `AbortSignal` 响应取消。
 
 ### 1.4 用量、压缩与持久化存储
-- **单一样本 last-wins**：原生 `tokenUsage` 与 `contextPressure` 共读每条 `assistant/message` 流中的最后一个 `usage` chunk；适配器 **MUST** 仅发射真实计费 `usage` chunk。
+- **计费与上下文占用解耦**：原生 `tokenUsage` 与 `contextPressure` 共读每条 `assistant/message` 流中的最后一个 `usage` chunk；单步轮次（计费 prompt ≤ `lastUsage.used`）仅发射单条 `usage` chunk；多步累计计费大于实时 `usage_update.used` 时，依次发射 `[billedUsage, contextUsage]`，后者按比例缩放到 `lastUsage.used` 以保持 `ContextMeter` 与 `compaction-basic` 口径准确并保留缓存命中率，同时 `antigravityAcpTurnUsage` 读取首条 `billedUsage`。
+- **会话中补充插入（steering）**：监听 `session/event` 中的 `agent/inbox/spliced`（`target: 'next-step'` 且含人类/代理提示词）时，优雅调用 `session/cancel`、冲刷已产出分段并以 `{ kind: 'stop' }` 结步交由 `agent-loop` 立即进入下一步。
+- **原生双向模式/交互/命令/标题集成**：
+  - `session/set_mode` ↔ `ctx.planMode` & `ctx.permissionPresets`（`plan`、`auto`、`accept-edits`、`default`）及 `current_mode_update` 反向同步；
+  - `clientCapabilities.elicitation.form` + `elicitation/create` ↔ `ctx.userQuestions.ask()`（仅非子代理会话启用）；
+  - `available_commands_update` → `agent.ctx.commands.register()`（不覆盖 DSH 内置/既有命令，无 `ctx.commands` 时回退只读命令卡片）；
+  - `session_info_update` → `session/title`（`source.kind: 'provider'`，不覆盖 `source.kind: 'user'`）；
+  - `clientCapabilities.plan` / `session.compaction` / `session.notices` 与 `_meta.antigravity.tier` → `RuntimeStatusService` 状态浮层。
 - **压缩检查点**：DSH `CompactionCheckpointSource.kind` 为 `compact-checkpoint`（同时兼容历史拼写 `compaction-checkpoint`）。
 - **实验性插件日志记录**：`@deepseek-ai/dsh-session-store` 的 `appendPluginRecord(session, type, data)` 写入带 `ignorable: true` 的非 surface 记录（不进 `deriveMessages()`）。该函数保留给 DSH 实验包且强绑定模块品牌：
   - `@deepseek-ai/dsh-session-store` **MUST** 声明在 `peerDependencies`（运行期共享宿主实例）与 `devDependencies`（单测）；
@@ -56,7 +63,7 @@ updated: 2026-12-29
 
 ### 1.6 Client 侧契约
 - 禁止 `require('@deepseek-ai/dsh-client-*')`；禁止将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
-- 公开槽位：`conversation.composer.dock`、`conversation.input.right`、`conversation.chat.assistant-actions`、`conversation.chat.node`（keyed，只允许自有新 key）、`shell.overlay`、`settings.section`（带 `module: '@pianner/dsh-antigravity-acp'` 以关联 0.4 插件详情页）。
+- 公开槽位：`conversation.composer.dock`、`conversation.input.right`、`conversation.chat.assistant-actions`、`conversation.chat.node`（keyed，只允许自有新 key）、`shell.overlay`、`plugins.bundle.config`（keyed by `'@pianner/dsh-antigravity-acp'`，仅在插件详情页展示，不再挤占全局 `settings.section`）。
 - 可选时间线交错投影：`conversation.view`（`id === 'chat'`）与 `conversation.chat.flow` 仅在宿主提供 `slots.entries` / `entriesOfSlot` / `subscribe` 与 `uiConversation.views` 时条件包装，将自有 `antigravity-tool-activity` 节点按 `contentIndex` 穿插到 `assistant-step` 的分段思考/正文之间；缺失或异常时自动 fail-open 回退到原生渲染。
 - 浮层优先使用槽位标准属性 `useDocumentPortal()`；样式仅使用 `--dsw-alias-*` 主题令牌；文案统一经 `ctx.locale` 注册。
 

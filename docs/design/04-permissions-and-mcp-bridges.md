@@ -17,12 +17,13 @@ updated: 2026-12-29
 ## 1. DSH 权限预设与安全裁决
 
 ### 1.1 配置精简与受限预设自动降级
-插件仅暴露 3 个 `.volatile()` 布尔配置开关：`sandbox`（默认 `false`）、`stripHostProxyEnv`（默认 `false`）、`dangerouslySkipPermissions`（默认 `true`）。
+`Config` Schema 保留 3 个 `.volatile()` 布尔键以兼容旧 YAML：`sandbox`（默认 `false`）、`stripHostProxyEnv`（默认 `false`）、`dangerouslySkipPermissions`（默认 `true`）；但插件设置页 **MUST** 仅展示 `stripHostProxyEnv` 1 项环境开关。权限完全收口到输入框 `DSH /permission`，`sandbox` 下沉为输入框左下角会话级芯片（见 [专题六](06-composer-ux-and-config-simplification.md)）；若用户手写 `dangerouslySkipPermissions: false` 仍作为全局硬锁生效。
 
-为避免默认的 `--dangerously-skip-permissions` 静默绕过用户在会话内设置的受限权限，`AntigravityAcpAdapter.#effectiveSessionConfig(config, agent)` 在每次获取会话前动态裁决：
+为避免默认的 `--dangerously-skip-permissions` 静默绕过用户在会话内设置的受限权限，`AntigravityAcpAdapter.#effectiveSessionConfig(config, agent)` 在每次获取会话前动态裁决，并叠加会话级 `effectiveSandbox`：
 - 当会话显式选择非 `danger-full-access` 的 DSH `/permission` 预设（`read-only` / `workspace-write` / `auto` / `custom`）或 `approvalPolicy === 'never'` 时，**MUST** 强制对该会话关闭 `dangerouslySkipPermissions`；
-- `acquireSession` 检测到 `configMismatch` 时，平滑关闭旧进程并用同一 `agySessionId` 重启（不丢绑定与上下文），后续在各 `/permission` 预设间切换均为 **0 重启实时生效**；
-- `RuntimeStatusService` 与 `DiagnosticsService` 同步输出 `permissionBypassed` 标志向用户透明呈现当前状态。
+- `effectiveSandbox` 按 `sandboxOverrideBySession > binding.sandbox > 父会话（子智能体）> config.sandbox` 解析；`setSessionSandbox()` 仅回收目标会话的 live 进程，运行中返回 `409 ACP_TURN_IN_PROGRESS`，下一轮通过 `session/resume` 复用同一 `agySessionId`；
+- `acquireSession` 检测到 `dangerouslySkipPermissions` 或 `sandbox` 任一 `configMismatch` 时，平滑关闭旧进程并用同一 `agySessionId` 重启（不丢绑定与上下文），后续在各 `/permission` 预设间切换均为 **0 重启实时生效**；
+- `RuntimeStatusService` 与 `DiagnosticsService` 同步输出 `permissionBypassed`、`sandbox` 与 `canToggleSandbox` 标志向用户透明呈现当前状态。
 
 ### 1.2 `onPermission(request, rpcSignal)` 确定性裁决矩阵
 
@@ -54,6 +55,7 @@ updated: 2026-12-29
   - 与 `agy` 原生重叠：`read` / `write` / `edit` / `apply_patch` / `read_image` / `glob` / `grep` / `bash` / `terminal_*` / `web_search` / `web_fetch` / `skill`
   - 与 `dsh_subagents` 重叠或破坏边界：`subagent` / `subagent_fork` / `list_subagent_routes` / `delegate_with_choice` / `list_agents` / `send_message` / `wait_agent` / `enter_worktree` / `exit_worktree` / `run_code`
 - **边界保护**：检测到 PTC 根（仅含 `run_code`）自动返回空工具集；工具目录总字节上限 `16 KiB`；单结果截断 `32 KiB`；单调用软超时 `165 s`；暴露 `activeCallCount` 供看门狗暂停保护；所有工具执行仍经过 DSH 自身 `ctx.tools.execute` 审批与沙箱管线。
+- **Timeline 协同（Eager 核心工具 + 静态指引）**：当非子代理会话的 DSH 工具列表同时暴露 `timeline_tree` 与 `timeline_tasks`（启用 `@deepseek-ai/dsh-timeline`）时，`timeline_tree`、`timeline_tasks`、`timeline_pull` 在 `tools/list` 中携带 `_meta: { 'antigravity/alwaysLoad': true }`（约 `2.7 KiB`，其余工具包括 `timeline_read`、`timeline_reply`、`render_ui` 仍保持 Lazy 以控制常驻上下文），同时 `openDshToolBridge` 导出静态 `DSH_TIMELINE_SYSTEM_PROMPT_APPEND` 并在 MCP `initialize` `instructions` 中补充引导，经 `NativeAcpSession.start()` 合并注入 `_meta.antigravity.systemPrompt.append`（同时覆盖普通模型与 Orchestrator 模型）。
 
 ### 2.2 `dsh_subagents`：单一 DSH One-Context 子代理桥（`subagent-bridge.js`）
 - 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`；4 个工具在 `tools/list` 中统一携带 `_meta: { 'antigravity/alwaysLoad': true }`（总 schema ~2 KiB），使 `mcp_dsh_subagents_*` 直接进入 `agy` 顶层工具声明，与内置 `invoke_subagent` 平级可见并省去每轮额外 `read_file` 读 schema 的往返消耗（`dsh_tools` 仍保持默认 Lazy 加载以避免大目录常驻上下文消耗额度）。
@@ -69,7 +71,8 @@ updated: 2026-12-29
 
 | 模型类型 | `dsh_tools` | `dsh_subagents` | 委派路径与语义 |
 |---|---|---|---|
-| **Orchestrator 模型** | 挂载（Lazy） | **不挂载**（不注入 `systemPrompt.append`） | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥（无 Timeline / `render_ui`，属刻意取舍以保持原汁原味的 Orchestrator 编排） |
-| **普通模型（Gemini / Claude 等）** | 挂载（Lazy） | **挂载（Eager `alwaysLoad`）+ 注入 `_meta.antigravity.systemPrompt.append`** | **统一走 `mcp_dsh_subagents_start_subagent`**（支持 DeepSeek 等跨家族模型及 `antigravity-acp/gemini-4-hydrogen` 等同家族模型），全部落为 DSH 可见子会话（One Context）；避免误调不可见且高额度消耗的 `agy` 原生 `invoke_subagent` |
+| **Orchestrator 模型** | 挂载（启用 Timeline 时核心 3 工具 Eager + 注入 `DSH_TIMELINE_SYSTEM_PROMPT_APPEND`，其余 Lazy） | **不挂载**（不注入 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND`） | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥，主会话侧多步规划通过 `dsh_tools` 写入 DSH Timeline |
+| **普通模型（Gemini / Claude 等）** | 挂载（启用 Timeline 时核心 3 工具 Eager + 注入 `DSH_TIMELINE_SYSTEM_PROMPT_APPEND`，其余 Lazy） | **挂载（Eager `alwaysLoad`）+ 注入 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND`** | **统一走 `mcp_dsh_subagents_start_subagent`**（支持 DeepSeek 等跨家族模型及 `antigravity-acp/gemini-4-hydrogen` 等同家族模型），全部落为 DSH 可见子会话（One Context）；避免误调不可见且高额度消耗的 `agy` 原生 `invoke_subagent` |
 
-- **模型切换桥同步**：`sessionMeta.subagentBridgeRequested` 记录当前模式；在 Orchestrator ↔ 普通模型之间切换时，`acquireSession` 判定 `bridgeMismatch`，优雅关闭旧进程（调用 `session/close`）并以**同一 `agySessionId`** 重开 ACP 进程增删 `dsh_subagents` 桥，对话历史与上下文完全连续；`/compact` 前同步传入当前模型 ID 避免误触发反向重建。
+- **模型切换与 Timeline 开关桥同步**：`sessionMeta.subagentBridgeRequested` 与 `sessionMeta.timelineBridgeRequested` 分别记录当前会话的子代理桥与 Timeline 策略状态；在 Orchestrator ↔ 普通模型之间切换或会话内启停 Timeline 插件时，`acquireSession` 判定 `bridgeMismatch`，优雅关闭旧进程（调用 `session/close`）并以**同一 `agySessionId`** 重开 ACP 进程同步桥与 `systemPromptAppend`，对话历史与上下文完全连续；`/compact` 前同步传入当前模型 ID 避免误触发反向重建。
+- **P0 优先级通知透传**：DSH `timeline` 通过 `agent.inject()` 写入的 `source.kind === 'timeline-priority'` 通知被 `isPromptMessage` 纳入可转发消息游标（仅非子代理会话），但不触发 `isSteerMessage` 回合中打断，避免 P0 变更强行取消正在执行的 `agy` 回合，而是在当前回合结束后随下一步自然送达 `agy`。

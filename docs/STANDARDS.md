@@ -28,7 +28,7 @@ updated: 2026-12-29
 | 例外项 | 当前处理方式 | 受控约束与退出路径 |
 |---|---|---|
 | **实验性 `appendPluginRecord()`** | 仅 `src/host/adapter.js` 经命名空间 `import * as sessionStore` 防御性读取，写入 4 类 `ignorable` 仅日志记录 | `scripts/check.mjs` 禁止其他文件引用；导出缺失时自动降级不影响主流程；若未来 DSH 提供公开稳定的只读活动存储接口则优先迁移 |
-| **`settings.section` 的 `module` 字段** | 用于关联 DSH 0.4 插件详情页设置入口 | 附加元数据字段，旧/新宿主忽略不报错；每次跨 minor 升级核验插件页渲染 |
+| **`plugins.bundle.config` 归属** | 以 `@pianner/dsh-antigravity-acp` 为 key 注册到插件详情页，不再占用全局 `settings.section` 侧栏 | 移除全局历史会话列表，将单会话诊断/重连/探活收拢至当前会话状态胶囊浮层 |
 | **旧插件 `sidecar.sqlite` 只读接管** | `legacy-takeover.js` 以 `readOnly: true` 读取 `@zaimokuza/dsh-acp-adapter` 的 `bindings` 表 | 仅只读、零写入、有完整 `existsSync` 与 `try/catch` 兜底；未来迁移窗口结束后可评估归档 |
 | **`conversation.view` (`chat`) & `conversation.chat.flow` 时间线交错投影** | 条件检测 `slots.entriesOfSlot` 与 `uiConversation.views`，仅当会话含带 `contentIndex` 的 `antigravity-tool-activity` 时按时间穿插 `assistant-step` 与工具行 | 绝不 shadow 原生 `conversation.chat.node` key；非 Antigravity 会话零开销直通；全程 `try/catch` + 接口守卫 fail-open 回退至非穿插模式；停用全量注销 |
 | **`meta.detail` 纯文字 Markdown** | `locale/*.json` 指向 `docs/DETAIL.md` / `docs/DETAIL.zh.md` | 符合 `host-plugin.md` 市场指南；如后续上架需要可视化首屏，可补充单张 16:9 矢量预览图 |
@@ -40,7 +40,7 @@ updated: 2026-12-29
 | 能力域 | `agy 1.6.4` 支持 | 本插件状态 | 规范说明 |
 |---|---|---|---|
 | stdio JSON-RPC v1 + 原生工具保留 | 是 | **已完整接入** | `clientCapabilities: { fs: false, terminal: false }` |
-| 每会话独立进程隔离 | `--process-per-session` | **已等价实现** | 宿主侧 1 进程/活跃会话，隔离彻底且支持按会话差异化参数 |
+| 每会话独立进程隔离 | `--process-per-session` + `--sandbox` | **已等价实现** | 宿主侧 1 进程/活跃会话，隔离彻底；`--sandbox` 下沉为输入栏会话级芯片，空闲切换仅回收目标会话并 `session/resume` 保留上下文 |
 | `new` / `resume` / `load` / `list` / `close` | 全部支持 | **已完整接入** | `load` 带 `replaying` 门禁；`close` 接入优雅回收（1.5s 上限） |
 | `additionalDirectories` 多目录 | 支持 | **已完整接入** | 自动同步 DSH 0.4 `workspaceRegistry`，变更时保留 `agySessionId` 重连 |
 | `session/fork` | 支持（无历史 cursor） | **已接入最新切点** | 较早切点 fail-closed 抛 `ACP_FORK_POINT_UNSUPPORTED`，待 `agy` 开放历史 cursor 后再放开 |
@@ -48,8 +48,10 @@ updated: 2026-12-29
 | 附件（图片 + `FileBlock`） | `image`/`audio`/`resource_link`/`embeddedContext` | **已接入图片与 `resource_link`** | 音频/视频待 DSH `ContentBlock` 支持后扩展 |
 | Streamable HTTP MCP 注入 | `mcpCapabilities.http: true` + 工具 `_meta['antigravity/alwaysLoad']` | **已完整接入** | `127.0.0.1` + Bearer Token；`dsh_subagents` 4 工具 Eager 预加载省往返，`dsh_tools` 保持 Lazy 省 token，按模型门控 |
 | `_meta.antigravity.systemPrompt.append` | `agentCapabilities._meta.antigravity.systemPrompt.append: true` | **已完整接入** | 仅非 Orchestrator 且 `dsh_subagents` 已挂载时注入 One-Context 委派约束，避免误调黑盒 `invoke_subagent`；Orchestrator 与 `maxDepth=0` 不注入 |
-| 安全默认护栏（`--dangerously-skip-permissions`） | 官方建议默认 `false` | **默认 `true` + 受限 `/permission` 自动剥离** | 保留个人开发效率偏好；公开发布前应评审是否改默认 `false` |
-| `authenticate` / `elicitation` / `steering` / `mode` | 支持 | **有意留白** | 认证复用本地 CLI；`mode` 让位 DSH `/permission`；`steering` 受 `LlmAdapter` 单步边界制约；`elicitation` 回退纯文本 |
+| 安全默认护栏（`--dangerously-skip-permissions`） | 官方建议默认 `false` | **默认 `true` + 受限 `/permission` 自动剥离** | 设置页已移除该开关，完全跟随输入框 `/permission`；保留旧 YAML 显式 `false` 硬锁；公开发布前应评审是否改默认 `false` |
+| `authenticate` | 支持 | **有意留白** | 认证复用本机官方 CLI |
+| `mode` / `elicitation` / `commands` / `session_info_update` / `compaction_update` / `notice` / `tier` | 支持 | **已接入** | 双向同步 `ctx.planMode` & `permissionPresets`；表单提问桥接 `ctx.userQuestions`；命令注册进 `agent.ctx.commands`；标题写入 `session/title`；压缩/通知/等级进入状态浮层 |
+| `steering`（会话中补充插入） | 支持（`session/cancel`） | **已接入** | 监听 `agent/inbox/spliced` (`next-step`)，优雅中断并正常结步交由 `agent-loop` 立即续步 |
 
 ---
 
@@ -63,7 +65,8 @@ updated: 2026-12-29
 ### 3.2 交付前（Definition of Done）
 1. **原子提交（Patch Hygiene）**：按功能/契约/文档维度拆分为独立 commit，每个 commit **MUST** 独立通过 `npm run check`，遵循 Conventional Commits（`type(scope): summary` + What/Why/Verification）。
 2. **全量验证**：`npm run check`（`scripts/check.mjs` + 全量 `node:test`）与 `git diff --check` 零报错。
-3. **文档同步与洁净**：设计变更同步更新 [DESIGN.md](DESIGN.md)、对应 `design/01..05` 专题、[CONTRACTS.md](CONTRACTS.md)、[DETAIL.md](DETAIL.md)、[DETAIL.zh.md](DETAIL.zh.md) 与 [CHANGELOG.md](../CHANGELOG.md)；严禁在 `docs/` 中遗留临时草稿、过时审稿记录或本机绝对路径。
+3. **文档同步与洁净**：设计变更同步更新 [DESIGN.md](DESIGN.md)、对应 `design/01..06` 专题、[CONTRACTS.md](CONTRACTS.md)、[DETAIL.md](DETAIL.md)、[DETAIL.zh.md](DETAIL.zh.md) 与 [CHANGELOG.md](../CHANGELOG.md)；严禁在 `docs/` 中遗留临时草稿、过时审稿记录或本机绝对路径。
+4. **本地安装 HMR 窗口期门禁**：外部覆盖 `node_modules` 后必须立刻 `Cmd+Q` 重开桌面端，**MUST NOT** 在重启前切换模型/思考强度或跑其他会话，避免 `cordis.patch.yml` 写入触发延迟 HMR 连带终止全部活跃会话（详见 [专题六 §7.2](design/06-composer-ux-and-config-simplification.md)）。
 
 ---
 

@@ -16,10 +16,10 @@ updated: 2026-12-29
 
 ## 1. 真实计费与上下文占用解耦
 
-DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure` 共读每条 `assistant/message` 流的最后一个 `usage` chunk：
-- **`LlmAdapter.stream()` 仅发射单条真实计费 `usage` chunk**：绝不追加合成上下文 chunk，使 DSH 原生 `usage` 胶囊天然呈现准确的累计计费与 prompt cache 命中率，彻底消除 Client 侧 shadow 原生 `usage` 槽位的必要。
-- **单轮明细投影（`antigravityAcpTurnUsage`）**：遵循 DSH Projection 契约（`stateVersion: 1`、Zod `stateSchema`、纯同步 `apply(state, event)`、无关事件返回原引用、`wire.view` 直传前端），驱动 `conversation.chat.assistant-actions` 单轮真实用量 Popover。
-- **实时上下文 `used / size` 走瞬态状态通道**：`usage_update` 实时推送到 `RuntimeStatusService`（`/api/antigravity-acp/status` NDJSON），由 composer dock 状态胶囊即时展示；`/compact [focus]` 完成后 0 延迟更新上下文占用。
+DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure` 共读每条 `assistant/message` 流的最后一个 `usage` chunk，而 `agy` 的 `result.usage` 是单轮多步工具调用的累计计费（可远大于窗口容量），`usage_update.used` 才是实时上下文占用：
+- **按需双 chunk 发射（`scaleUsageToContextWindow()`）**：单步轮次（计费 prompt ≤ `lastUsage.used`）仅发射单条 `billedUsage`；多步轮次（计费 prompt > `lastUsage.used`）依次发射 `[billedUsage, contextUsage]`，后者按比例缩放 prompt 桶至 `lastUsage.used` 并保留缓存命中率，使原生 `ContextMeter` 与 `compaction-basic` 不再误报 100% 或误触发自动压缩崩溃。
+- **单轮与会话累计明细投影（`antigravityAcpTurnUsage`）**：遵循 DSH Projection 契约（`stateVersion: 1`、Zod `stateSchema`、纯同步 `apply(state, event)`、无关事件返回原引用、`wire.view` 直传前端），双 chunk 时优先提取首条 `billedUsage`，同时驱动 `conversation.chat.assistant-actions` 单轮真实用量 Popover 与 `ComposerStatusPill` 的本会话累计计费说明。
+- **实时上下文 `used / size` 走瞬态状态通道**：`usage_update` 实时推送到 `RuntimeStatusService`（`/api/antigravity-acp/status` NDJSON），由 composer dock 状态胶囊即时展示；浮层内清晰解释 ACP 真实上下文、多步累计计费、缓存命中率公式与 `/compact` 建议。
 
 ---
 
@@ -51,9 +51,9 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 
 | 路由 | 方法 | 功能与资源控制 |
 |---|---|---|
-| `/api/antigravity-acp/status` | `GET` | `?sessionId=<id>` 返回快照 JSON；`&stream=1` 返回 `application/x-ndjson` 实时流（客户端断开经 `request.signal` 立即清理）；内存上限 200 条优先淘汰空闲无订阅项 |
+| `/api/antigravity-acp/status` | `GET` | `?sessionId=<id>` 返回快照 JSON（含 `sandbox`）；`&stream=1` 返回 `application/x-ndjson` 实时流（客户端断开经 `request.signal` 立即清理，Client 端沙箱芯片与状态胶囊共享单连接）；内存上限 200 条优先淘汰空闲无订阅项 |
 | `/api/antigravity-acp/quota` | `GET` | 封装官方 `agy usage --json`，SWR 缓存（新鲜 30s / 陈旧 10m + 磁盘持久化 + 窗口到期自动刷新），`dispose()` 有界等待子进程与写盘收敛 |
-| `/api/antigravity-acp/diagnostics` | `GET` / `POST` | 只读列出 binding 摘要（模型/档位/`agyHome`/`additionalDirectoriesCount`/送达状态/权限审计/`permissionBypassed`）；支持 `reconnect`（活跃轮次默认 409 除非 `force: true`）、`recoverState`、`clearRecoverState`、`probeSessions`（调 `session/list` 探活） |
+| `/api/antigravity-acp/diagnostics` | `GET` / `POST` | `GET ?sessionId=<id>` 按单会话 O(1) 返回绑定摘要与 `sandbox` / `canToggleSandbox`（无 binding 也返回当前有效值，省略参数时保留全量兼容响应）；支持 `reconnect`（活跃轮次默认 409 除非 `force: true`）、`setSandbox`（无 binding 可预选，运行中 `409 ACP_TURN_IN_PROGRESS`）、`recoverState`、`clearRecoverState`、`probeSessions`（调 `session/list` 探活） |
 | `/api/antigravity-acp/legacy-takeover` | `GET` / `POST` | 只读查询旧插件候选会话；确认后幂等执行批量接管 |
 
 ---
@@ -66,10 +66,11 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 
 | 槽位 | 注册 ID / Key | 用途 |
 |---|---|---|
-| `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 实时状态胶囊（动作/耗时/ACP `used/size`/送达异常/免审批/Rewind 提醒） |
-| `conversation.input.right` | `id: 'antigravity-acp-quota'` | 5h / 7d SWR 配额圆环与详情浮层 |
+| `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 7 态状态胶囊（活跃动作+计时、空闲仅 `ACP` 与最高优先级异常标签，去重原生 `ContextMeter`）与 `340px` Bento 双指标卡浮层（当前窗口 / 累计计费默认折叠明细、只读 `沙箱` 徽标、单行会话摘要与诊断操作） |
+| `conversation.input.right` | `id: 'antigravity-acp-quota'` | 5h / 7d SWR 配额闪电图标与三段预警色（≤30% 黄 / ≤10% 红）+ 详情浮层 |
+| `conversation.input.left` | `id: 'antigravity-acp-sandbox'`（order 5） | 会话级 `agy` 终端沙箱芯片 5 态矩阵（隐藏/空闲关/空闲开/请求中/运行中锁定），与共享状态流实时同步 |
 | `conversation.chat.assistant-actions` | `id: 'antigravity-acp-turn-usage'` | 单轮真实用量与缓存命中 Popover |
-| `conversation.chat.node` | `key: 'antigravity-tool-activity'` / `'antigravity-plan'` / `'antigravity-commands'` | 3 个自有只读折叠卡片（绝不 shadow 原生 `tool-call` 等 key）；`ToolActivityRow` 对齐原生质感（语义线性 SVG 图标 + `读取`/`编辑`/`搜索`/`运行命令`/`联网查询`/`工具调用` 动词 + `·` 中点分隔 + `~` 路径折叠 + 展开区红绿 Diff） |
+| `conversation.chat.node` | `key: 'antigravity-tool-activity'` / `'antigravity-plan'` / `'antigravity-commands'` / `'antigravity-model-switch'` | 4 个自有只读节点（绝不 shadow 原生 `tool-call` 等 key）；`ToolActivityRow` 对齐原生质感并接入宿主 `openFile` / `cwd` / `useDisclosure` / `usePresentation`（点击路径直开右侧代码栏、相对路径缩短、轮次折叠联动、尊重「完全展开」模式）；`ModelSwitchRow` 在活跃会话切换模型/思考档位时渲染行内分隔提示（含 Orchestrator ↔ 普通模式切换标记） |
 | `conversation.view` (`id === 'chat'`) & `conversation.chat.flow` | `registrant: 'antigravity-acp-timeline'`（受守卫条件包装） | 仅在会话存在带 `contentIndex` 的 `antigravity-tool-activity` 时激活时间线交错投影，将工具行穿插进分段后的 `思考` / 正文块之间；非 Antigravity 会话零开销直通；宿主视图接口变化或异常时自动 fail-open 回退到原生非穿插渲染，停用时全量注销 |
 | `shell.overlay` | `id: 'antigravity-acp-legacy-takeover-confirm'` | 旧 Antigravity ACP 会话一次性接管确认弹窗 |
-| `settings.section` | `id: 'antigravity-acp'`（`module: '@pianner/dsh-antigravity-acp'`） | 3 项开关配置、账户配额卡、旧会话接管区与「Antigravity 会话诊断」面板 |
+| `plugins.bundle.config` | `key: '@pianner/dsh-antigravity-acp'` | 插件详情页专属配置（仅 1 项 `清理代理环境变量` 开关、账户配额卡、仅在存在待接管/已接管项时显示的旧会话接管区；不再占用全局 `settings.section` 与历史会话列表） |
