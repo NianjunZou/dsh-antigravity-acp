@@ -8,6 +8,7 @@ import { AntigravityQuotaService, QUOTA_ROUTE } from './quota-service.js'
 import { RuntimeStatusService, STATUS_ROUTE } from './runtime-status.js'
 import { LEGACY_TAKEOVER_ROUTE, LegacyTakeoverService } from './legacy-takeover.js'
 import { DIAGNOSTICS_ROUTE, DiagnosticsService } from './diagnostics.js'
+import { createAntigravityInspectToolDefinitions } from './session-inspect-tools.js'
 import { antigravityTurnUsageProjectionDefinition } from './usage-projection.js'
 
 export const name = 'antigravity-acp'
@@ -57,6 +58,18 @@ export async function apply(ctx, input) {
     compactCommand.install()
 
     if (typeof ctx.inject === 'function') {
+      ctx.inject(['tools'], scope => {
+        if (typeof scope.tools?.register !== 'function') return
+        for (const def of createAntigravityInspectToolDefinitions({
+          ctx: scope,
+          store,
+          adapter,
+          statusService,
+        })) {
+          scope.effect(() => scope.tools.register(def), `antigravity-acp: tool ${def.name}`)
+        }
+      })
+
       ctx.inject(['sessionProjections'], async scope => {
         try {
           await scope.sessionProjections.register(antigravityTurnUsageProjectionDefinition)

@@ -1,5 +1,6 @@
 import { currentAgyHome, hasRecordedStateChanged } from './agy-state.js'
 import { isLocalDeployment } from './deployment.js'
+import { buildAntigravitySessionTrace, readSessionSnapshot } from './session-inspect-tools.js'
 
 export const DIAGNOSTICS_ROUTE = '/api/antigravity-acp/diagnostics'
 
@@ -87,6 +88,18 @@ export class DiagnosticsService {
           const canToggleSandbox = typeof this.adapter?.canToggleSandbox === 'function'
             ? Boolean(this.adapter.canToggleSandbox(sessionId))
             : true
+          const includeTrace = url.searchParams.get('includeTrace') === '1'
+          let trace
+          if (includeTrace) {
+            const snapshot = await readSessionSnapshot(this.ctx, sessionId, request.signal)
+            trace = buildAntigravitySessionTrace({
+              sessionId,
+              snapshot,
+              binding: this.store?.get?.(sessionId),
+              statusSnapshot: this.statusService?.getSnapshot?.(sessionId),
+              permissionAudit: this.adapter?.getPermissionAudit?.(sessionId) ?? null,
+            })
+          }
           return Response.json({
             ok: true,
             value: {
@@ -94,6 +107,7 @@ export class DiagnosticsService {
               sandbox,
               canToggleSandbox,
               currentAgyHome: currentAgyHome(),
+              ...(trace ? { trace } : {}),
             },
           }, { headers: { 'cache-control': 'no-store' } })
         }
