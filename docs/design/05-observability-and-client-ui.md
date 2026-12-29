@@ -58,8 +58,8 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 
 | 路由 | 方法 | 功能与资源控制 |
 |---|---|---|
-| `/api/antigravity-acp/status` | `GET` | `?sessionId=<id>` 返回快照 JSON（含 `sandbox`）；`&stream=1` 返回 `application/x-ndjson` 实时流（客户端断开经 `request.signal` 立即清理，Client 端沙箱芯片与状态胶囊共享单连接）；内存上限 200 条优先淘汰空闲无订阅项 |
-| `/api/antigravity-acp/quota` | `GET` | 封装官方 `agy usage --json`，SWR 缓存（新鲜 30s / 陈旧 10m + 磁盘持久化 + 窗口到期自动刷新），`dispose()` 有界等待子进程与写盘收敛 |
+| `/api/antigravity-acp/status` | `GET` | `?sessionId=<id>` 返回快照 JSON（含 `sandbox`）；`&stream=1` 返回 `application/x-ndjson` 实时流（客户端断开经 `request.signal` 立即清理，Client 端限 `256 KiB` 行缓冲防异常行撑爆内存，沙箱芯片与状态胶囊共享单连接）；内存上限 200 条优先淘汰空闲无订阅项 |
+| `/api/antigravity-acp/quota` | `GET` | 封装官方 `agy usage --json`（`MAX_QUOTA_STREAM_BYTES = 1 MiB` 截断保护），SWR 缓存（新鲜 30s / 陈旧 10m + 磁盘持久化 + 窗口到期自动刷新），`dispose()` 有界等待子进程与写盘收敛 |
 | `/api/antigravity-acp/diagnostics` | `GET` / `POST` | `GET ?sessionId=<id>` 按单会话 O(1) 返回绑定摘要与 `sandbox` / `canToggleSandbox`（附 `&includeTrace=1` 额外返回折叠后的完整工具/桥接调用轨迹）；支持 `reconnect`、`setSandbox`、`recoverState`、`clearRecoverState`、`probeSessions` |
 | `/api/antigravity-acp/legacy-takeover` | `GET` / `POST` | 只读查询旧插件候选会话；确认后幂等执行批量接管 |
 
@@ -74,7 +74,7 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 | 槽位 | 注册 ID / Key | 用途 |
 |---|---|---|
 | `conversation.input.dock` | `id: 'antigravity-acp-family-lock'`（order 0） | 跨家族（ACP ↔ DSH 原生模型）切模前置拦截与 ACP Rewind 禁用接管：对比 `modelSelection.lastUsed` 与 `next` 在发送前通过 `ctx.conversation.blocks` 锁定输入并渲染「切回原模型」提示条；同时在 Antigravity ACP 会话下自动调用 `dshRewind.buttons.takeover()` / `commands.takeover()` 与会话级样式隐藏回退入口 |
-| `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 7 态状态胶囊（活跃动作+计时、空闲仅 `ACP` 与最高优先级异常标签，去重原生 `ContextMeter`）与 `340px` Bento 双指标卡浮层（当前窗口 / 累计计费默认折叠明细、只读 `沙箱` 徽标、单行会话摘要与诊断操作） |
+| `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 7 态状态胶囊（活跃动作+`1000ms` 节拍计时、空闲仅 `ACP` 与最高优先级异常标签，去重原生 `ContextMeter`）与 `340px` Bento 双指标卡浮层（当前窗口 / 累计计费默认折叠明细、只读 `沙箱` 徽标、单行会话摘要与诊断操作） |
 | `conversation.input.right` | `id: 'antigravity-acp-quota'` | 5h / 7d SWR 配额闪电图标与三段预警色（≤30% 黄 / ≤10% 红）+ 详情浮层 |
 | `conversation.input.left` | `id: 'antigravity-acp-sandbox'`（order 5） | 会话级 `agy` 终端沙箱芯片 5 态矩阵（隐藏/空闲关/空闲开/请求中/运行中锁定），与共享状态流实时同步 |
 | `conversation.chat.assistant-actions` | `id: 'antigravity-acp-turn-usage'` | 单轮真实用量与缓存命中 Popover |

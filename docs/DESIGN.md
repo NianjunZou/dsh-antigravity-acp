@@ -115,7 +115,7 @@ flowchart LR
 | `src/host/dynamic-commands.js` | 按会话将 `agy` `available_commands_update` 动态注册进 `agent.ctx.commands`（跳过保留/冲突命令） | [专题五](design/05-observability-and-client-ui.md) |
 | `src/host/errors.js` & `redact.js` | `agy` 专用错误码表（`-32000` / `-32002` / `-32603 CatalogNotReady` & `session_busy` / 磁盘满 `ACP_STORAGE_FULL` / 明确额度耗尽 `ACP_QUOTA_EXCEEDED` / `429`/`5xx`/`UNAVAILABLE` / `ACP_DISPOSED` / `ACP_REWIND_UNSUPPORTED` / 脱敏 `stderr`）、带内 `⚠` 伪 `end_turn` 拦截器（`ACP_MEDIA_BUDGET_EXCEEDED` / `ACP_CORRUPTED_THOUGHT_SIGNATURE` 等）与共享脱敏裁剪工具 | [专题一](design/01-protocol-and-lifecycle.md) |
 | `src/host/binding-store.js` | `dsh-storage-domain` 四表持久化、宽容 Zod Schema、进程级 `storageGate` | [专题二](design/02-session-cursor-and-recovery.md) |
-| `src/host/adapter.js` | `LlmAdapter` 主干、进程池（默认上限 `12`）与休眠探测、多目录同步、阶段化 `streamWithConfig`（两阶段游标、Rewind fail-closed 拦截与透明自愈）、防御性日志记录 | [专题二](design/02-session-cursor-and-recovery.md) / [专题三](design/03-catalog-and-model-routing.md) |
+| `src/host/adapter.js` | `LlmAdapter` 主干、有界进程池（默认上限 `4`）与休眠探测、有界会话审计表（200 条 LRU）、阶段化 `streamWithConfig` 与防御性日志记录 | [专题二](design/02-session-cursor-and-recovery.md) / [专题三](design/03-catalog-and-model-routing.md) |
 | `src/host/catalog-manager.js` | SWR 模型目录缓存（内存+磁盘）、后台单飞探活、2.5s 冷启动上界与模型上下文窗口管理（覆盖 `-vision` 路由） | [专题三](design/03-catalog-and-model-routing.md) |
 | `src/host/model-utils.js` | 消息边界定位（`MessageId` + `compact-checkpoint`）、Rewind 标记检测、图片 + `FileBlock` (`resource_link`) 编码、Usage 归一化与 `scaleUsageToContextWindow()` | [专题二](design/02-session-cursor-and-recovery.md) |
 | `src/host/fork-source.js` & `fork-resolver.js` | DSH fork 继承前缀解析、多候选消歧与最新切点门禁 | [专题二](design/02-session-cursor-and-recovery.md) |

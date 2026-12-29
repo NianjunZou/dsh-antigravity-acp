@@ -29,8 +29,9 @@ updated: 2026-12-29
 - **一会话一进程**：每个活跃 DSH Session 独享独立 `AcpProcess`（通过 `ctx.subprocess.spawn` 启动 `agy acp`），绝不跨会话共享进程。
 - **统一子代理判定**：`isSubagentSession(agent, ctx)` 综合检查 `header.origin === 'subagent'`、`header.delegationDepth > 0` 与 `subagents.rootOf(agent) !== agent`。
 - **有界池与空闲回收**：
-  - 根会话空闲 TTL：`15 min`；子代理空闲 TTL：`3 min`；
-  - 缓存进程上限：`maxCachedSessions = 12`，超限时按 LRU 淘汰空闲会话（优先淘汰空闲子代理，绝不淘汰活跃 `activePrompts > 0` 的会话）；
+  - 根会话空闲 TTL：`8 min`；子代理空闲 TTL：`60s`；
+  - 缓存进程上限：`maxCachedSessions = 4`，超限时按 LRU 淘汰空闲会话（优先淘汰空闲子代理，绝不淘汰活跃 `activePrompts > 0` 的会话）；
+  - 会话辅助状态表（命令快照、权限审计、重连冷却、子代理记录、沙箱/恢复覆盖）均限制 `200` 条 LRU 上限，并在 `dispose()` 时全量清空；
   - 同一 Session 并发互斥：`activePrompts.get(sessionId) > 0` 时直接抛 `ACP_TURN_IN_PROGRESS`。
 - **启动参数与环境**：
   - `acpArguments(config)` 仅在 `config.sandbox` 为真时追加 `--sandbox`，在会话有效配置 `dangerouslySkipPermissions` 为真时追加 `--dangerously-skip-permissions`；
