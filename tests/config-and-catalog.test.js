@@ -19,9 +19,29 @@ test('resolveConfig exposes only the 3 irreducible switches, ignores legacy auto
   assert.throws(() => resolveConfig({ sandbox: 'yes' }))
 })
 
-test('acpArguments passes --dangerously-skip-permissions only when explicitly configured and buildSubprocessEnv strips proxy vars when configured', () => {
-  const baseEnv = { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890', https_proxy: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7890', HOME: '/tmp' }
-  assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, baseEnv), undefined)
+test('acpArguments passes --dangerously-skip-permissions only when explicitly configured and buildSubprocessEnv strips or safeguards loopback proxy vars', () => {
+  const noProxyBaseEnv = { PATH: '/usr/bin', HOME: '/tmp' }
+  assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, noProxyBaseEnv), undefined)
+
+  const alreadySafeEnv = {
+    PATH: '/usr/bin',
+    HTTP_PROXY: 'http://127.0.0.1:7890',
+    NO_PROXY: 'localhost,127.0.0.1,.example.com',
+    no_proxy: '127.0.0.1, LOCALHOST, .example.com',
+  }
+  assert.equal(buildSubprocessEnv({ stripHostProxyEnv: false }, alreadySafeEnv), undefined)
+
+  const baseEnv = { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890', https_proxy: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7890', NO_PROXY: '.example.com', HOME: '/tmp' }
+  const loopbackSafe = buildSubprocessEnv({ stripHostProxyEnv: false }, baseEnv)
+  assert.ok(loopbackSafe)
+  assert.equal(loopbackSafe.HTTP_PROXY, 'http://127.0.0.1:7890')
+  assert.equal(loopbackSafe.NO_PROXY, '.example.com,127.0.0.1,localhost')
+  assert.equal(loopbackSafe.no_proxy, '.example.com,127.0.0.1,localhost')
+
+  const unsetNoProxy = buildSubprocessEnv({ stripHostProxyEnv: false }, { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:7890' })
+  assert.equal(unsetNoProxy.NO_PROXY, '127.0.0.1,localhost')
+  assert.equal(unsetNoProxy.no_proxy, '127.0.0.1,localhost')
+
   const stripped = buildSubprocessEnv({ stripHostProxyEnv: true }, baseEnv)
   assert.equal(stripped.HTTP_PROXY, undefined)
   assert.equal(stripped.https_proxy, undefined)

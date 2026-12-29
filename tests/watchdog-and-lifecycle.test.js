@@ -1044,3 +1044,143 @@ test('compact() uses stallTimeoutMs budget instead of 20s firstActivityTimeoutMs
   assert.equal(cancelCalled, 1)
   assert.equal(forceTerminated, 1)
 })
+
+test('compaction_update in_progress extends stall watchdog and completed restores stallTimeoutMs', async () => {
+  const makePromptSession = ({ emitUpdates }) => {
+    const timers = []
+    let session
+    const proc = {
+      promptCapabilities: { image: false },
+      async cancel() {},
+      async dispose() {},
+      async forceTerminate() {},
+      prompt(sessionId, _input, signal) {
+        return new Promise((resolve, reject) => {
+          emitUpdates(session, sessionId, resolve, timers)
+          signal?.addEventListener('abort', () => {
+            for (const timer of timers) clearTimeout(timer)
+            reject(new Error('aborted'))
+          }, { once: true })
+        })
+      },
+    }
+    session = new NativeAcpSession({
+      runtime: {},
+      config: {},
+      agent: undefined,
+      approval: undefined,
+      cwd: '/tmp',
+      firstActivityTimeoutMs: 50,
+      stallTimeoutMs: 80,
+      cancelWaitMs: 25,
+      session: { sessionId: 'agy-compact-watchdog', configOptions: [] },
+      process: proc,
+    })
+    return session
+  }
+
+  // Subcase 1: silent for 130ms (> stallTimeoutMs 80ms, < 5x 400ms) while compaction is in_progress -> succeeds.
+  const extendedSession = makePromptSession({
+    emitUpdates(session, sessionId, resolve, timers) {
+      timers.push(setTimeout(() => {
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } } })
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'compaction_update', status: 'in_progress' } })
+      }, 10))
+      timers.push(setTimeout(() => {
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' } })
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } })
+        resolve({ stopReason: 'end_turn' })
+      }, 145))
+    },
+  })
+  const okChunks = await drainChunks(extendedSession.prompt('work'))
+  assert.ok(okChunks.some(c => c.type === 'text-delta' && c.text === 'done'))
+
+  // Subcase 2: after compaction_update completed, normal stallTimeoutMs (80ms) is restored -> times out on silence.
+  const restoredSession = makePromptSession({
+    emitUpdates(session, sessionId, _resolve, timers) {
+      timers.push(setTimeout(() => {
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } } })
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'compaction_update', status: 'in_progress' } })
+      }, 10))
+      timers.push(setTimeout(() => {
+        session.handleUpdate({ sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' } })
+      }, 25))
+    },
+  })
+  await assert.rejects(
+    () => drainChunks(restoredSession.prompt('hang after compaction')),
+    error => error.code === 'ACP_STALL_TIMEOUT' && /stalled during generation/i.test(error.message),
+  )
+})
+
+test('ACP_STALL_TIMEOUT and ACP_TIMEOUT messages include timeout seconds, method name, and sanitized stderrTail', async t => {
+  // 1. First-activity ACP_STALL_TIMEOUT includes rounded seconds and redacted stderrTail.
+  const stallChild = createFakeAcpChild(app => {
+    app
+      .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1 }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'agy-stall-diag', configOptions: createConfigOptions() }))
+      .onRequest(methods.agent.session.prompt, () => new Promise(() => {}))
+  }, { ignoreGracefulEnd: true, stderrChunks: ['upstream HTTP 503 token=sk-secret-value\n'] })
+
+  const agent = createTestAgent('dsh-stall-diag', '/repo/diag')
+  const store = await BindingStore.open({ storageDomain: createMemoryStorageDomain() })
+  const ctx = createAdapterCtx({ agent, spawnFn: () => stallChild })
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    firstActivityTimeoutMs: 60,
+    stallTimeoutMs: 60,
+    cancelWaitMs: 25,
+    sleepCheckIntervalMs: 0,
+  })
+
+  try {
+    await assert.rejects(
+      () => drainChunks(adapter.stream({
+        provider: 'antigravity-acp',
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-stall-diag',
+        messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }],
+      })),
+      error => (
+        error.code === 'ACP_STALL_TIMEOUT'
+        && /within 1s/i.test(error.message)
+        && /stderr:.*HTTP 503/i.test(error.message)
+        && !/sk-secret-value/.test(error.message)
+      ),
+    )
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+
+  // 2. ACP_TIMEOUT includes the timed-out ACP RPC method name and rounded timeout seconds.
+  const timeoutChild = createFakeAcpChild(app => {
+    app.onRequest(methods.agent.initialize, () => new Promise(() => {}))
+  }, { stderrChunks: ['handshake slow warning\n'] })
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const startPromise = AcpProcess.start({
+      runtime: { resolveExecutable: async bin => bin, spawn: () => timeoutChild },
+      config: resolveConfig({}),
+      cwd: '/repo',
+      onUpdate() {},
+      onPermission: () => ({ outcome: { outcome: 'cancelled' } }),
+      onExit() {},
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(60_000)
+    await assert.rejects(
+      () => startPromise,
+      error => (
+        error.code === 'ACP_TIMEOUT'
+        && /initialize/i.test(error.message)
+        && /after 60s/i.test(error.message)
+        && /stderr:.*handshake slow warning/i.test(error.message)
+      ),
+    )
+  } finally {
+    t.mock.timers.reset()
+  }
+})

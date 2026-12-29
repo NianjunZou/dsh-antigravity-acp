@@ -123,13 +123,17 @@ function createSampleSession(modelIds = ['gemini-4-neon', 'claude-opus-5-5', 'ge
     promptCapabilities: { image: true },
     configOptions: [
       {
+        type: 'select',
         id: 'model',
+        name: 'Model',
         category: 'model',
         currentValue: modelIds[0],
         options: modelIds.map(id => ({ value: id, name: id })),
       },
       {
+        type: 'select',
         id: 'thought_level',
+        name: 'Thinking',
         category: 'thought_level',
         currentValue: 'high',
         options: [
@@ -585,6 +589,261 @@ test('Case 5: incomplete catalog reconnect in streamWithConfig obeys 60s cooldow
     }))
     assert.ok(t4.some(c => c.type === 'text-delta' && c.text === 'proc-3'))
     assert.equal(spawnCount, 3)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('Case 6: early config_option_update before session/new settles is retained without reconnecting', async () => {
+  let spawnCount = 0
+  const agent = {
+    id: 'dsh-early-cfg',
+    session: { id: 'dsh-early-cfg', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+    model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
+  }
+  const storageDomain = createMemoryStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  const modeOnlyConfig = [{
+    id: 'mode',
+    category: 'mode',
+    currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }],
+  }]
+
+  const ctx = createTestCtx({
+    agent,
+    spawnFn: () => {
+      spawnCount += 1
+      return createFakeAcpChild(app => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+          .onRequest(methods.agent.session.new, async ({ client }) => {
+            await client.notify(methods.client.session.update, {
+              sessionId: 'agy-early-1',
+              update: {
+                sessionUpdate: 'config_option_update',
+                configOptions: createSampleSession(['gemini-4-neon']).configOptions,
+              },
+            })
+            return { sessionId: 'agy-early-1', configOptions: modeOnlyConfig }
+          })
+          .onRequest(methods.agent.session.setConfigOption, ({ params }) => ({
+            configOptions: createSampleSession(['gemini-4-neon']).configOptions.map(opt =>
+              opt.id === params.configId ? { ...opt, currentValue: params.value } : opt),
+          }))
+          .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'early-ok' } },
+            })
+            return { stopReason: 'end_turn' }
+          })
+      })
+    },
+  })
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+    modelCatalogWaitMs: 50,
+  })
+  const drain = async iter => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+
+  try {
+    const chunks = await drain(adapter.stream({
+      provider: PROVIDER,
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-early-cfg',
+      messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }],
+    }))
+    assert.ok(chunks.some(c => c.type === 'text-delta' && c.text === 'early-ok'))
+    assert.equal(spawnCount, 1)
+    assert.equal(store.get('dsh-early-cfg')?.agySessionId, 'agy-early-1')
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('Case 7: trailing config_option_update after mode-only session/new unblocks waitForModelCatalog without reconnect', async () => {
+  let spawnCount = 0
+  const agent = {
+    id: 'dsh-trailing-cfg',
+    session: { id: 'dsh-trailing-cfg', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+    model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
+  }
+  const storageDomain = createMemoryStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  const modeOnlyConfig = [{
+    id: 'mode',
+    category: 'mode',
+    currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }],
+  }]
+
+  const ctx = createTestCtx({
+    agent,
+    spawnFn: () => {
+      spawnCount += 1
+      return createFakeAcpChild(app => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+          .onRequest(methods.agent.session.new, ({ client }) => {
+            setTimeout(() => {
+              void client.notify(methods.client.session.update, {
+                sessionId: 'agy-trailing-1',
+                update: {
+                  sessionUpdate: 'config_option_update',
+                  configOptions: createSampleSession(['gemini-4-neon']).configOptions,
+                },
+              }).catch(() => {})
+            }, 30)
+            return { sessionId: 'agy-trailing-1', configOptions: modeOnlyConfig }
+          })
+          .onRequest(methods.agent.session.setConfigOption, ({ params }) => ({
+            configOptions: createSampleSession(['gemini-4-neon']).configOptions.map(opt =>
+              opt.id === params.configId ? { ...opt, currentValue: params.value } : opt),
+          }))
+          .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'trailing-ok' } },
+            })
+            return { stopReason: 'end_turn' }
+          })
+      })
+    },
+  })
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+    modelCatalogWaitMs: 300,
+  })
+  const drain = async iter => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+
+  try {
+    const chunks = await drain(adapter.stream({
+      provider: PROVIDER,
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-trailing-cfg',
+      messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }],
+    }))
+    assert.ok(chunks.some(c => c.type === 'text-delta' && c.text === 'trailing-ok'))
+    assert.equal(spawnCount, 1)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('Case 8: cold-start mode-only session reconnects once automatically and double-empty fails without caching or orphan binding', async () => {
+  let spawnCount = 0
+  let alwaysEmpty = false
+  const spawnedChildren = []
+  const statusUpdates = []
+  const agent = {
+    id: 'dsh-cold-empty',
+    session: { id: 'dsh-cold-empty', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+    model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
+  }
+  const storageDomain = createMemoryStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  const modeOnlyConfig = [{
+    id: 'mode',
+    category: 'mode',
+    currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }],
+  }]
+
+  const ctx = createTestCtx({
+    agent,
+    spawnFn: () => {
+      spawnCount += 1
+      const empty = alwaysEmpty || spawnCount === 1
+      const child = createFakeAcpChild(app => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+          .onRequest(methods.agent.session.new, () => (
+            empty
+              ? { sessionId: `agy-empty-${spawnCount}`, configOptions: modeOnlyConfig }
+              : { ...createSampleSession(['gemini-4-neon']), sessionId: `agy-full-${spawnCount}` }
+          ))
+          .onRequest(methods.agent.session.setConfigOption, ({ params }) => ({
+            configOptions: createSampleSession(['gemini-4-neon']).configOptions.map(opt =>
+              opt.id === params.configId ? { ...opt, currentValue: params.value } : opt),
+          }))
+          .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered-cold' } },
+            })
+            return { stopReason: 'end_turn' }
+          })
+      })
+      spawnedChildren.push(child)
+      return child
+    },
+  })
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+    modelCatalogWaitMs: 35,
+    statusService: { update: (_id, patch) => statusUpdates.push(patch) },
+  })
+  const drain = async iter => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+
+  try {
+    // 1. Cold-start empty -> auto-evict + 1x reconnect -> succeeds transparently!
+    const chunks = await drain(adapter.stream({
+      provider: PROVIDER,
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-cold-empty',
+      messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }],
+    }))
+    assert.ok(chunks.some(c => c.type === 'text-delta' && c.text === 'recovered-cold'))
+    assert.equal(spawnCount, 2)
+    assert.equal(spawnedChildren[0].terminated, true)
+    assert.ok(statusUpdates.some(patch => patch.phase === 'reconnecting'))
+    assert.equal(store.get('dsh-cold-empty')?.agySessionId, 'agy-full-2')
+
+    // 2. Double empty catalog on a fresh session -> ACP_MODEL_UNAVAILABLE, no cached session, no orphan binding.
+    alwaysEmpty = true
+    spawnCount = 0
+    spawnedChildren.length = 0
+    const agent2 = {
+      id: 'dsh-double-empty',
+      session: { id: 'dsh-double-empty', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+      model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
+    }
+    ctx.agents = {
+      get: id => (id === 'dsh-double-empty' ? agent2 : id === 'dsh-cold-empty' ? agent : undefined),
+      list: () => [agent, agent2],
+    }
+    await assert.rejects(
+      () => drain(adapter.stream({
+        provider: PROVIDER,
+        model: 'gemini-4-neon',
+        sessionId: 'dsh-double-empty',
+        messages: [{ id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }],
+      })),
+      error => error.code === 'ACP_MODEL_UNAVAILABLE' && /without a model catalog/i.test(error.message),
+    )
+    assert.equal(spawnCount, 2)
+    assert.equal(spawnedChildren.every(c => c.terminated), true)
+    assert.equal(adapter.sessions.has('dsh-double-empty'), false)
+    assert.equal(store.get('dsh-double-empty'), undefined)
   } finally {
     await adapter.dispose()
     await store.close()

@@ -4,10 +4,11 @@ import {
   DEFAULT_CANCEL_WAIT_MS,
   DEFAULT_CLOSE_SESSION_TIMEOUT_MS,
   DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
+  DEFAULT_MODEL_CATALOG_WAIT_MS,
   DEFAULT_STALL_TIMEOUT_MS,
   DEFAULT_TOOL_STALL_TIMEOUT_MS,
 } from './config.js'
-import { AntigravityError, isAuthRequired } from './errors.js'
+import { AntigravityError, formatAcpDiagnosticSuffix, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
 import { ToolActivityTracker } from './tool-activity.js'
 import { commandsSnapshot, planSnapshot } from './acp-snapshots.js'
@@ -67,6 +68,7 @@ export function isSubstantiveTurnUpdate(update) {
 /** One persistent agy session bound to a native DSH Session. */
 export class NativeAcpSession {
   #wakeTurn
+  #catalogWaiters = new Set()
 
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd, additionalDirectories = [],
@@ -123,6 +125,7 @@ export class NativeAcpSession {
     this.closeSessionTimeoutMs = closeSessionTimeoutMs
     this.now = now
     this.inTurn = false
+    this.compactingInProgress = false
     this.lastUsage = undefined
     this.disconnected = undefined
     this.activeUpdate = undefined
@@ -143,6 +146,49 @@ export class NativeAcpSession {
 
   get currentModel() {
     return this.configOptions.find(option => option.id === 'model')?.currentValue
+  }
+
+  hasModelCatalog() {
+    const option = this.configOptions.find(candidate => candidate.id === 'model')
+    return optionValues(option).length > 0
+  }
+
+  #resolveCatalogWaiters(value) {
+    if (!this.#catalogWaiters.size) return
+    for (const resolve of [...this.#catalogWaiters]) resolve(value)
+    this.#catalogWaiters.clear()
+  }
+
+  waitForModelCatalog(timeoutMs = DEFAULT_MODEL_CATALOG_WAIT_MS, signal) {
+    if (this.hasModelCatalog()) return Promise.resolve(true)
+    if (this.disconnected || !this.process || !(timeoutMs > 0) || signal?.aborted) {
+      return Promise.resolve(false)
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let timer
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.#catalogWaiters.delete(onResolve)
+        if (signal) signal.removeEventListener('abort', onAbort)
+      }
+      const onResolve = value => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(Boolean(value))
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.'))
+      }
+      timer = setTimeout(() => onResolve(false), timeoutMs)
+      timer.unref?.()
+      this.#catalogWaiters.add(onResolve)
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   #reportToolActivity(snapshot) {
@@ -262,6 +308,7 @@ export class NativeAcpSession {
     let proc
     let replaying = false
     let replayedConfigOptions
+    let earlyConfigOptions
     let earlyCommandsUpdate
     try {
       proc = await AcpProcess.start({
@@ -279,7 +326,12 @@ export class NativeAcpSession {
             }
             return
           }
-          if (!session && params?.update?.sessionUpdate === 'available_commands_update') earlyCommandsUpdate = params
+          if (!session) {
+            if (params?.update?.sessionUpdate === 'available_commands_update') earlyCommandsUpdate = params
+            if (params?.update?.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
+              earlyConfigOptions = params.update.configOptions
+            }
+          }
           session?.handleUpdate(params)
         },
         onPermission: (params, rpcSignal) =>
@@ -345,6 +397,17 @@ export class NativeAcpSession {
       } else {
         response = await proc.newSession(cwd, mcpServers, signal, additionalDirectories, sessionOptions)
       }
+      if (Array.isArray(earlyConfigOptions) && earlyConfigOptions.length > 0) {
+        const responseHasModels = Array.isArray(response?.configOptions)
+          && optionValues(response.configOptions.find(option => option.id === 'model')).length > 0
+        const earlyHasModels = optionValues(earlyConfigOptions.find(option => option.id === 'model')).length > 0
+        if (!responseHasModels && (earlyHasModels || !Array.isArray(response?.configOptions) || response.configOptions.length === 0)) {
+          response = {
+            ...(response && typeof response === 'object' ? response : {}),
+            configOptions: earlyConfigOptions,
+          }
+        }
+      }
       session = new NativeAcpSession({
         runtime,
         config,
@@ -387,6 +450,7 @@ export class NativeAcpSession {
 
   handleDisconnect(error = new Error('Antigravity disconnected')) {
     this.disconnected ??= error
+    this.#resolveCatalogWaiters(false)
     this.#wakeTurn?.()
   }
 
@@ -401,6 +465,7 @@ export class NativeAcpSession {
           this.currentModeId = modeOption.currentValue
         }
       }
+      if (this.hasModelCatalog()) this.#resolveCatalogWaiters(true)
     }
     if (params.update?.sessionUpdate === 'available_commands_update') this.#observeCommands(params.update)
     if (this.replaying) return
@@ -431,10 +496,13 @@ export class NativeAcpSession {
     if (params.update?.sessionUpdate === 'compaction_update') {
       const status = params.update.status
       if (status === 'in_progress') {
+        this.compactingInProgress = true
         this.onStatusUpdate?.({ phase: 'compacting', activeTool: null })
       } else if (status === 'completed') {
+        this.compactingInProgress = false
         this.onStatusUpdate?.({ phase: this.inTurn ? 'running' : 'idle', compacted: true })
       } else if (status === 'failed' || status === 'cancelled') {
+        this.compactingInProgress = false
         this.onStatusUpdate?.({ phase: this.inTurn ? 'running' : 'idle' })
       }
     }
@@ -520,8 +588,28 @@ export class NativeAcpSession {
   async applySelection(model, effort, modeId) {
     if (model) {
       const option = this.configOptions.find(candidate => candidate.id === 'model')
-      if (!option || !optionValues(option).includes(model)) {
-        const error = new AntigravityError('ACP_MODEL_UNAVAILABLE', `Antigravity model is unavailable: ${model}`)
+      const values = optionValues(option)
+      if (values.length === 0) {
+        const suffix = formatAcpDiagnosticSuffix({
+          stderrTail: this.process?.stderrTail ?? '',
+          exitCode: this.process?.exitInfo?.exitCode,
+          exitSignal: this.process?.exitInfo?.signal,
+        })
+        const error = new AntigravityError(
+          'ACP_MODEL_UNAVAILABLE',
+          `Antigravity started without a model catalog (cold start or upstream timeout). Retry in a moment.${suffix}`,
+        )
+        error.incompleteCatalog = true
+        error.zeroActivity = true
+        throw error
+      }
+      if (!values.includes(model)) {
+        const suffix = formatAcpDiagnosticSuffix({
+          stderrTail: this.process?.stderrTail ?? '',
+          exitCode: this.process?.exitInfo?.exitCode,
+          exitSignal: this.process?.exitInfo?.signal,
+        })
+        const error = new AntigravityError('ACP_MODEL_UNAVAILABLE', `Antigravity model is unavailable: ${model}${suffix}`)
         error.zeroActivity = false
         throw error
       }
@@ -616,27 +704,42 @@ export class NativeAcpSession {
       if (watchdogError) return
       const cur = this.now()
       const paused = this.pendingPermissions > 0 || this.pendingElicitations > 0 || this.bridges.some(bridge => (bridge.activeCallCount ?? 0) > 0)
-      const effectiveStallMs = hasActiveTools?.()
+      const extendedActive = Boolean(hasActiveTools?.() || this.compactingInProgress)
+      const effectiveStallMs = extendedActive
         ? Math.max(stallTimeoutMs, Math.min(DEFAULT_TOOL_STALL_TIMEOUT_MS, stallTimeoutMs * 5))
         : stallTimeoutMs
       if (paused) {
         firstActivityDeadline += Math.max(0, cur - lastTick)
         this.lastActivityAt = cur
       } else if (!this.receivedAnyActivity && cur >= firstActivityDeadline) {
+        const stderrTail = this.process?.stderrTail ?? ''
+        const suffix = formatAcpDiagnosticSuffix({
+          stderrTail,
+          exitCode: this.process?.exitInfo?.exitCode,
+          exitSignal: this.process?.exitInfo?.signal,
+        })
+        const seconds = Math.max(1, Math.round(firstActivityTimeoutMs / 1000))
         watchdogError = new AntigravityError(
           'ACP_STALL_TIMEOUT',
-          'Antigravity did not respond in time. The stalled process was terminated cleanly; you can retry.',
+          `Antigravity did not respond within ${seconds}s. The stalled process was terminated cleanly; you can retry.${suffix}`,
         )
         watchdogError.zeroActivity = !this.hasSideEffects
-        watchdogError.stderrTail = this.process?.stderrTail ?? ''
+        watchdogError.stderrTail = stderrTail
         turnController.abort(watchdogError)
       } else if (this.receivedAnyActivity && cur - this.lastActivityAt >= effectiveStallMs) {
+        const stderrTail = this.process?.stderrTail ?? ''
+        const suffix = formatAcpDiagnosticSuffix({
+          stderrTail,
+          exitCode: this.process?.exitInfo?.exitCode,
+          exitSignal: this.process?.exitInfo?.signal,
+        })
+        const seconds = Math.max(1, Math.round(effectiveStallMs / 1000))
         watchdogError = new AntigravityError(
           'ACP_STALL_TIMEOUT',
-          'Antigravity stalled during generation. The stalled process was terminated cleanly; you can retry.',
+          `Antigravity stalled during generation (${seconds}s without activity). The stalled process was terminated cleanly; you can retry.${suffix}`,
         )
         watchdogError.zeroActivity = false
-        watchdogError.stderrTail = this.process?.stderrTail ?? ''
+        watchdogError.stderrTail = stderrTail
         turnController.abort(watchdogError)
       }
       lastTick = cur
@@ -725,6 +828,7 @@ export class NativeAcpSession {
     this.promptSignal = effectiveSignal
     this.permissionDenied = false
     if (resetPlan) this.activePlanId = undefined
+    this.compactingInProgress = false
     this.inTurn = true
     this.onStatusUpdate?.({
       phase,
@@ -755,6 +859,7 @@ export class NativeAcpSession {
     turn.effectiveSignal.removeEventListener('abort', turn.wakeUp)
     if (this.#wakeTurn === turn.wakeUp) this.#wakeTurn = undefined
     this.inTurn = false
+    this.compactingInProgress = false
     this.activeUpdate = undefined
     this.promptSignal = undefined
     this.onStatusUpdate?.({
@@ -1069,6 +1174,7 @@ export class NativeAcpSession {
   }
 
   async close() {
+    this.#resolveCatalogWaiters(false)
     const proc = this.process
     this.process = undefined
     if (proc && !this.disconnected && this.sessionId && proc.supportsSessionClose && typeof proc.closeSession === 'function') {
@@ -1081,6 +1187,7 @@ export class NativeAcpSession {
   }
 
   async forceClose() {
+    this.#resolveCatalogWaiters(false)
     const proc = this.process
     this.process = undefined
     await Promise.allSettled([

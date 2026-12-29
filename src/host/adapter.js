@@ -13,6 +13,7 @@ import {
   DEFAULT_CANCEL_WAIT_MS,
   DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
   DEFAULT_FORCE_EXIT_WAIT_MS,
+  DEFAULT_MODEL_CATALOG_WAIT_MS,
   DEFAULT_SLEEP_CHECK_INTERVAL_MS,
   DEFAULT_SLEEP_DRIFT_THRESHOLD_MS,
   DEFAULT_STALL_TIMEOUT_MS,
@@ -174,6 +175,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.firstActivityTimeoutMs = options.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS
     this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
     this.cancelWaitMs = options.cancelWaitMs ?? DEFAULT_CANCEL_WAIT_MS
+    this.modelCatalogWaitMs = options.modelCatalogWaitMs ?? DEFAULT_MODEL_CATALOG_WAIT_MS
     this.disposeController = new AbortController()
     this.disposed = false
     this.tasks = new Set()
@@ -887,6 +889,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   }
 
   async #acquirePromptSession({ sessionId, agent, cwd, binding, effectiveConfig, generation, signal, model, forkSource, wasReused }) {
+    const evictBrokenSession = async target => {
+      await (target?.forceClose?.() ?? target?.close?.())
+      if (this.sessions.get(sessionId) === target) {
+        this.sessions.delete(sessionId)
+        this.sessionMeta.delete(sessionId)
+      }
+    }
+
     let reused = wasReused
     let session = await this.acquireSession({
       sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal,
@@ -894,23 +904,63 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
     })
     this.assertGeneration(generation)
-    if (reused && model) {
+    if (model) {
+      const supportsModelCatalogProbe = typeof session.hasModelCatalog === 'function'
+      if (supportsModelCatalogProbe && !session.hasModelCatalog()) {
+        await session.waitForModelCatalog?.(this.modelCatalogWaitMs, signal)
+        this.assertGeneration(generation)
+      }
       const modelOption = session.configOptions?.find(option => option.id === 'model')
-      const hasRequestedModel = Boolean(modelOption && optionValues(modelOption).includes(model))
-      const lastReconnectAt = this.incompleteReconnectBySession.get(sessionId)
-      const cooldownElapsed = lastReconnectAt === undefined
-        || (this.now() - lastReconnectAt) >= this.incompleteReconnectCooldownMs
-      if (!hasRequestedModel && cooldownElapsed) {
-        this.incompleteReconnectBySession.set(sessionId, this.now())
-        await (session.forceClose?.() ?? session.close?.())
-        if (this.sessions.get(sessionId) === session) {
-          this.sessions.delete(sessionId)
-          this.sessionMeta.delete(sessionId)
-        }
+      const values = optionValues(modelOption)
+      if (supportsModelCatalogProbe && values.length === 0) {
+        this.ctx.logger?.warn?.('antigravity-acp: agy session returned an empty model catalog; reconnecting once')
+        this.statusService?.update?.(sessionId, { phase: 'reconnecting', activeTool: null, lastErrorCode: null })
+        await evictBrokenSession(session)
         session = undefined
         reused = false
-        session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal, model })
+        session = await this.acquireSession({
+          sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal, model,
+          ...(forkSource ? { forkFromSessionId: forkSource.binding.agySessionId } : {}),
+        })
         this.assertGeneration(generation)
+        if (typeof session.hasModelCatalog === 'function' && !session.hasModelCatalog()) {
+          await session.waitForModelCatalog?.(this.modelCatalogWaitMs, signal)
+          this.assertGeneration(generation)
+        }
+        const retryValues = optionValues(session.configOptions?.find(option => option.id === 'model'))
+        if (retryValues.length === 0) {
+          const stderrTail = session.process?.stderrTail ?? ''
+          const exitInfo = session.process?.exitInfo
+          await evictBrokenSession(session)
+          this.statusService?.update?.(sessionId, {
+            phase: 'idle',
+            activeTool: null,
+            startedAt: null,
+            lastErrorCode: 'ACP_MODEL_UNAVAILABLE',
+            delivery: 'not-delivered',
+          })
+          const suffix = formatAcpDiagnosticSuffix({
+            stderrTail,
+            exitCode: exitInfo?.exitCode,
+            exitSignal: exitInfo?.signal,
+          })
+          throw failure(
+            `Antigravity started without a model catalog (cold start or upstream timeout). Retry in a moment.${suffix}`,
+            'ACP_MODEL_UNAVAILABLE',
+          )
+        }
+      } else if (reused && !values.includes(model)) {
+        const lastReconnectAt = this.incompleteReconnectBySession.get(sessionId)
+        const cooldownElapsed = lastReconnectAt === undefined
+          || (this.now() - lastReconnectAt) >= this.incompleteReconnectCooldownMs
+        if (cooldownElapsed) {
+          this.incompleteReconnectBySession.set(sessionId, this.now())
+          await evictBrokenSession(session)
+          session = undefined
+          reused = false
+          session = await this.acquireSession({ sessionId, agent, cwd, binding, config: effectiveConfig, generation, signal, model })
+          this.assertGeneration(generation)
+        }
       }
     }
     return { session, wasReused: reused }

@@ -7,7 +7,7 @@ import {
   DEFAULT_STOP_GRACE_MS,
   resolveBinaryPath,
 } from './config.js'
-import { AntigravityError } from './errors.js'
+import { AntigravityError, formatAcpDiagnosticSuffix } from './errors.js'
 
 const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
 export const MAX_STDERR_TAIL_BYTES = 8192
@@ -72,15 +72,55 @@ export function acpArguments(config) {
   return args
 }
 
+function hasActiveProxyEnv(baseEnv) {
+  if (!baseEnv || typeof baseEnv !== 'object') return false
+  return PROXY_ENV_KEYS.some(key => typeof baseEnv[key] === 'string' && baseEnv[key].trim().length > 0)
+}
+
+function ensureLoopbackNoProxy(raw) {
+  const tokens = typeof raw === 'string'
+    ? raw.split(',').map(token => token.trim()).filter(Boolean)
+    : []
+  const seen = new Set(tokens.map(token => token.toLowerCase()))
+  let changed = false
+  if (!seen.has('127.0.0.1')) {
+    tokens.push('127.0.0.1')
+    seen.add('127.0.0.1')
+    changed = true
+  }
+  if (!seen.has('localhost')) {
+    tokens.push('localhost')
+    seen.add('localhost')
+    changed = true
+  }
+  return { changed, value: tokens.join(',') }
+}
+
 /**
  * Build subprocess environment overrides when `stripHostProxyEnv` is enabled
- * (e.g. Clash TUN environments where leftover Electron proxy vars break API routing).
+ * (e.g. Clash TUN environments where leftover Electron proxy vars break API routing),
+ * or ensure loopback hosts (`127.0.0.1`, `localhost`) bypass host proxy vars so
+ * loopback MCP bridge calls stay local.
  */
 export function buildSubprocessEnv(config, baseEnv = process.env) {
-  if (!config?.stripHostProxyEnv) return undefined
-  const env = { ...baseEnv }
-  for (const key of PROXY_ENV_KEYS) delete env[key]
-  return env
+  if (config?.stripHostProxyEnv) {
+    const env = { ...baseEnv }
+    for (const key of PROXY_ENV_KEYS) delete env[key]
+    return env
+  }
+  if (!hasActiveProxyEnv(baseEnv)) return undefined
+  const rawUpper = typeof baseEnv.NO_PROXY === 'string' ? baseEnv.NO_PROXY : undefined
+  const rawLower = typeof baseEnv.no_proxy === 'string' ? baseEnv.no_proxy : undefined
+  const mergedUpper = ensureLoopbackNoProxy(rawUpper ?? rawLower ?? '')
+  const mergedLower = ensureLoopbackNoProxy(rawLower ?? rawUpper ?? '')
+  const upperAlreadyOk = rawUpper !== undefined && !mergedUpper.changed
+  const lowerAlreadyOk = rawLower !== undefined && !mergedLower.changed
+  if (upperAlreadyOk && lowerAlreadyOk) return undefined
+  return {
+    ...baseEnv,
+    NO_PROXY: mergedUpper.value,
+    no_proxy: mergedLower.value,
+  }
 }
 
 /** One agy acp subprocess and its single ACP connection. */
@@ -334,7 +374,15 @@ export class AcpProcess {
     let onAbort
     const interruption = new Promise((_, reject) => {
       if (timeoutMs) {
-        timer = setTimeout(() => reject(new AntigravityError('ACP_TIMEOUT', 'The Antigravity operation timed out.')), timeoutMs)
+        timer = setTimeout(() => {
+          const seconds = Math.max(1, Math.round(timeoutMs / 1000))
+          const suffix = formatAcpDiagnosticSuffix({
+            stderrTail: this.stderrTail,
+            exitCode: this.#exitInfo?.exitCode,
+            exitSignal: this.#exitInfo?.signal,
+          })
+          reject(new AntigravityError('ACP_TIMEOUT', `The Antigravity ${method} operation timed out after ${seconds}s.${suffix}`))
+        }, timeoutMs)
       }
       if (signal) {
         onAbort = () => reject(new AntigravityError('ACP_CANCELLED', 'The Antigravity operation was cancelled.'))
