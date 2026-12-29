@@ -1,6 +1,6 @@
 {
   "name": "@pianner/dsh-antigravity-acp",
-  "version": "0.4.0-rc.1.3",
+  "version": "0.4.0-rc.1.4",
   "private": false,
   "description": "把本机已登录的 Google Antigravity CLI（agy acp）接入 DeepSeek Harness：原生工具与全模型热切、权限与会话级沙箱、配额与真实用量、Timeline 联动及单会话诊断。",
   "icon": "./icon.svg",

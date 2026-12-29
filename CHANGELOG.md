@@ -6,7 +6,12 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 ## [Unreleased]
 
+## [0.4.0-rc.1.4] - 2026-12-29
+
 ### Added
+- **可选 `webSearchDrivers` 联网搜索驱动（联动 `dsh-web-tools >= 0.24.0`）**：新增 `src/host/web-search-driver.js`，通过 `ctx.inject(['webSearchDrivers'], ...)` 可选注册 `antigravity-acp` 搜索驱动；仅在 `dsh-web-tools` 辅助联网搜索或能力探测调用时，在 `os.tmpdir()` 下拉起独立临时只读 `agy acp` 进程（强制 `sandbox: false` 兼容 `agy 1.6.5` 执行器初始化、`dangerouslySkipPermissions: false`、无 MCP 桥），权限回调仅放行 `search` / `fetch` 类工具并明确拒绝文件写入与命令执行，强制校验真实触发 `search_web` 且返回至少 1 条 HTTP(S) 引用 URL 后立即回收会话与子进程。
+
+### Earlier Added
 - **会话级 `agy` 终端沙箱与精细 UI 布局**：设置页收敛至仅保留 `stripHostProxyEnv`；输入框左侧新增会话级 `沙箱` 芯片（空闲时可按会话切换且不丢上下文）；配额图标改为闪电并带三段预警色；底栏精简为 7 态胶囊与 340px Bento 双指标卡面板；插件默认隐藏 `Antigravity 命令` 启动卡片（仅同步原生 `/` 补全菜单）。
 - **跨家族切模发送前锁定（`ModelFamilyLockDock`）**：切换跨家族模型（ACP ↔ DSH 原生）时，通过 `ctx.conversation.blocks` 在发送前直接锁定输入并保留模型选择器与「切回原模型」一键恢复按钮。
 - **跨会话全量可观测与桥接审计（无需修改 DSH 本体）**：新增终态全量 `plugin:antigravity-acp/tool-detail`（≤ `32 KiB`，脱敏保留 `rawInput` / `rawOutput` / `diff` / `locations`）与 `plugin:antigravity-acp/bridge-call`（≤ `16 KiB`，审计 `dsh_tools` / `dsh_subagents` 调用）；新增共享 `redact.js` 脱敏工具；注册同 workspace 鉴权的只读工具 `antigravity_session_list`、`antigravity_session_trace`、`antigravity_tool_call_read`，并增强 `/diagnostics?includeTrace=1`。

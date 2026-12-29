@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-contracts
 title: '外部契约真源（DSH ^0.4.0-rc.1 & Antigravity ACP 1.6.5）'
 status: active
-version: 0.4.0-rc.1.3
+version: 0.4.0-rc.1.4
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-29
@@ -67,6 +67,10 @@ updated: 2026-12-29
 - 公开槽位：`conversation.composer.dock`、`conversation.input.right`、`conversation.chat.assistant-actions`、`conversation.chat.node`（keyed，只允许自有新 key）、`shell.overlay`、`plugins.bundle.config`（keyed by `'@pianner/dsh-antigravity-acp'`，仅在插件详情页展示，不再挤占全局 `settings.section`）。
 - 可选时间线交错投影：`conversation.view`（`id === 'chat'`）与 `conversation.chat.flow` 仅在宿主提供 `slots.entries` / `entriesOfSlot` / `subscribe` 与 `uiConversation.views` 时条件包装，将自有 `antigravity-tool-activity` 节点按 `contentIndex` 穿插到 `assistant-step` 的分段思考/正文之间；缺失或异常时自动 fail-open 回退到原生渲染。
 - 浮层优先使用槽位标准属性 `useDocumentPortal()`；样式仅使用 `--dsw-alias-*` 主题令牌；文案统一经 `ctx.locale` 注册。
+
+### 1.7 可选 `webSearchDrivers` 联网搜索驱动（`dsh-web-tools >= 0.24.0`）
+- **可选注入**：Host 不把 `webSearchDrivers` 放入根 `inject` 数组，而是经 `ctx.inject(['webSearchDrivers'], ...)` 按需注册 `[PROVIDER]` 驱动，无 `dsh-web-tools` 时零影响。
+- **只读与进程生命周期边界**：仅允许在 localhost 部署调用；每次 `search()` 在 `os.tmpdir()` 拉起独立临时 `AcpProcess`（强制 `sandbox: false` 以兼容 `agy 1.6.5` 执行器初始化、`dangerouslySkipPermissions: false`、零 MCP 桥、无 `elicitation`），`onPermission` 仅放行只读搜索/抓取工具（`search` / `fetch` / `search_web`）并拒绝写入/命令执行，必须实际执行搜索工具并产出 ≥1 条 HTTP(S) 引用 URL 才视为成功，结束或中止后在 `finally` 中 `closeSession` + `dispose`/`forceTerminate`。
 
 ---
 

@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-design
 title: '@pianner/dsh-antigravity-acp 系统设计文档'
 status: active
-version: 0.4.0-rc.1.3
+version: 0.4.0-rc.1.4
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.0-rc.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-29
@@ -29,7 +29,7 @@ DeepSeek Harness（DSH）的主对话运行时以无状态模型流接口 `LlmAd
 
 ### 1.2 非目标（Non-Goals）
 - **NG1 — 不做通用多 Agent 接入平台**：仅专精 `agy acp`，不适配 Codex / Claude Code / Devin / CodeBuddy / OpenCode，不自建半 GB 级的独立 SQLite 旁路审计库。
-- **NG2 — 不做 MCP 工具停泊续轮或反代**：不架空 `agy` 原生工具，不提取/托管 OAuth 令牌，不做多账号号池轮换，不承接宿主非对话后台 `utility()` 请求。
+- **NG2 — 不做 MCP 工具停泊续轮或反代**：不架空 `agy` 原生工具，不提取/托管 OAuth 令牌，不做多账号号池轮换，`LlmAdapter.stream` 不承接宿主非对话后台 `utility()` 请求，仅在可选 `webSearchDrivers` 服务触发时拉起独立临时只读进程 `web-search-driver.js`（`sandbox: false`、`dangerouslySkipPermissions: false` + 严格只读 `onPermission` 白名单）执行单次搜索并立即销毁进程。
 - **NG3 — 不替换 DSH 全局运行时插槽**：不注册全局 `AgentFactory`，不使用已弃用的 `agent/request`，不覆盖原生 `tool-call` / `usage` / `conversation.input.model.label` / 审批卡片。
 - **NG4 — 不桥接 DSH Agent Teams 任务板**：不暴露 `team_task_*` 或原生 `subagent` / `subagent_fork` 给 `agy`；会话内多智能体编排由 `agy` 原生 Orchestrator（`invoke_subagent`）承担，跨家族委派由单一 `dsh_subagents` 桥承担。
 - **NG5 — 不支持非本机远端宿主部署**：进程拉起、回环 MCP 桥与诊断/配额路由严格限定在 localhost 环境。
