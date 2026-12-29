@@ -69,8 +69,13 @@ export class CatalogManager {
     this.inputModalitiesFor = inputModalitiesFor
 
     this.discoveredContextWindows = new Map()
+    this.catalogRetryTimer = undefined
+    this.catalogRetryPending = false
     const persistedCatalog = store?.getCatalogCache?.()
-    if (persistedCatalog?.models) {
+    // An agy cold start can answer session/new before its model catalog is
+    // ready (configOptions carries only `mode`). Never hydrate such an empty
+    // record: it would keep the provider model-less until the fresh TTL ends.
+    if (Array.isArray(persistedCatalog?.models) && persistedCatalog.models.length > 0) {
       this.catalog = {
         models: persistedCatalog.models,
         defaultReasoning: persistedCatalog.defaultReasoning,
@@ -92,7 +97,35 @@ export class CatalogManager {
     this.catalogFetchedAt = undefined
     this.catalogStale = false
     this.discovery = undefined
+    this.clearCatalogRetry()
     this.clearDiscoveredContextWindows()
+  }
+
+  clearCatalogRetry() {
+    if (this.catalogRetryTimer) clearTimeout(this.catalogRetryTimer)
+    this.catalogRetryTimer = undefined
+    this.catalogRetryPending = false
+  }
+
+  #scheduleCatalogRetry() {
+    if (this.catalogRetryPending || this.isDisposed()) return
+    this.catalogRetryPending = true
+    this.catalogRetryTimer = setTimeout(() => {
+      this.catalogRetryTimer = undefined
+      if (this.isDisposed()) return
+      if (this.catalog && this.catalog.models.length > 0) {
+        this.catalogRetryPending = false
+        return
+      }
+      this.#startBackgroundDiscovery(snapshotConfig(this.config))
+        .catch(error => {
+          this.ctx.logger?.warn?.(`antigravity-acp: model catalog retry failed: ${String(error)}`)
+        })
+        .finally(() => {
+          this.catalogRetryPending = false
+        })
+    }, 1500)
+    this.catalogRetryTimer.unref?.()
   }
 
   clearDiscoveredContextWindows() {
@@ -115,7 +148,10 @@ export class CatalogManager {
     if (agent?.session && typeof agent.session.requestContext === 'function' && typeof agent.session.append === 'function') {
       try {
         const previous = agent.session.requestContext()
-        if (previous && previous.provider === PROVIDER && previous.model === model && previous.contextWindow !== size) {
+        if (previous
+          && (previous.provider === PROVIDER || previous.provider === `${PROVIDER}-vision`)
+          && previous.model === model
+          && previous.contextWindow !== size) {
           agent.session.append('request/context', { ...previous, contextWindow: size })
         }
       } catch (error) {
@@ -160,6 +196,19 @@ export class CatalogManager {
   }
 
   #commitCatalog(catalog, { notify = true } = {}) {
+    if (!Array.isArray(catalog?.models) || catalog.models.length === 0) {
+      // Treat an empty discovery as incomplete rather than authoritative:
+      // keep any previously known good catalog, don't refresh its TTL, and
+      // retry once shortly so a cold agy daemon can finish loading models.
+      this.ctx.logger?.warn?.('antigravity-acp: model catalog discovery returned no models; retrying')
+      if (!this.catalog || !Array.isArray(this.catalog.models) || this.catalog.models.length === 0) {
+        this.catalog = undefined
+        this.catalogFetchedAt = undefined
+      }
+      this.catalogStale = true
+      this.#scheduleCatalogRetry()
+      return
+    }
     const prev = this.catalog
     const wasEmpty = !prev
     const wasStale = this.catalogStale

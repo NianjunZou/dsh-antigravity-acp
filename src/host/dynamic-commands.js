@@ -15,23 +15,32 @@ export class AntigravityDynamicCommands {
     this.disposed = false
   }
 
+  #resolveCommandsService(agent) {
+    const rootSvc = this.ctx?.get?.('commands')
+    if (typeof rootSvc?.find === 'function') return rootSvc
+    const agentSvc = agent?.ctx?.get?.('commands')
+    if (typeof agentSvc?.find === 'function') return agentSvc
+    return undefined
+  }
+
   isAvailable(agent) {
     return Boolean(
       !this.disposed
-      && typeof this.ctx?.get?.('commands')?.find === 'function'
+      && this.#resolveCommandsService(agent)
       && typeof agent?.ctx?.inject === 'function',
     )
   }
 
   sync(agent, snapshot) {
     if (!this.isAvailable(agent) || !snapshot || !Array.isArray(snapshot.commands)) return false
-    const commandsService = this.ctx.get('commands')
+    const commandsService = this.#resolveCommandsService(agent)
     const existingEntry = this.agentState.get(agent)
     const ourNames = existingEntry?.names ?? new Set()
 
     const desired = new Map()
     for (const cmd of snapshot.commands) {
-      const name = typeof cmd?.name === 'string' ? cmd.name.trim() : ''
+      const rawName = typeof cmd?.name === 'string' ? cmd.name.trim() : ''
+      const name = rawName.startsWith('/') ? rawName.slice(1).trim() : rawName
       if (!name || !COMMAND_NAME_RE.test(name) || RESERVED_COMMANDS.has(name)) continue
       if (desired.has(name)) continue
       if (!ourNames.has(name)) {
@@ -73,19 +82,23 @@ export class AntigravityDynamicCommands {
     if (desired.size > 0) {
       entry.fiber = agent.ctx.inject(['commands'], scope => {
         for (const cmd of desired.values()) {
-          scope.commands.register({
-            name: cmd.name,
-            description: cmd.description,
-            ...(cmd.input ? { input: cmd.input } : {}),
-            handler: ({ agent: targetAgent, rawInput }) => {
-              const text = rawInput ? `/${cmd.name}${rawInput}` : `/${cmd.name}`
-              targetAgent.steer(createUserMessage({
-                content: [{ type: 'text', text }],
-                source: { kind: 'user' },
-              }))
-              return { kind: 'success', text: `Sent /${cmd.name} to Antigravity.` }
-            },
-          })
+          try {
+            scope.commands.register({
+              name: cmd.name,
+              description: cmd.description,
+              ...(cmd.input ? { input: cmd.input } : {}),
+              handler: ({ agent: targetAgent, rawInput }) => {
+                const text = rawInput ? `/${cmd.name}${rawInput}` : `/${cmd.name}`
+                targetAgent.steer(createUserMessage({
+                  content: [{ type: 'text', text }],
+                  source: { kind: 'user' },
+                }))
+                return { kind: 'success', text: `Sent /${cmd.name} to Antigravity.` }
+              },
+            })
+          } catch (error) {
+            this.ctx?.logger?.warn?.(`antigravity-acp: skipped dynamic command /${cmd.name}: ${String(error)}`)
+          }
         }
       })
     }

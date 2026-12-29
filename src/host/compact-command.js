@@ -1,14 +1,24 @@
 import { bindingExists } from './binding-store.js'
 import { PROVIDER } from './usage-projection.js'
 
+function isAntigravityProvider(provider) {
+  if (typeof provider !== 'string' || !provider) return false
+  const base = provider.endsWith('-vision') ? provider.slice(0, -7) : provider
+  return base === PROVIDER
+}
+
 function isAntigravityAgent(agent, store) {
+  const selectedProvider = agent?.model?.current?.()?.provider
+  if (typeof selectedProvider === 'string' && selectedProvider) {
+    return isAntigravityProvider(selectedProvider)
+  }
   const sessionId = agent?.session?.id ?? agent?.id
   if (bindingExists(store, sessionId)) return true
   const headerProvider = agent?.session?.requestHeader?.()?.config?.provider
-  if (headerProvider) return headerProvider === PROVIDER
-  const selectedProvider = agent?.model?.current?.()?.provider
-  if (selectedProvider) return selectedProvider === PROVIDER
-  return agent?.options?.provider === PROVIDER
+  if (typeof headerProvider === 'string' && headerProvider) {
+    return isAntigravityProvider(headerProvider)
+  }
+  return isAntigravityProvider(agent?.options?.provider)
 }
 
 /**
@@ -47,7 +57,7 @@ export class AntigravityCompactCommand {
     }
 
     for (const agent of this.ctx.agents?.list?.() ?? []) attach(agent)
-    this.ctx.on('agent/created', ({ agent }) => { attach(agent) })
+    this.ctx.on('agent/created', ({ agent }) => { attach(agent) }, { global: true })
     this.ctx.effect(() => () => this.dispose(), 'antigravity-acp: scoped /compact command')
   }
 
@@ -55,14 +65,18 @@ export class AntigravityCompactCommand {
     if (this.disposed) return
     const want = isAntigravityAgent(agent, this.store)
     if (want && !this.fibers.has(agent)) {
-      const fiber = agent.ctx.inject(['commands'], scope => {
-        scope.commands.register({
-          name: 'compact',
-          description: 'Compact the Antigravity ACP conversation history now (/compact [focus])',
-          handler: invocation => this.adapter.compactSession(invocation.agent, invocation.rawInput, invocation.signal),
+      try {
+        const fiber = agent.ctx.inject(['commands'], scope => {
+          scope.commands.register({
+            name: 'compact',
+            description: 'Compact the Antigravity ACP conversation history now (/compact [focus])',
+            handler: invocation => this.adapter.compactSession(invocation.agent, invocation.rawInput, invocation.signal),
+          })
         })
-      })
-      this.fibers.set(agent, fiber)
+        this.fibers.set(agent, fiber)
+      } catch (error) {
+        this.ctx.logger?.warn?.(`antigravity-acp: scoped /compact registration failed: ${String(error)}`)
+      }
     } else if (!want && this.fibers.has(agent)) {
       this.disposeFiber(agent)
     }

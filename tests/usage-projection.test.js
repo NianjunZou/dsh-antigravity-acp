@@ -104,4 +104,35 @@ test('scaleUsageToContextWindow preserves cache hit proportions and feeds dual-c
   )
   assert.equal(view['msg-dual'].totalTokens, 1_815_000, 'projection keeps true cumulative billed usage from first chunk')
   assert.equal(view['msg-dual'].cacheReadTokens, 1_680_000)
+  assert.equal(view['msg-dual'].scaled, true)
+})
+
+test('turn usage projection aggregates multi-step DSH turns including -vision routes without double counting', () => {
+  let state = antigravityTurnUsageProjectionDefinition.init()
+  const step1 = {
+    type: 'assistant/message',
+    data: {
+      turn: 7,
+      step: 1,
+      message: { id: 'msg-7-1', source: { provider: `${PROVIDER}-vision`, model: 'gemini-4-hydrogen' } },
+      stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 1000, cacheReadTokens: 320_000, outputTokens: 4000, totalTokens: 325_000 } } }],
+    },
+  }
+  const step2 = {
+    type: 'assistant/message',
+    data: {
+      turn: 7,
+      step: 2,
+      message: { id: 'msg-7-2', source: { provider: PROVIDER, model: 'gemini-4-hydrogen' } },
+      stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 1500, cacheReadTokens: 321_000, outputTokens: 4500, totalTokens: 327_000 } } }],
+    },
+  }
+  state = antigravityTurnUsageProjectionDefinition.apply(state, step1)
+  state = antigravityTurnUsageProjectionDefinition.apply(state, step2)
+  const view = antigravityTurnUsageProjectionDefinition.wire.view(state)
+  assert.equal(Object.keys(view).length, 1, 'replaces earlier step key with merged turn entry so session totals never double count')
+  assert.equal(view['msg-7-1'], undefined)
+  assert.equal(view['msg-7-2'].totalTokens, 652_000)
+  assert.equal(view['msg-7-2'].cacheReadTokens, 641_000)
+  assert.equal(view['msg-7-2'].scaled, undefined)
 })
