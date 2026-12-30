@@ -227,7 +227,7 @@ test('client presentation helpers format native action labels, shorten home path
     installTimelineInterleaver,
   } = plugin.__testHelpers
 
-  assert.equal(formatMcpToolLabel('mcp_agy-fast_fast_batch_search'), 'agy-fast · batch_search')
+  assert.equal(formatMcpToolLabel('mcp_github_search_issues'), 'github · search_issues')
   assert.equal(formatMcpToolLabel('mcp_dsh_subagents_start_subagent'), 'dsh_subagents · start_subagent')
 
   // Home path shortening works for POSIX and Windows without hardcoding a machine user.
@@ -251,19 +251,19 @@ test('client presentation helpers format native action labels, shorten home path
   }[key] ?? key)
 
   const mcpRow = classifyToolPresentation({
-    name: 'mcp_agy-fast_fast_batch_search',
+    name: 'mcp_github_search_issues',
     inputSummary: posixSample,
   }, zhT)
   assert.deepEqual({ ...mcpRow }, {
     category: 'tool',
     verb: '工具调用',
-    toolName: 'mcp_agy-fast_fast_batch_search',
+    toolName: 'mcp_github_search_issues',
     target: '~/code/repo/a.js',
   })
 
   const mcpTitleRow = classifyToolPresentation({
     kind: 'execute',
-    title: 'MCP Tool cordis_inspect',
+    title: 'MCP Tool code_intel',
   }, zhT)
   assert.equal(mcpTitleRow.category, 'tool')
   assert.equal(mcpTitleRow.verb, '工具调用')

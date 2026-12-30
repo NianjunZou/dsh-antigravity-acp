@@ -22,7 +22,7 @@ export const DEFAULT_ORCHESTRATOR_SUBAGENT_POLICY = 'restrict'
 export const Config = z.object({
   sandbox: z.boolean().default(false).volatile(),
   stripHostProxyEnv: z.boolean().default(false).volatile(),
-  dangerouslySkipPermissions: z.boolean().default(true).volatile(),
+  dangerouslySkipPermissions: z.boolean().default(false).volatile(),
   orchestratorSubagentPolicy: z.union(['restrict', 'dsh-bridge', 'native']).default(DEFAULT_ORCHESTRATOR_SUBAGENT_POLICY).volatile(),
 })
 

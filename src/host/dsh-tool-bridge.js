@@ -62,9 +62,8 @@ export const TOOL_GROUP_MATCHERS = [
   name => name === 'render_ui' || name === 'validate_dsh_ui' || name === 'present',
   name => name.startsWith('timeline_') || name === 'create_goal' || name === 'update_goal' || name === 'get_goal',
   name => name.startsWith('session_') || name.startsWith('antigravity_'),
-  name => name === 'openidea' || name === 'cordis_inspect',
+  name => name === 'code_intel',
   name => name === 'plugin_manager' || name.startsWith('schedule_'),
-  name => name === 'mcp__playwright__load_tools',
 ]
 
 const ALLOWED_SCHEMA_KEYS = new Set([

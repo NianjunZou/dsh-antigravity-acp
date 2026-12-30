@@ -76,7 +76,7 @@ if (hostConfigSource.includes('autoApproveTools')) {
 const acpProcessSource = readFileSync(join(root, 'src/host/acp-process.js'), 'utf8')
 if (acpProcessSource.includes('--dangerously-skip-permissions')
   && !acpProcessSource.includes("if (config.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions')")) {
-  fail('src/host/acp-process.js may pass --dangerously-skip-permissions only when config.dangerouslySkipPermissions is true (default true, explicitly disableable)')
+  fail('src/host/acp-process.js may pass --dangerously-skip-permissions only when config.dangerouslySkipPermissions is true (default false, explicitly opt-in)')
 }
 
 for (const lang of ['en', 'zh']) {

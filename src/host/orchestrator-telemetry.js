@@ -260,7 +260,7 @@ export class OrchestratorTranscriptReader {
         while (offset < stat.size) {
           const { bytesRead } = await handle.read(buf, 0, Math.min(buf.length, stat.size - offset), offset)
           if (bytesRead <= 0) break
-          chunks.push(buf.subarray(0, bytesRead))
+          chunks.push(Buffer.from(buf.subarray(0, bytesRead)))
           offset += bytesRead
         }
         if (chunks.length > 0) {

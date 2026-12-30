@@ -603,3 +603,38 @@ test('client UI helpers render Orchestrator policy chips, dual-track status popo
   assert.match(openUsageText, /Planner \/ Executor 分担/)
   assert.match(openUsageText, /冷预热 x1/)
 })
+
+test('OrchestratorTranscriptReader preserves multi-chunk incremental reads above 64 KiB without overwriting prior slices', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-orch-chunk-'))
+  try {
+    const filePath = join(dir, 'transcript_full.jsonl')
+    const pad = 'x'.repeat(600)
+    const lines = []
+    for (let i = 1; i <= 200; i += 1) {
+      lines.push(JSON.stringify({
+        step_index: i,
+        type: 'PLANNER_RESPONSE',
+        model: i % 2 === 1 ? 'gemini-pro-orchestrator-neon' : 'gemini-flash-worker-agy',
+        input_tokens: 100,
+        cache_read_tokens: 50,
+        output_tokens: 10,
+        note: pad,
+        created_at: `2026-12-30T03:00:${String(i % 60).padStart(2, '0')}Z`,
+      }))
+    }
+    const payload = `${lines.join('\n')}\n`
+    assert.ok(Buffer.byteLength(payload, 'utf8') > 120 * 1024)
+    writeFileSync(filePath, payload, 'utf8')
+
+    const reader = new OrchestratorTranscriptReader({ filePath, enabled: true })
+    const res = await reader.refresh()
+    assert.equal(res.available, true)
+    assert.equal(res.changed, true)
+    assert.equal(reader.roles.planner.steps, 100)
+    assert.equal(reader.roles.executor.steps, 100)
+    assert.equal(reader.roles.planner.uncachedInputTokens, 10_000)
+    assert.equal(reader.roles.executor.cacheReadTokens, 5_000)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

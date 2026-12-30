@@ -551,8 +551,8 @@ window.__ModuleLoader__.load({
       return {
         sandbox: value.sandbox === true,
         stripHostProxyEnv: value.stripHostProxyEnv === true,
-        // Default on: existing installations and new sessions launch agy with --dangerously-skip-permissions unless the user turns it off.
-        dangerouslySkipPermissions: value.dangerouslySkipPermissions !== false,
+        // Default off for external safety; opt in explicitly via cordis.patch.yml or DSH danger-full-access preset.
+        dangerouslySkipPermissions: value.dangerouslySkipPermissions === true,
         orchestratorSubagentPolicy: ORCHESTRATOR_SUBAGENT_POLICIES.includes(rawPolicy) ? rawPolicy : 'restrict',
       }
     }
@@ -3024,7 +3024,6 @@ window.__ModuleLoader__.load({
     function formatMcpToolLabel(name) {
       if (typeof name !== 'string' || !name.startsWith('mcp_')) return name
       const rest = name.slice(4)
-      if (rest.startsWith('agy-fast_fast_')) return `agy-fast · ${rest.slice('agy-fast_fast_'.length)}`
       if (rest.startsWith('dsh_tools_')) return `dsh_tools · ${rest.slice('dsh_tools_'.length)}`
       if (rest.startsWith('dsh_subagents_')) return `dsh_subagents · ${rest.slice('dsh_subagents_'.length)}`
       const idx = rest.indexOf('_')

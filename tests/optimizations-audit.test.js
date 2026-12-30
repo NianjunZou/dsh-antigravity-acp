@@ -122,9 +122,9 @@ test('P0-1: restricted DSH /permission preset overrides default dangerouslySkipP
     }
   }
 
-  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, { statusService, sleepCheckIntervalMs: 0 })
+  const adapter = new AntigravityAcpAdapter(resolveConfig({ dangerouslySkipPermissions: true }), ctx, store, { statusService, sleepCheckIntervalMs: 0 })
   try {
-    // Turn 1 under danger-full-access -> keeps default dangerouslySkipPermissions=true.
+    // Turn 1 under danger-full-access -> keeps explicitly configured dangerouslySkipPermissions=true.
     await drain(adapter.stream({ provider: PROVIDER, model: 'gemini-4-neon', sessionId, messages: [humanMsg('u1', 'hi')] }))
     assert.deepEqual(spawnedConfigs, [true])
     assert.equal(statusService.getSnapshot(sessionId).permissionBypassed, true)
@@ -155,10 +155,10 @@ test('P0-2 & P2-13: dsh_tools blocks enter_worktree, exit_worktree, and overlapp
     { name: 'send_message', description: 'send message', parameters: { type: 'object' } },
     { name: 'wait_agent', description: 'wait agent', parameters: { type: 'object' } },
     { name: 'render_ui', description: 'render ui', parameters: { type: 'object' } },
-    { name: 'openidea', description: 'openidea', parameters: { type: 'object' } },
+    { name: 'code_intel', description: 'code intel', parameters: { type: 'object' } },
   ]
   const { tools } = selectBridgedTools(defs)
-  assert.deepEqual(tools.map(t => t.name), ['openidea', 'render_ui'])
+  assert.deepEqual(tools.map(t => t.name), ['code_intel', 'render_ui'])
 })
 
 test('P0-3: armRecordedStateRecovery persists useRecordedAgyHome across reconnects until cleared', async () => {
