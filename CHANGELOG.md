@@ -6,7 +6,7 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 ## [Unreleased]
 
-## [0.4.0-rc.1.5] - 2026-12-30
+## [0.4.1-alpha.1.1] - 2026-12-30
 
 ### Added
 - **Orchestrator（编排器）深度集成**：
