@@ -41,6 +41,7 @@ export class RuntimeStatusService {
       agyMode: state?.agyMode ?? null,
       accountTier: state?.accountTier ?? null,
       lastNotice: state?.lastNotice ? { ...state.lastNotice } : null,
+      orchestrator: state?.orchestrator ? structuredClone(state.orchestrator) : null,
       updatedAt: state?.updatedAt ?? this.now(),
     }
   }

@@ -601,7 +601,7 @@ test('Adapter injects _meta.antigravity.systemPrompt.append for non-Orchestrator
     assert.match(newParams[0]._meta?.antigravity?.systemPrompt?.append ?? '', /mcp_dsh_subagents_start_subagent/)
     assert.match(newParams[0]._meta?.antigravity?.systemPrompt?.append ?? '', /invoke_subagent/)
 
-    // Turn 2: switching to Orchestrator drops dsh_subagents and omits systemPrompt.append
+    // Turn 2: switching to Orchestrator drops dsh_subagents and injects restrict systemPrompt.append by default
     const history1 = [
       { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
       { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
@@ -614,7 +614,7 @@ test('Adapter injects _meta.antigravity.systemPrompt.append for non-Orchestrator
     })) {}
     assert.equal(resumeParams.length, 1)
     assert.equal(resumeParams[0].mcpServers.some(s => s.name === 'dsh_subagents'), false)
-    assert.equal(resumeParams[0]._meta?.antigravity?.systemPrompt, undefined)
+    assert.match(resumeParams[0]._meta?.antigravity?.systemPrompt?.append ?? '', /DSH Orchestrator Execution Policy/)
 
     // Turn 3: switching back to non-Orchestrator re-mounts dsh_subagents and re-injects systemPrompt.append
     for await (const _chunk of adapter.stream({

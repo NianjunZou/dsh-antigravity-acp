@@ -136,7 +136,7 @@ export function buildCatalogFromSession(session) {
     return {
       id,
       name,
-      description: 'ACP · Native tools',
+      description: isOrchestratorModel(id) ? 'ACP · Planner + Executor' : 'ACP · Native tools',
       ...(reasoning === undefined ? {} : { reasoning }),
     }
   })

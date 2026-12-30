@@ -198,7 +198,7 @@ test('SWR constants and family priority ordering match specification', () => {
       'other-a',
     ],
   )
-  assert.ok(catalog.models.every(m => m.description === 'ACP · Native tools'))
+  assert.ok(catalog.models.every(m => m.description === (/orchestrator/i.test(m.id) ? 'ACP · Planner + Executor' : 'ACP · Native tools')))
 })
 
 test('Case 1: listModels() returns in 0ms from persisted lastGoodCatalog without spawning when fresh', async () => {

@@ -1,13 +1,37 @@
 import { z } from 'zod'
+import { ORCHESTRATOR_TURN_EVENT } from './orchestrator-telemetry.js'
 
 export const PROVIDER = 'antigravity-acp'
 export const ANTIGRAVITY_TURN_USAGE_PROJECTION_KEY = 'antigravityAcpTurnUsage'
 
 const countSchema = z.number().int().nonnegative()
+const percentSchema = z.number().min(0).max(100)
 
 const routeSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
+}).strict()
+
+const orchestratorRoleSchema = z.object({
+  model: z.string().min(1).optional(),
+  steps: countSchema,
+  uncachedInputTokens: countSchema,
+  cacheReadTokens: countSchema,
+  outputTokens: countSchema,
+  coldPrefills: countSchema,
+  lastContextUsed: countSchema.optional(),
+  lastCacheHitPct: percentSchema.optional(),
+  avgCacheHitPct: percentSchema.optional(),
+}).strict()
+
+const orchestratorTurnSchema = z.object({
+  telemetrySource: z.enum(['transcript', 'acp-only']),
+  policy: z.string().min(1).optional(),
+  handoffCount: countSchema,
+  reviewCount: countSchema,
+  nativeSubagentCalls: countSchema,
+  planner: orchestratorRoleSchema.optional(),
+  executor: orchestratorRoleSchema.optional(),
 }).strict()
 
 const turnEntrySchema = z.object({
@@ -19,6 +43,7 @@ const turnEntrySchema = z.object({
   reasoningTokens: countSchema.optional(),
   scaled: z.boolean().optional(),
   route: routeSchema.optional(),
+  orchestrator: orchestratorTurnSchema.optional(),
 }).strict()
 
 const turnMapSchema = z.record(z.string(), turnEntrySchema)
@@ -26,6 +51,7 @@ const turnMapSchema = z.record(z.string(), turnEntrySchema)
 const turnStateSchema = z.object({
   entries: turnMapSchema,
   lastMessageByTurn: z.record(z.string(), z.string()).optional(),
+  pendingOrchestrator: orchestratorTurnSchema.optional(),
   hasEntries: z.boolean(),
 }).strict()
 
@@ -81,12 +107,72 @@ function sumOptional(a, b) {
   return (a ?? 0) + (b ?? 0)
 }
 
+function parseOrchestratorTurn(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const candidate = {
+    telemetrySource: raw.telemetrySource === 'transcript' ? 'transcript' : 'acp-only',
+    ...(typeof raw.policy === 'string' && raw.policy ? { policy: raw.policy } : {}),
+    handoffCount: isCount(raw.handoffCount) ? raw.handoffCount : 0,
+    reviewCount: isCount(raw.reviewCount) ? raw.reviewCount : 0,
+    nativeSubagentCalls: isCount(raw.nativeSubagentCalls) ? raw.nativeSubagentCalls : 0,
+    ...(raw.planner && typeof raw.planner === 'object' ? { planner: raw.planner } : {}),
+    ...(raw.executor && typeof raw.executor === 'object' ? { executor: raw.executor } : {}),
+  }
+  const parsed = orchestratorTurnSchema.safeParse(candidate)
+  return parsed.success ? parsed.data : undefined
+}
+
+function mergeOrchestratorRole(prev, next) {
+  if (!prev) return next
+  if (!next) return prev
+  const uncachedInputTokens = prev.uncachedInputTokens + next.uncachedInputTokens
+  const cacheReadTokens = prev.cacheReadTokens + next.cacheReadTokens
+  const totalPrompt = uncachedInputTokens + cacheReadTokens
+  const avgCacheHitPct = totalPrompt > 0
+    ? Math.round((Math.min(totalPrompt, cacheReadTokens) / totalPrompt) * 1000) / 10
+    : undefined
+  const model = next.model ?? prev.model
+  const lastContextUsed = next.lastContextUsed ?? prev.lastContextUsed
+  const lastCacheHitPct = next.lastCacheHitPct ?? prev.lastCacheHitPct
+  return {
+    ...(model !== undefined ? { model } : {}),
+    steps: prev.steps + next.steps,
+    uncachedInputTokens,
+    cacheReadTokens,
+    outputTokens: prev.outputTokens + next.outputTokens,
+    coldPrefills: prev.coldPrefills + next.coldPrefills,
+    ...(lastContextUsed !== undefined ? { lastContextUsed } : {}),
+    ...(lastCacheHitPct !== undefined ? { lastCacheHitPct } : {}),
+    ...(avgCacheHitPct !== undefined ? { avgCacheHitPct } : {}),
+  }
+}
+
+function mergeOrchestratorBreakdown(prev, next) {
+  if (!prev) return next
+  if (!next) return prev
+  const policy = next.policy ?? prev.policy
+  const planner = mergeOrchestratorRole(prev.planner, next.planner)
+  const executor = mergeOrchestratorRole(prev.executor, next.executor)
+  return {
+    telemetrySource: (prev.telemetrySource === 'transcript' || next.telemetrySource === 'transcript')
+      ? 'transcript'
+      : 'acp-only',
+    ...(policy !== undefined ? { policy } : {}),
+    handoffCount: prev.handoffCount + next.handoffCount,
+    reviewCount: prev.reviewCount + next.reviewCount,
+    nativeSubagentCalls: prev.nativeSubagentCalls + next.nativeSubagentCalls,
+    ...(planner ? { planner } : {}),
+    ...(executor ? { executor } : {}),
+  }
+}
+
 function mergeTurnEntries(prev, next) {
   const cacheReadTokens = sumOptional(prev.cacheReadTokens, next.cacheReadTokens)
   const cacheWriteTokens = sumOptional(prev.cacheWriteTokens, next.cacheWriteTokens)
   const reasoningTokens = sumOptional(prev.reasoningTokens, next.reasoningTokens)
   const scaled = Boolean(prev.scaled || next.scaled)
   const route = next.route ?? prev.route
+  const orchestrator = mergeOrchestratorBreakdown(prev.orchestrator, next.orchestrator)
   return {
     uncachedInputTokens: prev.uncachedInputTokens + next.uncachedInputTokens,
     outputTokens: prev.outputTokens + next.outputTokens,
@@ -96,10 +182,11 @@ function mergeTurnEntries(prev, next) {
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(scaled ? { scaled: true } : {}),
     ...(route !== undefined ? { route } : {}),
+    ...(orchestrator ? { orchestrator } : {}),
   }
 }
 
-function turnEntryFrom(sample, source, scaled) {
+function turnEntryFrom(sample, source, scaled, orchestrator) {
   const knownPrompt = sample.inputTokens
     + (sample.cacheReadTokens ?? 0)
     + (sample.cacheWriteTokens ?? 0)
@@ -120,15 +207,25 @@ function turnEntryFrom(sample, source, scaled) {
     ...(sample.reasoningTokens !== undefined ? { reasoningTokens: sample.reasoningTokens } : {}),
     ...(scaled ? { scaled: true } : {}),
     ...(route !== undefined ? { route } : {}),
+    ...(orchestrator ? { orchestrator } : {}),
   }
 }
 
 export const antigravityTurnUsageProjectionDefinition = {
   key: ANTIGRAVITY_TURN_USAGE_PROJECTION_KEY,
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: turnStateSchema,
   init: () => ({ entries: {}, lastMessageByTurn: {}, hasEntries: false }),
   apply: (state, event) => {
+    if (event.type === ORCHESTRATOR_TURN_EVENT) {
+      const parsed = parseOrchestratorTurn(event.data)
+      if (!parsed) return state
+      const mergedPending = mergeOrchestratorBreakdown(state.pendingOrchestrator, parsed)
+      return {
+        ...state,
+        pendingOrchestrator: mergedPending,
+      }
+    }
     if (event.type !== 'assistant/message') return state
     const message = event.data?.message
     if (!isAntigravityProvider(message?.source?.provider)) return state
@@ -136,7 +233,7 @@ export const antigravityTurnUsageProjectionDefinition = {
     if (typeof messageId !== 'string' || messageId.length === 0) return state
     const billed = billedUsageSample(event)
     if (!billed) return state
-    const entry = turnEntryFrom(billed.usage, message.source, billed.scaled)
+    const entry = turnEntryFrom(billed.usage, message.source, billed.scaled, state.pendingOrchestrator)
     const turn = event.data?.turn
     const hasTurn = typeof turn === 'number' && Number.isSafeInteger(turn) && turn >= 0
     const turnKey = hasTurn ? String(turn) : undefined

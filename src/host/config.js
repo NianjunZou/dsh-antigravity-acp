@@ -16,16 +16,21 @@ export const DEFAULT_SLEEP_CHECK_INTERVAL_MS = 10_000
 export const DEFAULT_SLEEP_DRIFT_THRESHOLD_MS = 25_000
 export const DEFAULT_MAX_PROMPT_BYTES = 180_000
 
+export const ORCHESTRATOR_SUBAGENT_POLICIES = Object.freeze(['restrict', 'dsh-bridge', 'native'])
+export const DEFAULT_ORCHESTRATOR_SUBAGENT_POLICY = 'restrict'
+
 export const Config = z.object({
   sandbox: z.boolean().default(false).volatile(),
   stripHostProxyEnv: z.boolean().default(false).volatile(),
   dangerouslySkipPermissions: z.boolean().default(true).volatile(),
+  orchestratorSubagentPolicy: z.union(['restrict', 'dsh-bridge', 'native']).default(DEFAULT_ORCHESTRATOR_SUBAGENT_POLICY).volatile(),
 })
 
 export const CONFIG_KEYS = [
   'sandbox',
   'stripHostProxyEnv',
   'dangerouslySkipPermissions',
+  'orchestratorSubagentPolicy',
 ]
 
 function read(value) {
@@ -51,7 +56,13 @@ export function parseModelRoute(value) {
   return Object.freeze({ provider: match[1], model: match[2] })
 }
 
-function validateBoolean(key, value) {
+function validateConfigValue(key, value) {
+  if (key === 'orchestratorSubagentPolicy') {
+    if (typeof value !== 'string' || !ORCHESTRATOR_SUBAGENT_POLICIES.includes(value)) {
+      throw new Error(`${key} must be one of: ${ORCHESTRATOR_SUBAGENT_POLICIES.join(', ')}`)
+    }
+    return value
+  }
   if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean`)
   return value
 }
@@ -63,7 +74,16 @@ export function resolveConfig(input = {}) {
   for (const key of CONFIG_KEYS) {
     Object.defineProperty(config, key, {
       enumerable: true,
-      get: () => validateBoolean(key, read(parsed[key])),
+      get: () => {
+        if (hasReferences && key === 'orchestratorSubagentPolicy' && (!(key in parsed) || parsed[key] === undefined)) {
+          return DEFAULT_ORCHESTRATOR_SUBAGENT_POLICY
+        }
+        const raw = read(parsed[key])
+        if (hasReferences && key === 'orchestratorSubagentPolicy' && raw === undefined) {
+          return DEFAULT_ORCHESTRATOR_SUBAGENT_POLICY
+        }
+        return validateConfigValue(key, raw)
+      },
     })
   }
   for (const key of CONFIG_KEYS) void config[key]

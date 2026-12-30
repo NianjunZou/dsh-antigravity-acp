@@ -24,6 +24,9 @@ const MAX_LOCATIONS = 5
 const MAX_PATH_CHARS = 300
 const MAX_EVENT_BYTES = 4096
 const MAX_DIFF_TEXT_BYTES = 512
+const MAX_HANDOFF_SUMMARY_CHARS = 160
+const MAX_HANDOFF_PREVIEW_BYTES = 1600
+const MAX_HANDOFF_REASON_BYTES = 400
 
 const DETAIL_TEXT_BYTES = 4096
 const DETAIL_CONTENT_BYTES = 12 * 1024
@@ -129,6 +132,31 @@ function extractErrorMessage(rawOutput) {
   return undefined
 }
 
+function extractOrchestratorHandoff(rawInput, toolName, contextUsed) {
+  const name = typeof toolName === 'string' ? toolName.trim().toLowerCase() : ''
+  if (name !== 'exit_plan_mode' && name !== 'enter_plan_mode') return undefined
+  const obj = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? rawInput : {}
+  const ctxField = Number.isSafeInteger(contextUsed) && contextUsed >= 0 ? { contextUsed } : {}
+  if (name === 'exit_plan_mode') {
+    const planText = typeof obj.plan === 'string' ? obj.plan.trim() : ''
+    const firstLine = planText
+      ? (planText.split(/\r?\n/).map(line => line.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '')
+      : ''
+    return {
+      direction: 'to-executor',
+      ...(firstLine ? { summary: clipChars(redactSecrets(firstLine), MAX_HANDOFF_SUMMARY_CHARS) } : {}),
+      ...(planText ? { planPreview: clipUtf8(redactSecrets(planText), MAX_HANDOFF_PREVIEW_BYTES), planChars: planText.length } : {}),
+      ...ctxField,
+    }
+  }
+  const reasonText = typeof obj.reason === 'string' ? obj.reason.trim() : ''
+  return {
+    direction: 'to-planner',
+    ...(reasonText ? { reason: clipUtf8(redactSecrets(reasonText), MAX_HANDOFF_REASON_BYTES) } : {}),
+    ...ctxField,
+  }
+}
+
 function normalizeContent(
   content,
   {
@@ -206,7 +234,15 @@ function firstText(content) {
 /** Keep every snapshot bounded even when an adapter sends very large content. */
 function boundSnapshot(snapshot) {
   if (bytesOf(snapshot) <= MAX_EVENT_BYTES) return snapshot
-  const out = { ...snapshot }
+  const out = snapshot.orchestratorHandoff
+    ? { ...snapshot, orchestratorHandoff: { ...snapshot.orchestratorHandoff } }
+    : { ...snapshot }
+  if (out.orchestratorHandoff?.planPreview && bytesOf(out) > MAX_EVENT_BYTES) {
+    out.orchestratorHandoff.planPreview = clipUtf8(out.orchestratorHandoff.planPreview, 512)
+  }
+  if (out.orchestratorHandoff?.planPreview && bytesOf(out) > MAX_EVENT_BYTES) {
+    delete out.orchestratorHandoff.planPreview
+  }
   while (Array.isArray(out.content) && out.content.length > 0 && bytesOf(out) > MAX_EVENT_BYTES) {
     out.content = out.content.slice(0, -1)
   }
@@ -264,7 +300,7 @@ export class ToolActivityTracker {
    * the merge produces a visible change; duplicate/irrelevant updates return
    * undefined. Rich terminal payloads are queued for `drainDetails()`.
    */
-  observe(update, { contentIndex } = {}) {
+  observe(update, { contentIndex, contextUsed } = {}) {
     if (!update || typeof update !== 'object') return undefined
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return undefined
     if (typeof update.toolCallId !== 'string' || !update.toolCallId) return undefined
@@ -332,9 +368,24 @@ export class ToolActivityTracker {
         delete state.inputSummary
         delete detailState.inputSummary
       }
+      const handoff = extractOrchestratorHandoff(update.rawInput, state.name, contextUsed)
+      if (handoff) {
+        state.orchestratorHandoff = handoff
+        detailState.orchestratorHandoff = handoff
+      } else {
+        delete state.orchestratorHandoff
+        delete detailState.orchestratorHandoff
+      }
       const boundedInput = update.rawInput === null ? undefined : boundJsonValue(update.rawInput, DETAIL_INPUT_BYTES)
       if (boundedInput !== undefined) detailState.rawInput = boundedInput
       else delete detailState.rawInput
+    }
+    if (!('rawInput' in update) && (state.name === 'exit_plan_mode' || state.name === 'enter_plan_mode') && !state.orchestratorHandoff) {
+      const handoff = extractOrchestratorHandoff({}, state.name, contextUsed)
+      if (handoff) {
+        state.orchestratorHandoff = handoff
+        detailState.orchestratorHandoff = handoff
+      }
     }
     if ('rawOutput' in update) {
       const outputSummary = summarizeOutput(update.rawOutput)
@@ -467,6 +518,7 @@ export class ToolActivityTracker {
     if (state.locations) snapshot.locations = state.locations
     if (state.exitCode !== undefined) snapshot.exitCode = state.exitCode
     if (state.error) snapshot.error = state.error
+    if (state.orchestratorHandoff) snapshot.orchestratorHandoff = state.orchestratorHandoff
     if (!state.error && state.status === 'failed') {
       const fallback = firstText(state.content)
       if (fallback) snapshot.error = fallback
@@ -515,6 +567,7 @@ export class ToolActivityTracker {
     if (state.locations) snapshot.locations = state.locations
     if (state.exitCode !== undefined) snapshot.exitCode = state.exitCode
     if (state.error) snapshot.error = state.error
+    if (state.orchestratorHandoff) snapshot.orchestratorHandoff = state.orchestratorHandoff
     if (!state.error && state.status === 'failed') {
       const fallback = firstText(state.content)
       if (fallback) snapshot.error = fallback

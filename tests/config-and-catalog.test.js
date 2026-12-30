@@ -4,14 +4,17 @@ import { acpArguments, buildSubprocessEnv, parseAgyVersion } from '../src/host/a
 import { buildCatalogFromSession, resolveTargetEffort } from '../src/host/catalog.js'
 import { CONFIG_KEYS, parseModelRoute, resolveBinaryPath, resolveConfig } from '../src/host/config.js'
 
-test('resolveConfig exposes only the 3 irreducible switches, ignores legacy autoApproveTools, and resolves AGY_PATH', () => {
-  assert.deepEqual(CONFIG_KEYS, ['sandbox', 'stripHostProxyEnv', 'dangerouslySkipPermissions'])
+test('resolveConfig exposes the switches and policy enum, ignores legacy autoApproveTools, and resolves AGY_PATH', () => {
+  assert.deepEqual(CONFIG_KEYS, ['sandbox', 'stripHostProxyEnv', 'dangerouslySkipPermissions', 'orchestratorSubagentPolicy'])
   const cfg = resolveConfig({ autoApproveTools: true, stripHostProxyEnv: true })
   assert.equal('autoApproveTools' in cfg, false)
   assert.equal(cfg.autoApproveTools, undefined)
   assert.equal(cfg.sandbox, false)
   assert.equal(cfg.stripHostProxyEnv, true)
   assert.equal(cfg.dangerouslySkipPermissions, true, 'dangerous mode is on by default')
+  assert.equal(cfg.orchestratorSubagentPolicy, 'restrict')
+  assert.equal(resolveConfig({ orchestratorSubagentPolicy: 'dsh-bridge' }).orchestratorSubagentPolicy, 'dsh-bridge')
+  assert.throws(() => resolveConfig({ orchestratorSubagentPolicy: 'invalid' }))
   assert.equal(resolveConfig({ dangerouslySkipPermissions: false }).dangerouslySkipPermissions, false)
   assert.equal(resolveBinaryPath({}), 'agy')
   assert.equal(resolveBinaryPath({ AGY_PATH: '/opt/bin/agy' }), '/opt/bin/agy')
@@ -115,7 +118,7 @@ test('buildCatalogFromSession maps exact per-model reasoning levels for agy 1.5.
     catalog.models.map(m => m.id),
     ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5', 'gemini-pro-orchestrator-neon', 'custom-alpha'],
   )
-  assert.ok(catalog.models.every(m => m.description === 'ACP · Native tools'))
+  assert.ok(catalog.models.every(m => m.description === (/orchestrator/i.test(m.id) ? 'ACP · Planner + Executor' : 'ACP · Native tools')))
   const byId = Object.fromEntries(catalog.models.map(m => [m.id, m]))
   assert.deepEqual(byId['gemini-4-neon'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh'])
   assert.deepEqual(byId['gemini-4-carbon'].reasoning.efforts.map(e => e.id), ['low', 'medium', 'high'])

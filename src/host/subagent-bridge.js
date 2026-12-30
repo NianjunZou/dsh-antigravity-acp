@@ -185,7 +185,7 @@ function resolveRequestedRoute(input, defaultRoute, agent) {
  * Host-owned loopback HTTP MCP bridge enabling Antigravity sessions to list and
  * delegate tasks to ANY registered DSH model provider/model under host depth limits.
  */
-export async function openSubagentBridge({ ctx, agent, store, sharedRecords, defaultRouteString, agentPreset, onAudit }) {
+export async function openSubagentBridge({ ctx, agent, store, sharedRecords, defaultRouteString, agentPreset, onAudit, includeSystemPrompt = true }) {
   const defaultRoute = parseModelRoute(defaultRouteString)
   const subagents = ctx.get?.('subagents')
   const llm = ctx.get?.('llm')
@@ -386,7 +386,7 @@ export async function openSubagentBridge({ ctx, agent, store, sharedRecords, def
   return {
     mcpServer: mcp.mcpServer,
     eagerMcpServer: true,
-    systemPromptAppend: DSH_SUBAGENT_SYSTEM_PROMPT_APPEND,
+    ...(includeSystemPrompt !== false ? { systemPromptAppend: DSH_SUBAGENT_SYSTEM_PROMPT_APPEND } : {}),
     ownsChild: id => records.has(id),
     get activeCallCount() { return mcp.activeCallCount },
     beginPrompt: mcp.beginPrompt,

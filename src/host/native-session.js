@@ -10,6 +10,7 @@ import {
 } from './config.js'
 import { AntigravityError, detectAgyInBandNotice, formatAcpDiagnosticSuffix, isAuthRequired } from './errors.js'
 import { EventMapper, finishReason } from './event-mapper.js'
+import { OrchestratorPhaseTracker } from './orchestrator-telemetry.js'
 import { ToolActivityTracker } from './tool-activity.js'
 import { commandsSnapshot, planSnapshot } from './acp-snapshots.js'
 import {
@@ -73,7 +74,7 @@ export class NativeAcpSession {
   constructor({
     runtime, config, ctx, agent, approval, session, process, cwd, additionalDirectories = [],
     bridges = [], onContextWindow, onStatusUpdate, onToolActivity, onToolDetail, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
-    onModeChange, onSessionTitle, onNotice, estimateMessage, logger,
+    onModeChange, onSessionTitle, onNotice, onOrchestratorTurn, agyHome, isLocal = true, orchestratorPolicy, estimateMessage, logger,
     firstActivityTimeoutMs = DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
     stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
     cancelWaitMs = DEFAULT_CANCEL_WAIT_MS,
@@ -112,6 +113,17 @@ export class NativeAcpSession {
     this.onModeChange = onModeChange
     this.onSessionTitle = onSessionTitle
     this.onNotice = onNotice
+    this.onOrchestratorTurn = onOrchestratorTurn
+    this.agyHome = agyHome
+    this.isLocal = isLocal !== false
+    this.orchestratorTracker = new OrchestratorPhaseTracker({
+      agyHome: this.agyHome,
+      agySessionId: this.sessionId,
+      policy: orchestratorPolicy ?? config?.orchestratorSubagentPolicy,
+      isLocal: this.isLocal,
+      now,
+    })
+    this.orchestratorTracker.setModel(this.currentModel)
     this.lastCommandsKey = ''
     this.lastPlanKey = ''
     this.lastSessionTitle = ''
@@ -136,10 +148,11 @@ export class NativeAcpSession {
     this.receivedAnyActivity = false
     this.hasSideEffects = false
     this.lastActivityAt = 0
-    if (this.accountTier || this.currentModeId) {
+    if (this.accountTier || this.currentModeId || this.orchestratorTracker.active) {
       this.onStatusUpdate?.({
         ...(this.accountTier ? { accountTier: this.accountTier } : {}),
         ...(this.currentModeId ? { agyMode: this.currentModeId } : {}),
+        ...(this.orchestratorTracker.active ? { orchestrator: this.orchestratorTracker.getStatusSnapshot() } : {}),
       })
     }
   }
@@ -268,10 +281,15 @@ export class NativeAcpSession {
           used: used ?? this.lastUsage?.used,
           size: size ?? this.lastUsage?.size,
         }
+        const orchestratorChanged = this.orchestratorTracker.observeUsageUpdate({
+          used: this.lastUsage.used,
+          size: this.lastUsage.size,
+        })
         this.onStatusUpdate?.({
           ...(this.lastUsage.used !== undefined ? { contextUsed: this.lastUsage.used } : {}),
           ...(this.lastUsage.size !== undefined ? { contextSize: this.lastUsage.size } : {}),
           compacted: false,
+          ...(orchestratorChanged ? { orchestrator: this.orchestratorTracker.getStatusSnapshot() } : {}),
         })
       } else if (size !== undefined) {
         this.lastUsage = {
@@ -287,7 +305,7 @@ export class NativeAcpSession {
   static async start({
     runtime, config, ctx, agent, approval, cwd, additionalDirectories = [], systemPromptAppend, sessionId, forkFromSessionId, envOverrides,
     bridges = [], onDisconnect, onContextWindow, onStatusUpdate, onToolActivity, onToolDetail, onCommandsSnapshot, onPlanSnapshot, onPermissionDecision,
-    onModeChange, onSessionTitle, onNotice, enableElicitation, estimateMessage, logger,
+    onModeChange, onSessionTitle, onNotice, onOrchestratorTurn, agyHome, isLocal = true, orchestratorPolicy, enableElicitation, estimateMessage, logger,
     firstActivityTimeoutMs, stallTimeoutMs, cancelWaitMs, closeSessionTimeoutMs, now, signal,
   }) {
     const activeBridges = bridges.filter(Boolean)
@@ -437,6 +455,10 @@ export class NativeAcpSession {
         onModeChange,
         onSessionTitle,
         onNotice,
+        onOrchestratorTurn,
+        agyHome,
+        isLocal,
+        orchestratorPolicy,
         estimateMessage,
         logger,
         firstActivityTimeoutMs,
@@ -628,6 +650,18 @@ export class NativeAcpSession {
         } else {
           option.currentValue = model
         }
+      }
+      this.orchestratorTracker.configureSession({
+        agyHome: this.agyHome,
+        agySessionId: this.sessionId,
+        isLocal: this.isLocal,
+        policy: this.config?.orchestratorSubagentPolicy,
+      })
+      const modelSync = this.orchestratorTracker.setModel(this.currentModel ?? model)
+      if (modelSync.changed) {
+        this.onStatusUpdate?.({
+          orchestrator: modelSync.active ? this.orchestratorTracker.getStatusSnapshot() : null,
+        })
       }
     }
     if (effort) {
@@ -918,6 +952,10 @@ export class NativeAcpSession {
     let forceCloseNeeded = false
     let provisionalInBandFailure
     let inBandAbortError
+    const orchestratorTurnActive = this.orchestratorTracker.beginTurn({
+      model: this.currentModel,
+      policy: this.config?.orchestratorSubagentPolicy,
+    })
     const turn = this.#openTurnContext({
       phase: 'running',
       signal,
@@ -964,12 +1002,43 @@ export class NativeAcpSession {
           this.hasSideEffects = true
         }
         queue.push(...mapper.update(update))
-        const activitySnapshot = activity.observe(update, { contentIndex: mapper.contentIndex })
+        const activitySnapshot = activity.observe(update, {
+          contentIndex: mapper.contentIndex,
+          contextUsed: this.lastUsage?.used,
+        })
         if (activitySnapshot) this.#reportToolActivity(activitySnapshot)
+        const orchObs = this.orchestratorTracker.observeToolUpdate(update)
+        if (orchObs.changed) {
+          this.onStatusUpdate?.({ orchestrator: this.orchestratorTracker.getStatusSnapshot() })
+          void this.orchestratorTracker.refreshTranscript({ force: orchObs.phaseChanged }).then(res => {
+            if (res?.changed && this.inTurn) {
+              this.onStatusUpdate?.({ orchestrator: this.orchestratorTracker.getStatusSnapshot() })
+            }
+          }).catch(() => {})
+        } else if (this.orchestratorTracker.active) {
+          void this.orchestratorTracker.refreshTranscript({ force: false }).then(res => {
+            if (res?.changed && this.inTurn) {
+              this.onStatusUpdate?.({ orchestrator: this.orchestratorTracker.getStatusSnapshot() })
+            }
+          }).catch(() => {})
+        }
         for (const detail of activity.drainDetails()) this.#reportToolDetail(detail)
         turn.wakeUp()
       },
     })
+    if (orchestratorTurnActive) {
+      let warmupTimer
+      await Promise.race([
+        this.orchestratorTracker.refreshTranscript({ force: true }).catch(() => {}),
+        new Promise(resolve => {
+          warmupTimer = setTimeout(resolve, 200)
+          warmupTimer.unref?.()
+        }),
+      ])
+      clearTimeout(warmupTimer)
+      this.orchestratorTracker.captureTurnBaseline()
+      this.onStatusUpdate?.({ orchestrator: this.orchestratorTracker.getStatusSnapshot() })
+    }
     const requestSteerCancel = () => {
       if (cancelRequested || done || this.disconnected || !this.process) return
       cancelRequested = true
@@ -1116,6 +1185,26 @@ export class NativeAcpSession {
         reason = { kind: 'error', failure: { code: 'ACP_EMPTY_RESPONSE', message: 'Antigravity returned an empty response.' } }
       }
       if (reason.kind !== 'error') {
+        if (this.orchestratorTracker.active) {
+          let flushTimer
+          await Promise.race([
+            this.orchestratorTracker.refreshTranscript({ force: true }).catch(() => {}),
+            new Promise(resolve => {
+              flushTimer = setTimeout(resolve, 300)
+              flushTimer.unref?.()
+            }),
+          ])
+          clearTimeout(flushTimer)
+          this.onStatusUpdate?.({ orchestrator: this.orchestratorTracker.getStatusSnapshot() })
+          const turnRecord = this.orchestratorTracker.buildTurnRecord()
+          if (turnRecord && typeof this.onOrchestratorTurn === 'function') {
+            try {
+              this.onOrchestratorTurn(turnRecord)
+            } catch (error) {
+              this.logger?.warn?.(`antigravity-acp: orchestrator turn observer failed: ${String(error)}`)
+            }
+          }
+        }
         const billedUsage = normalizeAcpUsage(resultUsage)
         if (billedUsage) {
           yield { type: 'usage', usage: billedUsage }

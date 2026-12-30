@@ -629,7 +629,8 @@ test('Timeline systemPromptAppend merges with subagent policy, persists on Orche
     history.push({ id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] })
     history.push({ id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'plan it' }] })
     for await (const _ of adapter.stream({ provider: PROVIDER, model: 'gemini-pro-orchestrator-neon', sessionId: 'root-tl-bridge', messages: history })) { /* drain */ }
-    assert.equal(receivedAppend, DSH_TIMELINE_SYSTEM_PROMPT_APPEND)
+    assert.ok(receivedAppend.includes(DSH_TIMELINE_SYSTEM_PROMPT_APPEND))
+    assert.match(receivedAppend, /DSH Orchestrator Execution Policy/)
     assert.equal(adapter.sessions.get('root-tl-bridge').sessionId, 'agy-tl-1')
     assert.equal(adapter.sessionMeta.get('root-tl-bridge')?.timelineBridgeRequested, true)
 
@@ -637,7 +638,8 @@ test('Timeline systemPromptAppend merges with subagent policy, persists on Orche
     history.push({ id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] })
     history.push({ id: 'u3', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'without timeline' }] })
     for await (const _ of adapter.stream({ provider: PROVIDER, model: 'gemini-pro-orchestrator-neon', sessionId: 'root-tl-bridge', messages: history })) { /* drain */ }
-    assert.equal(receivedAppend, undefined)
+    assert.match(receivedAppend, /DSH Orchestrator Execution Policy/)
+    assert.equal(receivedAppend.includes(DSH_TIMELINE_SYSTEM_PROMPT_APPEND), false)
     assert.equal(adapter.sessions.get('root-tl-bridge').sessionId, 'agy-tl-1')
     assert.equal(adapter.sessionMeta.get('root-tl-bridge')?.timelineBridgeRequested, false)
   } finally {

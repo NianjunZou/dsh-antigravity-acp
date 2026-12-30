@@ -38,6 +38,7 @@ import {
 import { BRIDGE_CALL_EVENT, COMMANDS_EVENT, PERMISSION_EVENT, PLAN_EVENT } from './acp-snapshots.js'
 import {
   buildRecordedStateEnvOverrides,
+  currentAgyHome,
   hasRecordedStateChanged,
   recordedAgyStateFields,
 } from './agy-state.js'
@@ -45,6 +46,8 @@ import { resolveForkSource } from './fork-resolver.js'
 import { inheritedForkCount } from './fork-source.js'
 import { isLegacyAntigravityProvider } from './model-family-guard.js'
 import { NativeAcpSession, resolveDesiredAcpMode } from './native-session.js'
+import { resolveOrchestratorSessionPolicy } from './orchestrator-policy.js'
+import { ORCHESTRATOR_TURN_EVENT } from './orchestrator-telemetry.js'
 import { openSubagentBridge } from './subagent-bridge.js'
 import { TOOL_ACTIVITY_EVENT, TOOL_DETAIL_EVENT } from './tool-activity.js'
 import { PROVIDER } from './usage-projection.js'
@@ -273,6 +276,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return this.#pluginRecordSink(agent, BRIDGE_CALL_EVENT, 'bridge call')
   }
 
+  /** Best-effort, log-only record of per-turn Planner vs Executor telemetry. */
+  #orchestratorTurnSink(agent) {
+    return this.#pluginRecordSink(agent, ORCHESTRATOR_TURN_EVENT, 'orchestrator turn')
+  }
+
   /** Register agy slash commands into DSH's native `/` registry without writing noisy chat cards. */
   #commandsSnapshotSink(sessionId, agent) {
     return snapshot => {
@@ -347,10 +355,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  /** Mirror agy current_mode_update transitions back into DSH ctx.planMode. */
-  #modeChangeSink(agent) {
+  /** Mirror agy current_mode_update transitions back into DSH ctx.planMode (skip internal Orchestrator plan transitions). */
+  #modeChangeSink(agent, getModel) {
     return ({ prevMode, modeId } = {}) => {
       try {
+        if (isOrchestratorModel(getModel?.())) return
         const planMode = this.ctx.get?.('planMode')
         if (typeof planMode?.get !== 'function' || typeof planMode?.set !== 'function') return
         const current = planMode.get(agent)
@@ -895,7 +904,9 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
   #isSessionReusable(sessionId, effectiveConfig, model, cwd, agent) {
     const cached = this.sessions.get(sessionId)
-    const wantsSubagentBridge = !isOrchestratorModel(model)
+    const orchPolicy = resolveOrchestratorSessionPolicy({ model, policy: effectiveConfig?.orchestratorSubagentPolicy })
+    const orchestratorPolicyKey = orchPolicy.isOrchestrator ? orchPolicy.policy : ''
+    const wantsSubagentBridge = orchPolicy.mountDshSubagents
     const wantsTimelineBridge = this.#wantsTimelineBridge(agent)
     const additionalDirectoriesKey = JSON.stringify(this.#resolveAdditionalDirectories(sessionId, cwd))
     return Boolean(
@@ -905,6 +916,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       && Boolean(cached.config?.dangerouslySkipPermissions) === Boolean(effectiveConfig.dangerouslySkipPermissions)
       && Boolean(cached.config?.sandbox) === Boolean(effectiveConfig.sandbox)
       && Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) === wantsSubagentBridge
+      && (this.sessionMeta.get(sessionId)?.orchestratorPolicyKey ?? '') === orchestratorPolicyKey
       && Boolean(this.sessionMeta.get(sessionId)?.timelineBridgeRequested) === wantsTimelineBridge
       && (this.sessionMeta.get(sessionId)?.additionalDirectoriesKey ?? '[]') === additionalDirectoriesKey,
     )
@@ -1328,7 +1340,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  async #openBridges({ agent, sessionId, model }) {
+  async #openBridges({ agent, config, sessionId, model }) {
     const bridges = []
     if (!isLocalDeployment(this.ctx)) return bridges
     const onAudit = this.#bridgeCallSink(agent)
@@ -1339,10 +1351,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.ctx.logger?.warn?.(`antigravity-acp: curated DSH tool bridge unavailable: ${String(error)}`)
     }
 
-    // Orchestrator models own their native invoke_subagent orchestration. Do
-    // not mount the DSH subagent bridge for them, so delegation cannot fall
-    // back to DSH Agent Teams/subagents. Other models keep the cross-family bridge.
-    if (isOrchestratorModel(model)) return bridges
+    const orchPolicy = resolveOrchestratorSessionPolicy({ model, policy: config?.orchestratorSubagentPolicy })
+    if (!orchPolicy.mountDshSubagents) return bridges
     try {
       let sharedRecords
       if (sessionId) {
@@ -1352,7 +1362,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           setBoundedMap(this.subagentRecordsBySession, sessionId, sharedRecords)
         }
       }
-      const subagentBridge = await openSubagentBridge({ ctx: this.ctx, agent, store: this.store, sharedRecords, onAudit })
+      const subagentBridge = await openSubagentBridge({
+        ctx: this.ctx,
+        agent,
+        store: this.store,
+        sharedRecords,
+        onAudit,
+        includeSystemPrompt: orchPolicy.useBridgePrompt,
+      })
       if (subagentBridge) bridges.push(subagentBridge)
     } catch (error) {
       this.ctx.logger?.warn?.(`antigravity-acp: built-in subagent bridge unavailable: ${String(error)}`)
@@ -1374,10 +1391,13 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         Boolean(session.config?.dangerouslySkipPermissions) !== Boolean(config.dangerouslySkipPermissions)
         || Boolean(session.config?.sandbox) !== Boolean(config.sandbox)
       )
-    const wantsSubagentBridge = !isOrchestratorModel(model)
+    const orchPolicy = resolveOrchestratorSessionPolicy({ model, policy: config?.orchestratorSubagentPolicy })
+    const orchestratorPolicyKey = orchPolicy.isOrchestrator ? orchPolicy.policy : ''
+    const wantsSubagentBridge = orchPolicy.mountDshSubagents
     const wantsTimelineBridge = this.#wantsTimelineBridge(agent)
     const bridgeMismatch = Boolean(session) && (
       Boolean(this.sessionMeta.get(sessionId)?.subagentBridgeRequested) !== wantsSubagentBridge
+      || (this.sessionMeta.get(sessionId)?.orchestratorPolicyKey ?? '') !== orchestratorPolicyKey
       || Boolean(this.sessionMeta.get(sessionId)?.timelineBridgeRequested) !== wantsTimelineBridge
     )
     const additionalDirectories = this.#resolveAdditionalDirectories(sessionId, cwd)
@@ -1394,6 +1414,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         ? AbortSignal.any([this.disposeController.signal, signal])
         : this.disposeController.signal
       const bridges = await this.#openBridges({ agent, config, sessionId, model })
+      const resolvedAgyHome = binding?.agyHome ?? currentAgyHome()
       try {
         session = await NativeAcpSession.start({
           runtime: this.ctx.subprocess,
@@ -1403,6 +1424,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           approval: this.ctx.get?.('approval'),
           cwd,
           additionalDirectories,
+          ...(orchPolicy.systemPromptAppend ? { systemPromptAppend: orchPolicy.systemPromptAppend } : {}),
+          agyHome: resolvedAgyHome,
+          isLocal: isLocalDeployment(this.ctx),
+          orchestratorPolicy: orchPolicy.policy,
+          onOrchestratorTurn: this.#orchestratorTurnSink(agent),
           sessionId: forkFromSessionId ? undefined : binding?.agySessionId,
           ...(forkFromSessionId ? { forkFromSessionId } : {}),
           ...(envOverrides ? { envOverrides } : {}),
@@ -1419,7 +1445,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           onCommandsSnapshot: this.#commandsSnapshotSink(sessionId, agent),
           onPlanSnapshot: this.#pluginRecordSink(agent, PLAN_EVENT, 'plan snapshot'),
           onPermissionDecision: this.#permissionDecisionSink(sessionId, agent),
-          onModeChange: this.#modeChangeSink(agent),
+          onModeChange: this.#modeChangeSink(agent, () => session?.currentModel),
           onSessionTitle: this.#sessionTitleSink(agent, () => session?.currentModel),
           estimateMessage: message => this.ctx.get?.('tokenMeter')?.estimateMessage?.(message),
           logger: this.ctx.logger,
@@ -1445,6 +1471,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.sessionMeta.set(sessionId, {
         isSubagent: isSubagentSession(agent, this.ctx),
         subagentBridgeRequested: wantsSubagentBridge,
+        orchestratorPolicyKey,
         timelineBridgeRequested: wantsTimelineBridge,
         additionalDirectoriesKey,
         additionalDirectoriesCount: additionalDirectories.length,
