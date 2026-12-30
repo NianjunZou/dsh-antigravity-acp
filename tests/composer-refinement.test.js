@@ -52,6 +52,53 @@ function createReactStub() {
   }
 }
 
+function createUiPrimitivesStub(h) {
+  const mk = name => (props = {}, ...children) => {
+    const { children: pChildren, ...rest } = props ?? {}
+    return h(name, rest, ...(pChildren !== undefined ? (Array.isArray(pChildren) ? pChildren : [pChildren]) : children))
+  }
+  return new Proxy({
+    writeClipboard: async () => true,
+    Button: ({ children, icon, ...rest } = {}) => h('button', { type: 'button', ...rest }, icon, children),
+    Switch: ({ checked, label, disabled, title, onChange } = {}) => h('button', {
+      type: 'button',
+      role: 'switch',
+      'aria-checked': Boolean(checked),
+      'aria-label': label,
+      disabled,
+      title,
+      onClick: () => onChange?.(!checked),
+    }, label),
+    SegmentedControl: ({ options = [], value, onChange, label, id, disabled } = {}) => h('div', {
+      role: 'radiogroup',
+      id,
+      'aria-label': label,
+    }, options.map(opt => h('button', {
+      key: opt.value,
+      type: 'button',
+      role: 'radio',
+      'aria-checked': value === opt.value,
+      disabled: disabled || opt.disabled,
+      onClick: () => onChange?.(opt.value),
+    }, opt.label))),
+    SettingsForm: ({ children } = {}) => h('div', { 'data-primitive': 'SettingsForm' }, children),
+    MenuSurface: mk('div'),
+    Modal: ({ open, title, description, footer, children } = {}) => (open ? h('div', { role: 'dialog' }, title, description, children, footer) : null),
+    DisclosureRow: ({ title, open, onToggle, headerAccessory, children } = {}) => h('div', { 'data-primitive': 'DisclosureRow' },
+      h('button', { type: 'button', 'aria-expanded': open, onClick: onToggle }, title, headerAccessory),
+      open ? children : null),
+    FailureNotice: ({ message, children } = {}) => h('div', { role: 'alert' }, message, children),
+    Tag: mk('span'),
+    StateDot: mk('span'),
+    DiffBlock: mk('div'),
+  }, {
+    get(target, prop) {
+      if (prop in target) return target[prop]
+      return mk(String(prop))
+    },
+  })
+}
+
 function loadClient() {
   const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
   let loadedModule
@@ -61,9 +108,13 @@ function loadClient() {
   }
   vm.runInNewContext(source, sandbox)
   const ui = createReactStub()
+  const uiStub = createUiPrimitivesStub(ui.react.createElement)
+  const clientStoreStub = { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
   const plugin = loadedModule.factory(name => {
     if (name === 'react') return ui.react
     if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiStub
+    if (name === '@deepseek-ai/dsh-client-store') return clientStoreStub
     throw new Error(`Unexpected require: ${name}`)
   })
   return { source, plugin, helpers: plugin.__testHelpers, ui }
@@ -135,9 +186,9 @@ test('plugin config UI keeps only stripHostProxyEnv and registers the input-left
     save: async () => true,
     t,
   })
-  const switches = findNodes(editor, n => n.props?.className === 'dsh-agy-acp-switch')
+  const switches = findNodes(editor, n => n.props?.role === 'switch')
   assert.equal(switches.length, 1)
-  assert.equal(switches[0].props.id, 'dsh-agy-acp-stripHostProxyEnv')
+  assert.equal(switches[0].props['aria-label'], '清理代理环境变量')
   assert.equal(findNodes(editor, n => n.props?.id === 'dsh-agy-acp-dangerouslySkipPermissions').length, 0)
 })
 
@@ -377,9 +428,13 @@ test('ModelFamilyLockDock disables dsh-rewind buttons/commands on Antigravity AC
     console, URL, Date, Math, Set, Map, WeakSet, Promise, setTimeout, clearTimeout,
   }
   vm.runInNewContext(source, sandbox)
+  const uiStub2 = createUiPrimitivesStub(reactStub.createElement)
+  const clientStoreStub2 = { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
   const plugin = loadedModule.factory(name => {
     if (name === 'react') return reactStub
     if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiStub2
+    if (name === '@deepseek-ai/dsh-client-store') return clientStoreStub2
     throw new Error(`Unexpected require: ${name}`)
   })
   const registeredDocks = []

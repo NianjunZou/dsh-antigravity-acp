@@ -29,6 +29,13 @@ test('client module registers expected slots/locale and cleans up completely on 
   vm.runInNewContext(source, sandbox)
   assert.equal(loadedModule.id, '@pianner/dsh-antigravity-acp')
 
+  const uiPrimitivesStub = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'writeClipboard') return async () => true
+      return ({ children, ...props } = {}) => ({ type: prop === 'Button' ? 'button' : String(prop), props: props ?? {}, children })
+    },
+  })
+  const clientStoreStub = { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
   const plugin = loadedModule.factory(name => {
     if (name === 'react') return {
       createElement: () => null,
@@ -40,6 +47,8 @@ test('client module registers expected slots/locale and cleans up completely on 
       useSyncExternalStore: (_sub, getSnap) => getSnap(),
     }
     if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiPrimitivesStub
+    if (name === '@deepseek-ai/dsh-client-store') return clientStoreStub
     throw new Error(`Unexpected require: ${name}`)
   })
   assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms', 'uiConversation'])
@@ -193,9 +202,18 @@ test('client presentation helpers format native action labels, shorten home path
     useRef: init => ({ current: init }),
     useSyncExternalStore: (_sub, getSnap) => getSnap(),
   }
+  const uiPrimitivesStub = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'writeClipboard') return async () => true
+      return (props, ...children) => ({ type: prop === 'Button' ? 'button' : String(prop), props: props ?? {}, children })
+    },
+  })
+  const clientStoreStub = { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
   const plugin = loadedModule.factory(name => {
     if (name === 'react') return reactStub
     if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiPrimitivesStub
+    if (name === '@deepseek-ai/dsh-client-store') return clientStoreStub
     throw new Error(`Unexpected require: ${name}`)
   })
   const {
@@ -444,9 +462,18 @@ test('modelSwitchDefinition records active Antigravity switches without disturbi
     useRef: init => ({ current: init }),
     useSyncExternalStore: (_sub, getSnap) => getSnap(),
   }
+  const uiPrimitivesStub2 = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'writeClipboard') return async () => true
+      return (props, ...children) => ({ type: prop === 'Button' ? 'button' : String(prop), props: props ?? {}, children })
+    },
+  })
+  const clientStoreStub2 = { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
   const plugin = loadedModule.factory(name => {
     if (name === 'react') return reactStub
     if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiPrimitivesStub2
+    if (name === '@deepseek-ai/dsh-client-store') return clientStoreStub2
     throw new Error(`Unexpected require: ${name}`)
   })
   const { modelSwitchDefinition, formatSelectionLabel, interleaveAntigravityNodes } = plugin.__testHelpers

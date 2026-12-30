@@ -4,6 +4,35 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const ReactDOM = require('react-dom')
     const h = React.createElement
+    const uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives')
+    const {
+      Button,
+      DiffBlock,
+      DisclosureRow,
+      FailureNotice,
+      IconChevronDownOutlineRegular,
+      IconChevronRightOutlineRegular,
+      IconCodeOutlineRegular,
+      IconCopyOutlineRegular,
+      IconDatabaseOutlineRegular,
+      IconEditOutlineRegular,
+      IconGaugeOutlineRegular,
+      IconGlobeOutlineRegular,
+      IconPlanOutlineRegular,
+      IconRefreshOutlineRegular,
+      IconSearchOutlineRegular,
+      IconSparkleRegular,
+      IconTerminalOutlineRegular,
+      MenuSurface,
+      Modal,
+      SegmentedControl,
+      SettingsForm,
+      StateDot,
+      Switch,
+      Tag,
+      writeClipboard,
+    } = uiPrimitives
+    const { createSnapshotStore } = require('@deepseek-ai/dsh-client-store')
 
     const namespace = 'antigravityAcp'
     const configNamespace = 'antigravity-acp'
@@ -306,6 +335,12 @@ window.__ModuleLoader__.load({
         quotaResetMinutes: '{minutes}m',
         quotaUpdatedAt: 'Updated {time}',
         quotaStaleTag: ' (refreshing in background)',
+        diffWrap: 'Wrap',
+        diffUnwrap: 'No wrap',
+        diffCollapseAria: 'Collapse diff',
+        diffExpandAria: 'Show {count} hidden lines',
+        diffCollapse: 'Collapse',
+        diffExpand: 'Show {count} more',
       },
       zh: {
         nav: 'Antigravity ACP',
@@ -500,6 +535,12 @@ window.__ModuleLoader__.load({
         quotaResetMinutes: '{minutes} 分钟',
         quotaUpdatedAt: '更新于 {time}',
         quotaStaleTag: '（后台刷新中）',
+        diffWrap: '换行',
+        diffUnwrap: '不换行',
+        diffCollapseAria: '折叠差异',
+        diffExpandAria: '展开其余 {count} 行',
+        diffCollapse: '收起',
+        diffExpand: '展开其余 {count} 行',
       },
     }
 
@@ -802,58 +843,15 @@ window.__ModuleLoader__.load({
     }
 
     function QuotaIcon() {
-      return h('svg', {
-        viewBox: '0 0 16 16',
-        width: 14,
-        height: 14,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.5,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': true,
-        style: { width: '14px', height: '14px', flex: 'none' },
-      },
-      h('path', { d: 'M9.25 1.75 4 9h3.5l-.75 5.25L12 7H8.5l.75-5.25Z' }))
+      return IconGaugeOutlineRegular
+        ? h(IconGaugeOutlineRegular, { size: 14, className: 'dsh-agy-icon-fixed', 'aria-hidden': true })
+        : h('span', { 'aria-hidden': true }, '⚡')
     }
 
     function DatabaseIcon() {
-      return h('svg', {
-        viewBox: '0 0 16 16',
-        width: 14,
-        height: 14,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.35,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': true,
-        style: { width: '14px', height: '14px', flex: 'none' },
-      },
-      h('ellipse', { cx: 8, cy: 3.75, rx: 4.75, ry: 1.75 }),
-      h('path', { d: 'M3.25 3.75v8.5c0 .97 2.13 1.75 4.75 1.75s4.75-.78 4.75-1.75v-8.5' }),
-      h('path', { d: 'M3.25 8c0 .97 2.13 1.75 4.75 1.75S12.75 8.97 12.75 8' }))
-    }
-
-    function SwitchField(props) {
-      const hintId = `${props.id}-hint`
-      return h('div', { className: 'dsh-agy-acp-field' },
-        h('div', { className: 'dsh-agy-acp-field-head' },
-          h('label', { className: 'dsh-agy-acp-label', htmlFor: props.id }, props.label),
-          h('button', {
-            id: props.id,
-            className: 'dsh-agy-acp-switch',
-            type: 'button',
-            role: 'switch',
-            'aria-checked': props.checked,
-            'aria-label': props.label,
-            'aria-describedby': hintId,
-            disabled: props.disabled,
-            onClick: () => props.onChange(!props.checked),
-          }, h('span', { className: 'dsh-agy-acp-thumb' })),
-        ),
-        h('p', { id: hintId, className: 'dsh-agy-acp-hint' }, props.hint),
-      )
+      return IconDatabaseOutlineRegular
+        ? h(IconDatabaseOutlineRegular, { size: 14, className: 'dsh-agy-icon-fixed', 'aria-hidden': true })
+        : h('span', { 'aria-hidden': true }, '▤')
     }
 
     function QuotaCard({ quota, t }) {
@@ -864,21 +862,20 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-agy-acp-quota-head' },
           h('div', null,
             h('h3', { className: 'dsh-agy-acp-quota-title' }, t('quotaCardTitle')),
-            h('p', { className: 'dsh-agy-acp-quota-hint' }, t('quotaCardHint')),
-          ),
-          h('button', {
-            type: 'button',
-            className: 'dsh-agy-acp-inline-button',
+            h('p', { className: 'dsh-agy-acp-quota-hint' }, t('quotaCardHint'))),
+          h(Button, {
+            variant: 'outline',
+            size: 'sm',
+            icon: IconRefreshOutlineRegular ? h(IconRefreshOutlineRegular, { size: 13 }) : null,
             disabled: snapshot.refreshing,
             onClick: () => quota.refresh(),
-          }, snapshot.refreshing ? t('quotaRefreshing') : t('quotaRefresh')),
-        ),
+          }, snapshot.refreshing ? t('quotaRefreshing') : t('quotaRefresh'))),
         snapshot.status === 'loading' && !snapshot.data
           ? h('p', { className: 'dsh-agy-acp-quota-meta', role: 'status' }, t('quotaLoading'))
           : null,
         snapshot.error
-          ? h('p', { className: 'dsh-agy-acp-invalid', role: 'alert', style: { marginTop: '8px' } },
-            snapshot.error || t('quotaUnavailable'))
+          ? h('div', { className: 'dsh-agy-acp-quota-err' },
+            h(FailureNotice, { message: snapshot.error || t('quotaUnavailable') }))
           : null,
         groups.length > 0
           ? h('div', { className: 'dsh-agy-acp-quota-groups' },
@@ -891,28 +888,21 @@ window.__ModuleLoader__.load({
                   return h('div', { key: bucket.id, className: 'dsh-agy-acp-quota-bucket' },
                     h('div', { className: 'dsh-agy-acp-quota-bucket-row' },
                       h('span', { className: 'dsh-agy-acp-quota-bucket-label' }, quotaBucketLabel(bucket, t)),
-                      h('span', { className: 'dsh-agy-acp-quota-bucket-pct' }, `${bucket.remainingPercent}%`),
-                    ),
+                      h('span', { className: 'dsh-agy-acp-quota-bucket-pct' }, `${bucket.remainingPercent}%`)),
                     h('div', { className: 'dsh-agy-acp-quota-bar', 'aria-hidden': true },
                       h('div', {
                         className: 'dsh-agy-acp-quota-fill',
                         style: { width: `${Math.max(0, Math.min(100, bucket.remainingPercent))}%` },
-                      }),
-                    ),
-                    resetText ? h('span', { className: 'dsh-agy-acp-quota-reset' }, resetText) : null,
-                  )
-                }),
-              ),
-            )),
-          )
+                      })),
+                    resetText ? h('span', { className: 'dsh-agy-acp-quota-reset' }, resetText) : null)
+                })))))
           : (snapshot.status === 'ready' && !snapshot.error
             ? h('p', { className: 'dsh-agy-acp-quota-meta' }, t('quotaEmpty'))
             : null),
         snapshot.data?.fetchedAt
           ? h('p', { className: 'dsh-agy-acp-quota-meta' },
             `${t('quotaUpdatedAt', { time: formatClockTime(snapshot.data.fetchedAt) })}${snapshot.stale ? t('quotaStaleTag') : ''}`)
-          : null,
-      )
+          : null)
     }
 
     function Editor(props) {
@@ -972,67 +962,69 @@ window.__ModuleLoader__.load({
           value: 'native',
           label: t('orchestratorPolicyNative'),
           hint: t('orchestratorPolicyNativeHint'),
-          risk: true,
         },
       ]
       const activePolicyMeta = policyOptions.find(opt => opt.value === draft.orchestratorSubagentPolicy) ?? policyOptions[0]
 
-      return h('form', {
-        className: 'dsh-agy-acp-form',
-        onSubmit: event => { event.preventDefault(); save() },
+      return h(SettingsForm, {
+        flushStart: true,
+        labels: {
+          unavailable: t('unavailable'),
+          readOnly: t('readOnly'),
+          saveFailed: t('saveFailed'),
+          save: t('save'),
+          saving: t('saving'),
+        },
+        state: {
+          available: true,
+          writable: Boolean(props.writable),
+          dirty,
+          invalid: false,
+          saving,
+          failed,
+        },
+        onSave: save,
+        onDiscard: () => { setFailed(false); setEdits({}) },
       },
-      !props.writable ? h('p', { className: 'dsh-agy-acp-notice', role: 'status' }, t('readOnly')) : null,
-      conflict ? h('p', { className: 'dsh-agy-acp-conflict', role: 'status' }, t('externalChange')) : null,
-
-      h('section', { className: 'dsh-agy-acp-group' },
-        h(SwitchField, {
-          id: 'dsh-agy-acp-stripHostProxyEnv',
-          label: t('stripHostProxyEnv'),
-          hint: t('stripHostProxyEnvHint'),
-          checked: draft.stripHostProxyEnv,
-          disabled,
-          onChange: value => edit('stripHostProxyEnv', value),
-        }),
-        h('div', { className: 'dsh-agy-acp-field' },
-          h('div', { className: 'dsh-agy-acp-field-head' },
-            h('span', { className: 'dsh-agy-acp-label', id: 'dsh-agy-acp-orch-policy-label' }, t('orchestratorSubagentPolicyLabel'))),
-          h('div', { className: 'dsh-agy-acp-chips', role: 'radiogroup', 'aria-labelledby': 'dsh-agy-acp-orch-policy-label' },
-            policyOptions.map(opt => h('button', {
-              key: opt.value,
-              type: 'button',
-              role: 'radio',
-              'aria-checked': draft.orchestratorSubagentPolicy === opt.value,
-              className: `dsh-agy-acp-chip${draft.orchestratorSubagentPolicy === opt.value ? ' is-checked' : ''}${opt.risk ? ' is-risk' : ''}`,
+      h('div', { className: 'dsh-agy-acp-form' },
+        conflict ? h('p', { className: 'dsh-agy-acp-conflict', role: 'status' }, t('externalChange')) : null,
+        h('section', { className: 'dsh-agy-acp-group' },
+          h('div', { className: 'dsh-agy-acp-field' },
+            h('div', { className: 'dsh-agy-acp-field-head' },
+              h('span', { className: 'dsh-agy-acp-label' }, t('stripHostProxyEnv')),
+              h(Switch, {
+                checked: draft.stripHostProxyEnv,
+                label: t('stripHostProxyEnv'),
+                disabled,
+                title: t('stripHostProxyEnvHint'),
+                onChange: value => edit('stripHostProxyEnv', value),
+              })),
+            h('p', { className: 'dsh-agy-acp-hint' }, t('stripHostProxyEnvHint'))),
+          h('div', { className: 'dsh-agy-acp-field' },
+            h('div', { className: 'dsh-agy-acp-field-head' },
+              h('span', { className: 'dsh-agy-acp-label', id: 'dsh-agy-acp-orch-policy-label' }, t('orchestratorSubagentPolicyLabel'))),
+            h(SegmentedControl, {
+              id: 'dsh-agy-acp-orch-policy',
+              label: t('orchestratorSubagentPolicyLabel'),
+              value: draft.orchestratorSubagentPolicy,
               disabled,
-              onClick: () => edit('orchestratorSubagentPolicy', opt.value),
-            }, opt.label))),
-          h('p', { className: 'dsh-agy-acp-hint' }, activePolicyMeta.hint)),
-        h('p', { className: 'dsh-agy-acp-hint' }, t('settingsPermissionHint')),
-      ),
-
-      h('div', { className: 'dsh-agy-acp-footer' },
-        failed ? h('p', { className: 'dsh-agy-acp-invalid', role: 'alert' }, t('saveFailed')) : null,
-        h('button', {
-          type: 'button',
-          className: 'dsh-agy-acp-secondary-button',
-          disabled: disabled || !dirty,
-          onClick: () => { setFailed(false); setEdits({}) },
-        }, t('discard')),
-        h('button', {
-          type: 'submit',
-          className: 'dsh-agy-acp-primary-button',
-          disabled: disabled || !dirty,
-        }, saving ? t('saving') : t('save')),
-      ))
+              options: policyOptions.map(opt => ({ value: opt.value, label: opt.label, title: opt.hint })),
+              onChange: value => edit('orchestratorSubagentPolicy', value),
+            }),
+            h('p', { className: 'dsh-agy-acp-hint' }, activePolicyMeta.hint)),
+          h('p', { className: 'dsh-agy-acp-hint dsh-agy-acp-field' }, t('settingsPermissionHint')))))
     }
 
     const LEGACY_DISMISSED_KEY = 'dsh-antigravity-acp:legacy-dismissed'
+    const LEGACY_DISMISSED_STORE_KEY = 'dsh-plugin:dsh-antigravity-acp:legacy-dismissed'
+    let legacyDismissedStore = null
+    let legacyDismissedMemory = null
 
     function legacyPendingSignature(items) {
       return items.map(item => item.sessionId).sort().join(',')
     }
 
-    function readDismissedLegacySignature() {
+    function readLegacyLocalStorageSignature() {
       try {
         return typeof globalThis.localStorage?.getItem === 'function'
           ? globalThis.localStorage.getItem(LEGACY_DISMISSED_KEY) || ''
@@ -1042,13 +1034,34 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function getLegacyDismissedStore() {
+      if (legacyDismissedStore) return legacyDismissedStore
+      const initial = readLegacyLocalStorageSignature()
+      if (typeof createSnapshotStore === 'function') {
+        legacyDismissedStore = createSnapshotStore(
+          { signature: initial },
+          { persist: { name: LEGACY_DISMISSED_STORE_KEY } },
+        )
+        return legacyDismissedStore
+      }
+      if (legacyDismissedMemory === null) legacyDismissedMemory = initial
+      return null
+    }
+
+    function useDismissedLegacySignature() {
+      const store = getLegacyDismissedStore()
+      const subscribe = React.useCallback(cb => store?.subscribe?.(cb) ?? (() => {}), [store])
+      const getSnap = React.useCallback(() => (store ? (store.getSnapshot()?.signature ?? '') : (legacyDismissedMemory ?? '')), [store])
+      return React.useSyncExternalStore(subscribe, getSnap)
+    }
+
     function writeDismissedLegacySignature(signature) {
-      try {
-        if (typeof globalThis.localStorage?.setItem === 'function') {
-          globalThis.localStorage.setItem(LEGACY_DISMISSED_KEY, signature)
-        }
-      } catch {
-        // Ignore storage restrictions.
+      const store = getLegacyDismissedStore()
+      const next = String(signature || '')
+      if (store && typeof store.setState === 'function') {
+        store.setState({ signature: next })
+      } else {
+        legacyDismissedMemory = next
       }
     }
 
@@ -1112,42 +1125,33 @@ window.__ModuleLoader__.load({
       const taken = state.items.filter(item => item.alreadyTakenByUs).length
       if (state.status === 'loading' && !state.error && !state.notice) return null
       if (state.status === 'ready' && pending === 0 && taken === 0 && !state.error && !state.notice) return null
-      return h('section', { style: { marginTop: '18px', paddingTop: '14px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
-        h('h3', { style: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } }, t('legacyTitle')),
-        h('p', { style: { margin: '4px 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyHint')),
+      return h('section', { className: 'dsh-agy-legacy-section' },
+        h('h3', { className: 'dsh-agy-legacy-title' }, t('legacyTitle')),
+        h('p', { className: 'dsh-agy-legacy-hint' }, t('legacyHint')),
         state.status === 'loading'
-          ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyScanning'))
+          ? h('p', { role: 'status', className: 'dsh-agy-legacy-muted' }, t('legacyScanning'))
           : null,
-        state.error
-          ? h('p', { role: 'alert', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error)
-          : null,
-        state.notice
-          ? h('p', { role: 'status', style: { margin: '4px 0', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, state.notice)
-          : null,
+        state.error ? h(FailureNotice, { message: state.error }) : null,
+        state.notice ? h('p', { role: 'status', className: 'dsh-agy-legacy-status' }, state.notice) : null,
         state.status === 'ready'
           ? pending > 0
-            ? h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-                h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } }, t('legacyPending', { count: pending })),
-                h('button', {
-                  type: 'button',
+            ? h('div', { className: 'dsh-agy-legacy-actions' },
+                h('p', { role: 'status', className: 'dsh-agy-legacy-status' }, t('legacyPending', { count: pending })),
+                h(Button, {
+                  variant: 'outline',
+                  size: 'sm',
                   disabled: state.busy,
                   onClick: () => { void adoptNow() },
-                  style: {
-                    border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)',
-                    color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)',
-                    padding: '2px 10px', font: 'inherit', fontSize: '12px', cursor: state.busy ? 'default' : 'pointer',
-                  },
-                }, state.busy ? t('legacyConfirmBusy') : t('legacyTakeoverNow')),
-              )
+                }, state.busy ? t('legacyConfirmBusy') : t('legacyTakeoverNow')))
             : taken > 0
-              ? h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyTakenCount', { count: taken }))
-              : h('p', { style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } }, t('legacyEmpty'))
-          : null,
-      )
+              ? h('p', { role: 'status', className: 'dsh-agy-legacy-muted' }, t('legacyTakenCount', { count: taken }))
+              : h('p', { className: 'dsh-agy-legacy-muted' }, t('legacyEmpty'))
+          : null)
     }
 
     function LegacyTakeoverConfirm({ t }) {
       const [state, setState] = React.useState({ status: 'loading', items: [], error: '', busy: false, hidden: false })
+      const dismissedSignature = useDismissedLegacySignature()
 
       React.useEffect(() => {
         let cancelled = false
@@ -1176,7 +1180,7 @@ window.__ModuleLoader__.load({
 
       const pending = state.items.filter(item => !item.alreadyTakenByUs && !item.alreadyBoundByUs)
       const pendingSig = legacyPendingSignature(pending)
-      const dismissed = pendingSig && pendingSig === readDismissedLegacySignature()
+      const dismissed = Boolean(pendingSig && pendingSig === dismissedSignature)
       const dismissLater = () => {
         if (pendingSig) writeDismissedLegacySignature(pendingSig)
         setState(prev => ({ ...prev, hidden: true }))
@@ -1206,66 +1210,65 @@ window.__ModuleLoader__.load({
         }
       }
 
-      if (state.hidden || dismissed || state.status !== 'ready' || pending.length === 0) return null
-      return h('div', {
-        style: {
-          position: 'fixed', inset: 0, zIndex: 2200, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          background: 'rgba(0, 0, 0, 0.35)',
-        },
-        onKeyDown: event => { if (event.key === 'Escape' && !state.busy) dismissLater() },
+      const open = Boolean(!state.hidden && !dismissed && state.status === 'ready' && pending.length > 0)
+      if (!open) return null
+      return h(Modal, {
+        open,
+        onClose: () => { if (!state.busy) dismissLater() },
+        title: t('legacyConfirmTitle'),
+        description: t('legacyConfirmBody', { count: pending.length }),
+        tone: 'warning',
+        closeLabel: t('legacyConfirmLater'),
+        footer: h('div', { className: 'dsh-agy-modal-footer' },
+          h(Button, {
+            variant: 'ghost',
+            size: 'md',
+            disabled: state.busy,
+            onClick: dismissLater,
+          }, t('legacyConfirmLater')),
+          h(Button, {
+            variant: 'primary',
+            size: 'md',
+            disabled: state.busy,
+            onClick: () => { void confirm() },
+          }, state.busy ? t('legacyConfirmBusy') : t('legacyConfirmAccept'))),
       },
-      h('div', {
-        role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'antigravity-acp-legacy-confirm-title',
-        style: {
-          width: 'min(480px, calc(100vw - 32px))', maxHeight: 'min(70vh, 640px)', overflow: 'auto', boxSizing: 'border-box',
-          padding: '18px 20px', borderRadius: 'var(--dsw-radius-lg, 12px)', background: 'var(--dsw-alias-bg-layer-3)',
-          border: '0.5px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-primary)',
-          boxShadow: '0 12px 42px rgba(0, 0, 0, 0.28)',
-        },
-      },
-      h('h3', { id: 'antigravity-acp-legacy-confirm-title', style: { margin: '0 0 8px', fontSize: '15px', lineHeight: '22px', fontWeight: 500 } }, t('legacyConfirmTitle')),
-      h('p', { style: { margin: '0 0 10px', fontSize: '13px', lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('legacyConfirmBody', { count: pending.length })),
       pending.length > 0
-        ? h('ul', { style: { margin: '0 0 10px', paddingLeft: '18px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px' } },
-          pending.slice(0, 6).map(item => h('li', { key: item.sessionId, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || item.sessionId)))
+        ? h('ul', { className: 'dsh-agy-legacy-list' },
+          pending.slice(0, 6).map(item => h('li', { key: item.sessionId, className: 'dsh-agy-legacy-item' }, item.title || item.sessionId)))
         : null,
-      state.error
-        ? h('p', { role: 'alert', style: { margin: '0 0 8px', fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-state-error-primary)' } }, state.error)
-        : null,
-      h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' } },
-        h('button', {
-          type: 'button',
-          disabled: state.busy,
-          onClick: dismissLater,
-          style: {
-            border: '0.5px solid var(--dsw-alias-border-l4)', background: 'var(--dsw-alias-bg-layer-3)',
-            color: 'var(--dsw-alias-label-primary)', borderRadius: 'var(--dsw-radius-md, 8px)',
-            padding: '5px 14px', font: 'inherit', fontSize: '13px', cursor: state.busy ? 'default' : 'pointer',
-          },
-        }, t('legacyConfirmLater')),
-        h('button', {
-          type: 'button',
-          disabled: state.busy,
-          onClick: () => { void confirm() },
-          style: {
-            border: '1px solid transparent', background: 'var(--dsw-alias-label-primary)',
-            color: 'var(--dsw-alias-bg-layer-3)', borderRadius: 'var(--dsw-radius-md, 8px)',
-            padding: '5px 14px', font: 'inherit', fontSize: '13px', cursor: state.busy ? 'default' : 'pointer',
-            opacity: state.busy ? 0.5 : 1,
-          },
-        }, state.busy ? t('legacyConfirmBusy') : t('legacyConfirmAccept')),
-      )))
+      state.error ? h(FailureNotice, { message: state.error }) : null)
     }
 
     function SettingsSection(props) {
       const snapshot = props.useSettings(value => value)
       const { t } = props
+      React.useEffect(() => { ensureToolStyles() }, [])
       let content
       if (snapshot.status === 'loading') {
         content = h('div', { className: 'dsh-agy-acp-loading', role: 'status', 'aria-label': t('loading') },
           h('span', { className: 'dsh-agy-acp-spinner' }))
       } else if (snapshot.status !== 'ready' || snapshot.value === undefined) {
-        content = h('p', { className: 'dsh-agy-acp-notice', role: 'status' }, t('unavailable'))
+        content = h(SettingsForm, {
+          flushStart: true,
+          labels: {
+            unavailable: t('unavailable'),
+            readOnly: t('readOnly'),
+            saveFailed: t('saveFailed'),
+            save: t('save'),
+            saving: t('saving'),
+          },
+          state: {
+            available: false,
+            writable: false,
+            dirty: false,
+            invalid: false,
+            saving: false,
+            failed: false,
+          },
+          onSave: () => {},
+          onDiscard: () => {},
+        }, null)
       } else {
         content = h(Editor, {
           value: snapshot.value,
@@ -1276,85 +1279,10 @@ window.__ModuleLoader__.load({
         })
       }
       return h('div', { className: 'dsh-agy-acp-page' },
-        h('style', null, styles),
-        h('header', { className: 'dsh-agy-acp-header' },
-          h('h2', { className: 'dsh-agy-acp-title' }, t('title')),
-          h('p', { className: 'dsh-agy-acp-intro' }, t('intro')),
-        ),
         props.quota ? h(QuotaCard, { quota: props.quota, t }) : null,
         content,
-        h(LegacyTakeoverSection, { t }),
-      )
+        h(LegacyTakeoverSection, { t }))
     }
-
-    const styles = `
-      .dsh-agy-acp-page { display: flex; flex-direction: column; width: 100%; max-width: 720px; color: var(--dsw-alias-label-primary); }
-      .dsh-agy-acp-header { margin-bottom: 16px; }
-      .dsh-agy-acp-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
-      .dsh-agy-acp-intro { margin: 6px 0 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-tertiary); }
-      .dsh-agy-acp-form { display: flex; flex-direction: column; }
-      .dsh-agy-acp-group { padding: 14px 0 4px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-      .dsh-agy-acp-group-title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
-      .dsh-agy-acp-disclosure { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 4px 0; border: 0; background: transparent; font: inherit; cursor: pointer; text-align: left; }
-      .dsh-agy-acp-disclosure-left { display: inline-flex; align-items: center; gap: 6px; }
-      .dsh-agy-acp-chevron { display: inline-block; font-size: 11px; color: var(--dsw-alias-label-tertiary); transition: transform 120ms ease; }
-      .dsh-agy-acp-chevron.is-open { transform: rotate(90deg); }
-      .dsh-agy-acp-badge { font-size: 11px; line-height: 16px; padding: 1px 8px; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
-      .dsh-agy-acp-advanced-body { padding-top: 4px; }
-      .dsh-agy-acp-field { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; }
-      .dsh-agy-acp-field + .dsh-agy-acp-field { border-top: 0.5px solid var(--dsw-alias-border-l2); }
-      .dsh-agy-acp-field-head { display: flex; align-items: center; gap: 12px; min-height: 24px; }
-      .dsh-agy-acp-label { flex: 1; min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-      .dsh-agy-acp-inline-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
-      .dsh-agy-acp-inline-button { border: 0; padding: 0; background: transparent; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-business-primary); cursor: pointer; }
-      .dsh-agy-acp-inline-button:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
-      .dsh-agy-acp-input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); font: inherit; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
-      .dsh-agy-acp-input:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
-      .dsh-agy-acp-input:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
-      .dsh-agy-acp-input[aria-invalid='true'] { border-color: var(--dsw-alias-state-error-primary); }
-      .dsh-agy-acp-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-      .dsh-agy-acp-chip { border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); padding: 4px 10px; font: inherit; font-size: 12px; line-height: 18px; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-secondary); cursor: pointer; }
-      .dsh-agy-acp-chip.is-checked { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font-weight: 500; }
-      .dsh-agy-acp-chip.is-risk.is-checked { border-color: var(--dsw-alias-state-warn-label); }
-      .dsh-agy-acp-chip:disabled { opacity: 0.5; cursor: default; }
-      .dsh-agy-acp-hint, .dsh-agy-acp-invalid, .dsh-agy-acp-notice { margin: 0; font-size: 12px; line-height: 18px; }
-      .dsh-agy-acp-hint, .dsh-agy-acp-notice { color: var(--dsw-alias-label-tertiary); }
-      .dsh-agy-acp-invalid { color: var(--dsw-alias-state-error-primary); }
-      .dsh-agy-acp-conflict { margin: 0 0 12px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label); }
-      .dsh-agy-acp-switch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--dsw-alias-border-l3); cursor: pointer; }
-      .dsh-agy-acp-switch[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
-      .dsh-agy-acp-switch:disabled { cursor: default; opacity: 0.5; }
-      .dsh-agy-acp-thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-label-primary-foreground); transition: transform 120ms ease; }
-      .dsh-agy-acp-switch[aria-checked='false'] .dsh-agy-acp-thumb { background: var(--dsw-alias-switch-thumb); }
-      .dsh-agy-acp-switch[aria-checked='true'] .dsh-agy-acp-thumb { transform: translateX(16px); }
-      .dsh-agy-acp-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 16px; }
-      .dsh-agy-acp-footer .dsh-agy-acp-invalid { flex: 1 1 240px; }
-      .dsh-agy-acp-primary-button, .dsh-agy-acp-secondary-button { box-sizing: border-box; border-radius: var(--dsw-radius-md); padding: 5px 14px; font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; }
-      .dsh-agy-acp-primary-button { border: 1px solid transparent; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-layer-3); }
-      .dsh-agy-acp-secondary-button { border: 0.5px solid var(--dsw-alias-border-l4); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
-      .dsh-agy-acp-primary-button:disabled, .dsh-agy-acp-secondary-button:disabled { opacity: 0.4; cursor: default; }
-      .dsh-agy-acp-loading { display: flex; justify-content: center; padding: 32px; }
-      .dsh-agy-acp-spinner { box-sizing: border-box; width: 20px; height: 20px; border: 2px solid var(--dsw-alias-border-l3); border-top-color: var(--dsw-alias-brand-primary); border-radius: 50%; animation: dsh-agy-acp-spin 800ms linear infinite; }
-      .dsh-agy-acp-quota-card { margin-bottom: 16px; padding: 14px 16px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg, 12px); background: var(--dsw-alias-bg-layer-2, transparent); }
-      .dsh-agy-acp-quota-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-      .dsh-agy-acp-quota-title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; }
-      .dsh-agy-acp-quota-hint { margin: 4px 0 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
-      .dsh-agy-acp-quota-groups { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
-      .dsh-agy-acp-quota-group { padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-      .dsh-agy-acp-quota-group:first-child { padding-top: 0; border-top: 0; }
-      .dsh-agy-acp-quota-group-name { font-size: 12px; line-height: 18px; font-weight: 500; }
-      .dsh-agy-acp-quota-group-desc { margin: 2px 0 6px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
-      .dsh-agy-acp-quota-buckets { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; margin-top: 6px; }
-      .dsh-agy-acp-quota-bucket { display: flex; flex-direction: column; gap: 4px; }
-      .dsh-agy-acp-quota-bucket-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 18px; }
-      .dsh-agy-acp-quota-bucket-label { color: var(--dsw-alias-label-secondary); }
-      .dsh-agy-acp-quota-bucket-pct { font-weight: 500; font-variant-numeric: tabular-nums; }
-      .dsh-agy-acp-quota-bar { height: 5px; border-radius: 999px; background: var(--dsw-alias-border-l2); overflow: hidden; }
-      .dsh-agy-acp-quota-fill { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary); transition: width 160ms ease; }
-      .dsh-agy-acp-quota-reset, .dsh-agy-acp-quota-meta { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
-      .dsh-agy-acp-quota-meta { margin: 10px 0 0; }
-      @keyframes dsh-agy-acp-spin { to { transform: rotate(360deg); } }
-    `
 
     function usePopoverPosition(open, rootRef, panelRef, setOpen, optionsOrMinWidth = 312) {
       const opts = typeof optionsOrMinWidth === 'object' && optionsOrMinWidth !== null
@@ -1404,30 +1332,12 @@ window.__ModuleLoader__.load({
       return pos
     }
 
-    function popoverPanelStyle(pos, minW = 300, maxW = 440) {
+    function popoverPositionStyle(pos, minW = 300, maxW = 440) {
       return {
-        position: 'fixed',
-        zIndex: 1100,
-        boxSizing: 'border-box',
-        width: 'max-content',
         minWidth: `min(${minW}px, calc(100vw - 24px))`,
         maxWidth: `min(${maxW}px, calc(100vw - 24px))`,
-        padding: '16px',
-        border: '1px solid var(--dsw-alias-border-l1)',
-        borderRadius: 'var(--dsw-radius-lg, 12px)',
-        background: 'var(--dsw-specific-menu)',
-        backdropFilter: 'var(--dsw-menu-backdrop-filter, none)',
-        boxShadow: 'var(--dsw-elevation-prominent)',
-        fontSize: '12px',
-        lineHeight: '18px',
-        color: 'var(--dsw-alias-label-secondary)',
-        cursor: 'default',
-        maxHeight: 'calc(100dvh - 24px)',
-        overflowX: 'hidden',
-        overflowY: 'auto',
         left: `${pos?.left ?? 12}px`,
         bottom: `${pos?.bottom ?? 56}px`,
-        margin: 0,
       }
     }
 
@@ -1778,12 +1688,18 @@ window.__ModuleLoader__.load({
       }
 
       const copySummary = () => {
+        const text = JSON.stringify({ session: diag.session, status, sessionBilling }, null, 2)
+        const onCopied = () => setDiag(prev => ({ ...prev, notice: t('diagnosticsCopied') }))
         try {
+          if (typeof writeClipboard === 'function') {
+            void Promise.resolve(writeClipboard(text)).then(ok => {
+              if (ok !== false) onCopied()
+            }, () => {})
+            return
+          }
           const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
           if (!clipboard || typeof clipboard.writeText !== 'function') return
-          void clipboard.writeText(JSON.stringify({ session: diag.session, status, sessionBilling }, null, 2)).then(() => {
-            setDiag(prev => ({ ...prev, notice: t('diagnosticsCopied') }))
-          }, () => {})
+          void clipboard.writeText(text).then(onCopied, () => {})
         } catch {
           // Clipboard is best-effort.
         }
@@ -1836,12 +1752,12 @@ window.__ModuleLoader__.load({
         summary = `ACP · ${orchRoleLabel}${orchStepSuffix}`
       }
 
-      const dotColor = {
-        brand: 'var(--dsw-alias-brand-primary)',
-        warn: 'var(--dsw-alias-state-warn-label)',
-        error: 'var(--dsw-alias-state-error-primary)',
-        success: 'var(--dsw-alias-state-success-primary)',
-        muted: 'var(--dsw-alias-label-tertiary)',
+      const dotState = {
+        brand: 'ongoing',
+        warn: 'warning',
+        error: 'error',
+        success: 'done',
+        muted: 'idle',
       }[tone]
       const textColor = tone === 'error'
         ? 'var(--dsw-alias-state-error-primary)'
@@ -1864,18 +1780,6 @@ window.__ModuleLoader__.load({
         contextPctText = contextPct > 0 && contextPct < 10 ? `${contextPct.toFixed(1)}%` : `${Math.round(contextPct)}%`
       }
 
-      const actionBtnStyle = {
-        border: '0.5px solid var(--dsw-alias-border-l4)',
-        background: 'var(--dsw-alias-bg-layer-3)',
-        color: 'var(--dsw-alias-label-primary)',
-        borderRadius: 'var(--dsw-radius-md, 8px)',
-        padding: '2px 8px',
-        font: 'inherit',
-        fontSize: '12px',
-        lineHeight: '18px',
-        cursor: diag.busy ? 'default' : 'pointer',
-        opacity: diag.busy ? 0.6 : 1,
-      }
       const billingRows = sessionBilling.turns > 0
         ? [
             sessionBilling.cacheHit !== null && [t('usageCacheHit'), `${sessionBilling.cacheHit}%`],
@@ -1886,25 +1790,6 @@ window.__ModuleLoader__.load({
           ].filter(Boolean)
         : []
       const diagItem = diag.session
-      const sectionHeadingStyle = {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '12px',
-        fontWeight: 500,
-        color: 'var(--dsw-alias-label-primary)',
-      }
-      const cardStyle = {
-        boxSizing: 'border-box',
-        padding: '10px 12px',
-        border: '0.5px solid var(--dsw-alias-border-l2)',
-        borderRadius: 'var(--dsw-radius-md, 8px)',
-        background: 'var(--dsw-alias-bg-layer-2, transparent)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '6px',
-        minWidth: 0,
-      }
       const modeLabel = ({ default: t('statusModeDefault'), 'accept-edits': t('statusModeAcceptEdits'), auto: t('statusModeAuto'), plan: t('statusModePlan') })[status?.agyMode] || status?.agyMode
       const audit = diagItem?.permissionAudit
       const orchCtxSize = Number(orch?.contextSize ?? contextSize)
@@ -1928,39 +1813,39 @@ window.__ModuleLoader__.load({
 
         return h('div', {
           key: roleKey,
-          style: {
-            ...cardStyle,
-            borderColor: isCurrentRole ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)',
-          },
+          className: `dsh-agy-bento-card${isCurrentRole ? ' is-current' : ''}`,
         },
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', minWidth: 0, overflow: 'hidden' } },
-          h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: '1 1 auto', overflow: 'hidden' } },
-            h('span', { style: { fontSize: '12px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)', flex: 'none', whiteSpace: 'nowrap' } }, label),
-            modelShort ? h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '0 5px', borderRadius: '999px', fontSize: '10px', lineHeight: '14px', background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' } }, modelShort) : null),
-          roleActiveNow ? h('span', { style: { flex: 'none', fontSize: '10px', lineHeight: '14px', color: roleKey === 'executor' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-brand-primary)', fontWeight: 500, whiteSpace: 'nowrap' } }, t('orchActiveBadge')) : null),
-        h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', fontSize: '12px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+        h('div', { className: 'dsh-agy-orch-head' },
+          h('span', { className: 'dsh-agy-orch-role' },
+            h('span', { className: 'dsh-agy-orch-role-name' }, label),
+            modelShort ? h('span', { className: 'dsh-agy-orch-model-pill' }, modelShort) : null),
+          roleActiveNow
+            ? h('span', { className: `dsh-agy-orch-active-tag${roleKey === 'executor' ? ' is-executor' : ''}` }, t('orchActiveBadge'))
+            : null),
+        h('div', { className: 'dsh-agy-bento-metric' },
           pct !== null
             ? h('span', null, `${formatCompactTokens(usedVal)} / ${formatCompactTokens(orchCtxSize)}`)
-            : h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontWeight: 400 } }, '—'),
-          pctText ? h('span', { style: { fontSize: '11px', color: pct >= 50 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-secondary)' } }, pctText) : null),
+            : h('span', { className: 'dsh-agy-bento-muted-val' }, '—'),
+          pctText ? h('span', { className: `dsh-agy-bento-pct${pct >= 50 ? ' is-warn' : ''}` }, pctText) : null),
         pct !== null
-          ? h('div', { 'aria-hidden': true, style: { height: '4px', borderRadius: '999px', background: 'var(--dsw-alias-border-l2)', overflow: 'hidden' } },
-              h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, pct))}%`, borderRadius: '999px', background: pct >= 50 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-brand-primary)' } }))
+          ? h('div', { 'aria-hidden': true, className: 'dsh-agy-bar-track' },
+              h('div', { className: `dsh-agy-bar-fill${pct >= 50 ? ' is-warn' : ''}`, style: { width: `${Math.max(0, Math.min(100, pct))}%` } }))
           : null,
-        h('div', { style: { fontSize: '11px', lineHeight: '15px', color: isColdLast ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums' } },
+        h('div', { className: `dsh-agy-orch-hit${isColdLast ? ' is-warn' : ''}` },
           isColdLast
             ? t('orchColdPrefillTag', { tokens: formatCompactTokens(Number(roleData.lastInputTokens)) })
             : (lastHit !== null && lastHit !== undefined)
               ? t('orchLastAvgHit', { last: lastHit, avg: avgHit ?? lastHit })
               : t('orchAcpOnlyMetric')),
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', fontSize: '10px', lineHeight: '14px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
+        h('div', { className: 'dsh-agy-orch-foot' },
           h('span', null, roleData?.steps > 0 ? t('orchStepsCount', { count: roleData.steps }) : t('orchIdleBadge')),
-          ageText ? h('span', { style: { color: ageCool ? 'var(--dsw-alias-state-warn-label)' : undefined } }, ageCool ? `${ageText} · ${t('orchStaleHint')}` : ageText) : null))
+          ageText ? h('span', { className: ageCool ? 'dsh-agy-warn-text' : undefined }, ageCool ? `${ageText} · ${t('orchStaleHint')}` : ageText) : null))
       }
 
-      return h('span', { ref: rootRef, style: { display: 'inline-flex', alignItems: 'center', flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }, 'data-composer-stat': 'antigravity-acp-status' },
+      return h('span', { ref: rootRef, className: 'dsh-agy-status-anchor', 'data-composer-stat': 'antigravity-acp-status' },
         h('button', {
           type: 'button',
+          className: 'dsh-agy-status-btn',
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
           'aria-label': summary,
@@ -1969,157 +1854,127 @@ window.__ModuleLoader__.load({
           onMouseLeave: () => setHovered(false),
           onClick: () => setOpen(current => !current),
           style: {
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            boxSizing: 'border-box',
-            padding: '1px 8px',
-            border: 'none',
-            borderRadius: 'var(--dsw-radius-sm, 6px)',
             background: open || hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
             color: textColor,
-            font: 'inherit',
-            fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
             lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
-            fontVariantNumeric: 'tabular-nums',
-            whiteSpace: 'nowrap',
             maxWidth: 'min(340px, 100%)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            cursor: 'pointer',
           },
         },
           h('span', {
             className: pulsing ? 'dsh-agy-acp-status-dot is-pulsing' : 'dsh-agy-acp-status-dot',
             'aria-hidden': true,
-            style: { width: '6px', height: '6px', borderRadius: '50%', flex: 'none', background: dotColor },
-          }),
-          h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, summary)),
+          }, StateDot ? h(StateDot, { state: dotState, size: 6 }) : null),
+          h('span', { className: 'dsh-agy-status-text' }, summary)),
         open ? h(PortalOverlay, { useDocumentPortal },
-          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), style: popoverPanelStyle(pos, popMinW, popMaxW) },
-            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '10px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } },
+          h(MenuSurface, { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), className: 'dsh-agy-popover-surface', style: popoverPositionStyle(pos, popMinW, popMaxW) },
+            h('div', { className: 'dsh-agy-pop-head' },
               h('span', null, t('statusPopoverTitle')),
-              h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '11px', fontWeight: 400 } },
-                status?.accountTier ? h('span', { style: { padding: '0 6px', borderRadius: '999px', background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' } }, status.accountTier) : null,
-                modeLabel ? h('span', { style: { padding: '0 6px', borderRadius: '999px', border: '0.5px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)' } }, modeLabel) : null,
-                status?.sandbox === true ? h('span', { style: { padding: '0 6px', borderRadius: '999px', border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent)', color: 'var(--dsw-alias-state-business-primary)' } }, t('statusSandboxBadge')) : null,
-                h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--dsw-alias-label-tertiary)' } },
-                  h('span', { 'aria-hidden': true, style: { width: '6px', height: '6px', borderRadius: '50%', background: dotColor } }), t('diagnosticsLive')))),
+              h('span', { className: 'dsh-agy-pop-badges' },
+                status?.accountTier ? h(Tag, { tone: 'neutral' }, status.accountTier) : null,
+                modeLabel ? h(Tag, { tone: 'outline' }, modeLabel) : null,
+                status?.sandbox === true ? h(Tag, { tone: 'info' }, t('statusSandboxBadge')) : null,
+                h(Tag, { tone: dotState === 'error' ? 'danger' : dotState === 'warning' ? 'warning' : dotState === 'done' ? 'success' : 'neutral' },
+                  StateDot ? h(StateDot, { state: dotState, size: 6 }) : null,
+                  t('diagnosticsLive')))),
             status?.lastNotice?.title
               ? h('div', {
                   role: 'status',
-                  style: {
-                    marginBottom: '10px',
-                    padding: '6px 10px',
-                    borderRadius: 'var(--dsw-radius-md, 8px)',
-                    border: `0.5px solid ${status.lastNotice.severity === 'error' ? 'var(--dsw-alias-state-error-primary)' : status.lastNotice.severity === 'warning' ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-border-l2)'}`,
-                    background: 'var(--dsw-alias-bg-layer-2, transparent)',
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                  },
+                  className: 'dsh-agy-pop-notice',
+                  'data-severity': status.lastNotice.severity || 'info',
                 },
-                h('div', { style: { fontWeight: 500, color: status.lastNotice.severity === 'error' ? 'var(--dsw-alias-state-error-primary)' : status.lastNotice.severity === 'warning' ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-primary)' } }, `${t('statusNoticeLabel')} · ${status.lastNotice.title}`),
-                status.lastNotice.description ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', marginTop: '2px', overflowWrap: 'anywhere' } }, status.lastNotice.description) : null)
+                h('div', { className: 'dsh-agy-pop-notice-title' }, `${t('statusNoticeLabel')} · ${status.lastNotice.title}`),
+                status.lastNotice.description ? h('div', { className: 'dsh-agy-pop-notice-desc' }, status.lastNotice.description) : null)
               : null,
             orch
-              ? h('div', { 'data-antigravity-orchestrator-panel': 'true', style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' } },
-                  h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(176px, 1fr))', gap: '8px' } },
+              ? h('div', { 'data-antigravity-orchestrator-panel': 'true', className: 'dsh-agy-orch-panel' },
+                  h('div', { className: 'dsh-agy-orch-grid' },
                     renderOrchRoleCard('planner', orch.planner, t('orchRolePlanner')),
                     renderOrchRoleCard('executor', orch.executor, t('orchRoleExecutor'))),
-                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
+                  h('div', { className: 'dsh-agy-orch-summary' },
                     h('span', null, t('orchHandoffReviewSummary', { handoffs: orch.handoffCount ?? 0, reviews: orch.reviewCount ?? 0 })),
-                    h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                    h('span', { className: 'dsh-agy-orch-summary-right' },
                       orch.nativeSubagentCalls > 0
-                        ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('orchNativeSubagentWarn', { count: orch.nativeSubagentCalls }))
+                        ? h('span', { className: 'dsh-agy-warn-text' }, t('orchNativeSubagentWarn', { count: orch.nativeSubagentCalls }))
                         : null,
                       h('span', null, orch.telemetrySource === 'transcript' ? t('orchSourceExact') : t('orchSourceAcp')))),
                   orchHealthHint
-                    ? h('div', { style: { fontSize: '11px', lineHeight: '15px', color: 'var(--dsw-alias-state-warn-label)' } }, orchHealthHint)
+                    ? h('div', { className: 'dsh-agy-warn-text' }, orchHealthHint)
                     : null)
               : null,
             diag.status === 'ready' && !diagItem
-              ? h('p', { style: { margin: '0 0 10px', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusSessionNoBinding'))
-              : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(156px, 1fr))', gap: '8px' } },
-                  h('div', { style: cardStyle },
-                    h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusCardContext')),
-                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+              ? h('p', { className: 'dsh-agy-pop-empty' }, t('statusSessionNoBinding'))
+              : h('div', { className: 'dsh-agy-bento-grid' },
+                  h('div', { className: 'dsh-agy-bento-card' },
+                    h('div', { className: 'dsh-agy-bento-label' }, t('statusCardContext')),
+                    h('div', { className: 'dsh-agy-bento-metric-lg' },
                       contextPct !== null
                         ? h('span', null, `${formatCompactTokens(contextUsedValue)} / ${formatCompactTokens(contextSize)}`)
                         : h('span', null, status?.compacted ? t('statusCompacted') : '—'),
-                      contextPctText ? h('span', { style: { fontSize: '12px', color: contextPct >= 75 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-secondary)' } }, contextPctText) : null),
+                      contextPctText ? h('span', { className: `dsh-agy-bento-pct${contextPct >= 75 ? ' is-warn' : ''}` }, contextPctText) : null),
                     contextPct !== null
-                      ? h('div', { 'aria-hidden': true, style: { height: '5px', borderRadius: '999px', background: 'var(--dsw-alias-border-l2)', overflow: 'hidden' } },
-                          h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, contextPct))}%`, borderRadius: '999px', background: contextPct >= 75 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-brand-primary)' } }))
+                      ? h('div', { 'aria-hidden': true, className: 'dsh-agy-bar-track is-tall' },
+                          h('div', { className: `dsh-agy-bar-fill${contextPct >= 75 ? ' is-warn' : ''}`, style: { width: `${Math.max(0, Math.min(100, contextPct))}%` } }))
                       : null,
                     contextPct !== null && contextPct >= 75
-                      ? h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-state-warn-label)' } }, t('statusContextHighHint'))
+                      ? h('div', { className: 'dsh-agy-warn-text' }, t('statusContextHighHint'))
                       : status?.compacted && contextPct === null
-                        ? h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusContextCompactedHint'))
+                        ? h('div', { className: 'dsh-agy-pop-note' }, t('statusContextCompactedHint'))
                         : null),
-                  h('div', { style: cardStyle },
-                    h('div', { style: { fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusCardBilling')),
-                    h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+                  h('div', { className: 'dsh-agy-bento-card' },
+                    h('div', { className: 'dsh-agy-bento-label' }, t('statusCardBilling')),
+                    h('div', { className: 'dsh-agy-bento-metric-lg' },
                       h('span', null, sessionBilling.turns > 0 ? formatCompactTokens(sessionBilling.totalTokens) : '—'),
-                      sessionBilling.cacheHit !== null ? h('span', { style: { fontSize: '11px', fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' } }, `${t('usageCacheHit')} ${sessionBilling.cacheHit}%`) : null),
+                      sessionBilling.cacheHit !== null ? h('span', { className: 'dsh-agy-bento-hit' }, `${t('usageCacheHit')} ${sessionBilling.cacheHit}%`) : null),
                     billingRows.length > 0
                       ? h('button', {
                           type: 'button',
+                          className: 'dsh-agy-billing-toggle',
                           'aria-expanded': billingOpen,
                           onClick: () => setBillingOpen(current => !current),
-                          style: { border: 0, padding: 0, background: 'transparent', color: 'var(--dsw-alias-state-business-primary)', font: 'inherit', fontSize: '11px', lineHeight: '16px', textAlign: 'left', cursor: 'pointer' },
                         }, `${billingOpen ? '▾' : '▸'} ${t('statusBillingDetails', { count: sessionBilling.turns })}`)
                       : null,
                     billingOpen && billingRows.length > 0
-                      ? h('dl', { style: { display: 'grid', gridTemplateColumns: 'minmax(60px, auto) minmax(0, 1fr)', gap: '3px 8px', margin: 0, paddingTop: '4px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', fontSize: '11px' } },
+                      ? h('dl', { className: 'dsh-agy-kv-dl is-compact' },
                           billingRows.flatMap(([label, val], idx) => [
-                            h('dt', { key: `bdt-${idx}`, style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, label),
-                            h('dd', { key: `bdd-${idx}`, style: { margin: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, val),
+                            h('dt', { key: `bdt-${idx}` }, label),
+                            h('dd', { key: `bdd-${idx}` }, val),
                           ]))
-                      : null))),
-            h('div', { style: { marginTop: '10px', paddingTop: '10px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '6px' } },
-              h('div', { style: sectionHeadingStyle },
+                      : null)),
+            h('div', { className: 'dsh-agy-diag-section' },
+              h('div', { className: 'dsh-agy-section-heading' },
                 h('span', null, t('statusSessionControls')),
-                h('button', {
-                  type: 'button',
+                h(Button, {
+                  variant: 'ghost',
+                  size: 'sm',
+                  icon: IconRefreshOutlineRegular ? h(IconRefreshOutlineRegular, { size: 12 }) : null,
                   onClick: () => { void loadDiag() },
-                  style: {
-                    border: 0, padding: 0, background: 'transparent', font: 'inherit', fontSize: '12px',
-                    color: 'var(--dsw-alias-state-business-primary)', cursor: 'pointer',
-                  },
                 }, t('diagnosticsRefresh'))),
-              diag.error ? h('p', { role: 'alert', style: { margin: 0, fontSize: '11px', color: 'var(--dsw-alias-state-error-primary)' } }, diag.error) : null,
-              diag.notice ? h('p', { role: 'status', style: { margin: 0, fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' } }, diag.notice) : null,
+              diag.error ? h(FailureNotice, { message: diag.error }) : null,
+              diag.notice ? h('p', { role: 'status', className: 'dsh-agy-diag-notice' }, diag.notice) : null,
               diagItem
-                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', lineHeight: '16px' } },
-                    h('div', { style: { color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' } },
+                ? h('div', { className: 'dsh-agy-diag-body' },
+                    h('div', { className: 'dsh-agy-diag-meta' },
                       `${t('diagnosticsModel')}: ${diagItem.lastAgyModel ?? '—'}${diagItem.lastReasoningEffort ? ` / ${diagItem.lastReasoningEffort}` : ''}${audit ? ` · ${t('diagnosticsPermAudit', { allowed: audit.allowed, denied: audit.denied })}` : ''}${diagItem.permissionBypassed ? ` · ${t('diagnosticsPermBypassed')}` : ''}`),
-                    h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' } },
-                      h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('reconnect', 'diagnosticsReconnectDone') }, style: actionBtnStyle }, diag.busy === 'reconnect' ? t('diagnosticsReconnectBusy') : t('diagnosticsReconnect')),
-                      diagItem.hasLiveSession ? h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('probeSessions', '') }, style: actionBtnStyle }, t('diagnosticsProbe')) : null,
-                      diagItem.homeChanged ? h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('recoverState', 'diagnosticsRecoverDone') }, style: actionBtnStyle }, t('diagnosticsRecoverHome')) : null,
-                      diagItem.useRecordedAgyHome ? h('button', { type: 'button', disabled: Boolean(diag.busy), onClick: () => { void act('clearRecoverState', 'diagnosticsClearRecoverDone') }, style: actionBtnStyle }, t('diagnosticsClearRecoverHome')) : null,
-                      h('button', { type: 'button', onClick: copySummary, style: actionBtnStyle }, t('diagnosticsCopy'))))
-                : null),
+                    h('div', { className: 'dsh-agy-diag-actions' },
+                      h(Button, { variant: 'outline', size: 'sm', disabled: Boolean(diag.busy), onClick: () => { void act('reconnect', 'diagnosticsReconnectDone') } }, diag.busy === 'reconnect' ? t('diagnosticsReconnectBusy') : t('diagnosticsReconnect')),
+                      diagItem.hasLiveSession ? h(Button, { variant: 'outline', size: 'sm', disabled: Boolean(diag.busy), onClick: () => { void act('probeSessions', '') } }, t('diagnosticsProbe')) : null,
+                      diagItem.homeChanged ? h(Button, { variant: 'outline', size: 'sm', disabled: Boolean(diag.busy), onClick: () => { void act('recoverState', 'diagnosticsRecoverDone') } }, t('diagnosticsRecoverHome')) : null,
+                      diagItem.useRecordedAgyHome ? h(Button, { variant: 'outline', size: 'sm', disabled: Boolean(diag.busy), onClick: () => { void act('clearRecoverState', 'diagnosticsClearRecoverDone') } }, t('diagnosticsClearRecoverHome')) : null,
+                      h(Button, {
+                        variant: 'ghost',
+                        size: 'sm',
+                        icon: IconCopyOutlineRegular ? h(IconCopyOutlineRegular, { size: 12 }) : null,
+                        onClick: copySummary,
+                      }, t('diagnosticsCopy'))))
+                : null)),
         ) : null,
       )
     }
 
     function SandboxIcon() {
-      return h('svg', {
-        viewBox: '0 0 16 16',
-        width: 14,
-        height: 14,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.4,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': true,
-        style: { width: '14px', height: '14px', flex: 'none' },
-      },
-      h('rect', { x: 2.25, y: 2.75, width: 11.5, height: 10.5, rx: 2.25 }),
-      h('path', { d: 'M5.25 6.25 7.25 8l-2 1.75' }),
-      h('path', { d: 'M8.5 9.75h2.25' }))
+      return IconTerminalOutlineRegular
+        ? h(IconTerminalOutlineRegular, { size: 14, className: 'dsh-agy-icon-fixed', 'aria-hidden': true })
+        : h('span', { 'aria-hidden': true }, '>_')
     }
 
     /** Input-bar left chip toggling per-session agy terminal isolation (Option B). */
@@ -2332,12 +2187,13 @@ window.__ModuleLoader__.load({
         'aria-live': 'polite',
       },
       h('div', { className: 'dsh-agy-family-lock-panel' },
-        h('span', { className: 'dsh-agy-family-lock-dot', 'aria-hidden': true }),
+        StateDot ? h(StateDot, { state: 'warning', size: 6 }) : h('span', { className: 'dsh-agy-family-lock-dot', 'aria-hidden': true }),
         h('div', { className: 'dsh-agy-family-lock-copy' },
           h('span', { className: 'dsh-agy-family-lock-text' }, reasonText),
           errorText ? h('span', { className: 'dsh-agy-family-lock-err' }, errorText) : null),
-        canRestore ? h('button', {
-          type: 'button',
+        canRestore ? h(Button, {
+          variant: 'outline',
+          size: 'sm',
           className: 'dsh-agy-family-lock-btn',
           disabled: busy,
           onClick: () => { void restore() },
@@ -2440,49 +2296,41 @@ window.__ModuleLoader__.load({
           onClick: () => setOpen(current => !current),
         }, h(QuotaIcon), h('span', null, pillText)),
         open ? h(PortalOverlay, { useDocumentPortal },
-          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('quotaTitle'), style: popoverPanelStyle(pos, 320, 420) },
-            h('div', {
-              style: {
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px',
-                marginBottom: '8px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500,
-              },
-            },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h(QuotaIcon), t('quotaTitle')),
-            h('button', {
-              type: 'button',
-              disabled: snapshot.refreshing,
-              onClick: () => quota.refresh(),
-              style: {
-                border: 0, padding: 0, background: 'transparent', font: 'inherit', fontSize: '12px',
-                color: snapshot.refreshing ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-state-business-primary)',
-                cursor: snapshot.refreshing ? 'default' : 'pointer',
-              },
-            }, snapshot.refreshing ? t('quotaRefreshing') : t('quotaRefresh'))),
-            snapshot.status === 'loading' && !snapshot.data ? h('p', { style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, t('quotaLoading')) : null,
-            snapshot.error ? h('p', { style: { margin: '0 0 8px', color: 'var(--dsw-alias-state-error-primary)' } }, snapshot.error) : null,
-            groups.length > 0 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px', paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
+          h(MenuSurface, { ref: panelRef, role: 'dialog', 'aria-label': t('quotaTitle'), className: 'dsh-agy-popover-surface', style: popoverPositionStyle(pos, 320, 420) },
+            h('div', { className: 'dsh-agy-pop-head' },
+              h('span', { className: 'dsh-agy-pop-title-icon' }, h(QuotaIcon), t('quotaTitle')),
+              h(Button, {
+                variant: 'ghost',
+                size: 'sm',
+                icon: IconRefreshOutlineRegular ? h(IconRefreshOutlineRegular, { size: 12 }) : null,
+                disabled: snapshot.refreshing,
+                onClick: () => quota.refresh(),
+              }, snapshot.refreshing ? t('quotaRefreshing') : t('quotaRefresh'))),
+            snapshot.status === 'loading' && !snapshot.data ? h('p', { className: 'dsh-agy-pop-note' }, t('quotaLoading')) : null,
+            snapshot.error ? h(FailureNotice, { message: snapshot.error }) : null,
+            groups.length > 0 ? h('div', { className: 'dsh-agy-quota-pop-groups' },
               groups.map((group, idx) => {
                 const isActive = primaryGroup && group.name === primaryGroup.name
                 return h('div', {
                   key: group.name,
-                  style: idx > 0 ? { paddingTop: '10px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } : undefined,
+                  className: `dsh-agy-quota-pop-group${idx > 0 ? ' is-sep' : ''}`,
                 },
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', marginBottom: '6px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } },
+                h('div', { className: 'dsh-agy-quota-pop-group-head' },
                   h('span', null, group.name),
-                  isActive ? h('span', { style: { fontSize: '11px', padding: '0 6px', borderRadius: '999px', background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)', fontWeight: 400 } }, t('quotaActiveGroup')) : null),
-                h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+                  isActive ? h(Tag, { tone: 'neutral' }, t('quotaActiveGroup')) : null),
+                h('div', { className: 'dsh-agy-quota-pop-buckets' },
                   orderQuotaBuckets(group.buckets).map(bucket => {
                     const resetText = formatQuotaReset(bucket.resetTime, t)
-                    return h('div', { key: bucket.id, style: { display: 'flex', flexDirection: 'column', gap: '3px' } },
-                      h('div', { style: { display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' } },
-                        h('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, quotaBucketLabel(bucket, t)),
-                        h('span', { style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } }, `${bucket.remainingPercent}%`)),
-                      h('div', { 'aria-hidden': true, style: { height: '5px', borderRadius: '999px', background: 'var(--dsw-alias-border-l2)', overflow: 'hidden' } },
-                        h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, bucket.remainingPercent))}%`, borderRadius: '999px', background: 'var(--dsw-alias-brand-primary)' } })),
-                      resetText ? h('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } }, resetText) : null)
+                    return h('div', { key: bucket.id, className: 'dsh-agy-acp-quota-bucket' },
+                      h('div', { className: 'dsh-agy-acp-quota-bucket-row' },
+                        h('span', { className: 'dsh-agy-acp-quota-bucket-label' }, quotaBucketLabel(bucket, t)),
+                        h('span', { className: 'dsh-agy-acp-quota-bucket-pct' }, `${bucket.remainingPercent}%`)),
+                      h('div', { 'aria-hidden': true, className: 'dsh-agy-bar-track is-tall' },
+                        h('div', { className: 'dsh-agy-bar-fill', style: { width: `${Math.max(0, Math.min(100, bucket.remainingPercent))}%` } })),
+                      resetText ? h('span', { className: 'dsh-agy-acp-quota-reset' }, resetText) : null)
                   })))
               })) : null,
-            snapshot.data?.fetchedAt ? h('p', { style: { margin: '10px 0 0', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
+            snapshot.data?.fetchedAt ? h('p', { className: 'dsh-agy-acp-quota-meta' },
               `${t('quotaUpdatedAt', { time: formatClockTime(snapshot.data.fetchedAt) })}${snapshot.stale ? t('quotaStaleTag') : ''}`) : null),
         ) : null,
       )
@@ -2522,16 +2370,13 @@ window.__ModuleLoader__.load({
         [t('usageOutput'), outputContent],
       ].filter(Boolean)
 
-      return h('span', { ref: rootRef, 'data-antigravity-turn-usage': 'true', style: { display: 'inline-flex', alignItems: 'center' } },
+      return h('span', { ref: rootRef, 'data-antigravity-turn-usage': 'true', className: 'dsh-agy-turn-usage-anchor' },
         h('button', {
           type: 'button',
+          className: 'dsh-agy-turn-usage-btn',
           style: {
-            display: 'inline-flex', alignItems: 'center', gap: '5px', height: '24px', padding: '0 6px',
-            border: 'none', borderRadius: 'var(--dsw-radius-sm, 6px)',
             background: open || hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
             color: open || hovered ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-tertiary)',
-            font: 'inherit', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
-            fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', cursor: 'pointer',
           },
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
@@ -2541,37 +2386,37 @@ window.__ModuleLoader__.load({
           onClick: () => setOpen(current => !current),
         }, h(DatabaseIcon), h('span', null, triggerLabel)),
         open ? h(PortalOverlay, { useDocumentPortal },
-          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('turnUsageTitle'), style: popoverPanelStyle(pos, 300, 440) },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '16px', marginBottom: '8px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } },
-              h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h(DatabaseIcon), t('turnUsageTitle')),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, exactCount(usage.totalTokens))),
-            h('dl', { style: { display: 'grid', gridTemplateColumns: 'minmax(76px, auto) minmax(0, 1fr)', gap: '6px 16px', margin: 0, paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)' } },
+          h(MenuSurface, { ref: panelRef, role: 'dialog', 'aria-label': t('turnUsageTitle'), className: 'dsh-agy-popover-surface', style: popoverPositionStyle(pos, 300, 440) },
+            h('div', { className: 'dsh-agy-pop-head' },
+              h('span', { className: 'dsh-agy-pop-title-icon' }, h(DatabaseIcon), t('turnUsageTitle')),
+              h('span', { className: 'dsh-agy-tnum' }, exactCount(usage.totalTokens))),
+            h('dl', { className: 'dsh-agy-kv-dl' },
               rows.flatMap(([label, val], idx) => [
-                h('dt', { key: `dt-${idx}`, style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, label),
-                h('dd', { key: `dd-${idx}`, style: { margin: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' } }, val),
+                h('dt', { key: `dt-${idx}` }, label),
+                h('dd', { key: `dd-${idx}` }, val),
               ])),
             usage.orchestrator && (usage.orchestrator.planner || usage.orchestrator.executor)
-              ? h('div', { 'data-antigravity-turn-orchestrator': 'true', style: { marginTop: '10px', paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '6px' } },
-                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } },
+              ? h('div', { 'data-antigravity-turn-orchestrator': 'true', className: 'dsh-agy-turn-orch-box' },
+                  h('div', { className: 'dsh-agy-turn-orch-head' },
                     h('span', null, t('orchTurnBreakdownTitle')),
-                    h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontWeight: 400 } }, usage.orchestrator.telemetrySource === 'transcript' ? t('orchSourceExact') : t('orchSourceAcp'))),
+                    h('span', { className: 'dsh-agy-pop-note' }, usage.orchestrator.telemetrySource === 'transcript' ? t('orchSourceExact') : t('orchSourceAcp'))),
                   ['planner', 'executor'].map(roleKey => {
                     const role = usage.orchestrator[roleKey]
                     if (!role) return null
                     const roleLabel = roleKey === 'planner' ? t('orchRolePlanner') : t('orchRoleExecutor')
                     const shortModel = shortOrchestratorModel(role.model)
                     const hitPct = role.lastCacheHitPct ?? role.avgCacheHitPct
-                    return h('div', { key: roleKey, style: { display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '11px', lineHeight: '16px', fontVariantNumeric: 'tabular-nums' } },
-                      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
-                        h('span', { style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } }, `${roleLabel}${shortModel ? ` · ${shortModel}` : ''}`),
-                        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                    return h('div', { key: roleKey, className: 'dsh-agy-turn-orch-row' },
+                      h('div', { className: 'dsh-agy-turn-orch-row-head' },
+                        h('span', { className: 'dsh-agy-turn-orch-role' }, `${roleLabel}${shortModel ? ` · ${shortModel}` : ''}`),
+                        h('span', { className: 'dsh-agy-turn-orch-badges' },
                           role.coldPrefills > 0
-                            ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('orchTurnColdBadge', { count: role.coldPrefills }))
+                            ? h('span', { className: 'dsh-agy-warn-text' }, t('orchTurnColdBadge', { count: role.coldPrefills }))
                             : null,
                           hitPct !== undefined && hitPct !== null
-                            ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('usageCacheHit')} ${hitPct}%`)
+                            ? h('span', { className: 'dsh-agy-turn-orch-hit' }, `${t('usageCacheHit')} ${hitPct}%`)
                             : null)),
-                      h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('orchTurnRoleStats', {
+                      h('div', { className: 'dsh-agy-pop-note' }, t('orchTurnRoleStats', {
                         steps: role.steps ?? 0,
                         inTok: formatCompactTokens(role.uncachedInputTokens ?? 0),
                         cacheTok: formatCompactTokens(role.cacheReadTokens ?? 0),
@@ -2579,7 +2424,7 @@ window.__ModuleLoader__.load({
                       })))
                   }))
               : null,
-            h('p', { style: { margin: '10px 0 0', paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('turnUsageExplain'))),
+            h('p', { className: 'dsh-agy-turn-usage-explain' }, t('turnUsageExplain'))),
         ) : null,
       )
     }
@@ -2733,47 +2578,22 @@ window.__ModuleLoader__.load({
     }
 
     function ToolCategoryIcon({ category, color }) {
-      const base = {
-        viewBox: '0 0 16 16',
-        width: 14,
-        height: 14,
-        fill: 'none',
-        stroke: color || 'currentColor',
-        strokeWidth: 1.35,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': true,
-        style: { width: '14px', height: '14px', flex: '0 0 auto' },
+      const IconComp = category === 'read'
+        ? IconCodeOutlineRegular
+        : category === 'edit'
+          ? IconEditOutlineRegular
+          : category === 'search'
+            ? IconSearchOutlineRegular
+            : category === 'execute'
+              ? IconTerminalOutlineRegular
+              : category === 'fetch'
+                ? IconGlobeOutlineRegular
+                : IconSparkleRegular
+      if (!IconComp) {
+        return h('span', { className: 'dsh-agy-cat-icon', style: { color: color || 'currentColor' }, 'aria-hidden': true }, '•')
       }
-      if (category === 'read') {
-        return h('svg', base,
-          h('rect', { x: 3, y: 2.25, width: 10, height: 11.5, rx: 1.5 }),
-          h('path', { d: 'M5.5 5.75h5M5.5 8.25h5M5.5 10.75h3.25' }))
-      }
-      if (category === 'edit') {
-        return h('svg', base,
-          h('path', { d: 'M10.8 2.8l2.4 2.4-7.2 7.2-2.8.6.6-2.8 7-7.4z' }),
-          h('path', { d: 'M9.2 4.4l2.4 2.4' }))
-      }
-      if (category === 'search') {
-        return h('svg', base,
-          h('circle', { cx: 7.25, cy: 7.25, r: 4.25 }),
-          h('path', { d: 'M10.5 10.5l2.75 2.75' }))
-      }
-      if (category === 'execute') {
-        return h('svg', base,
-          h('path', { d: 'M2.75 4.75L6 8l-3.25 3.25' }),
-          h('path', { d: 'M8 11.25h5.25' }))
-      }
-      if (category === 'fetch') {
-        return h('svg', base,
-          h('circle', { cx: 8, cy: 8, r: 5.5 }),
-          h('path', { d: 'M2.75 8h10.5M8 2.5c1.6 1.6 2.25 3.5 2.25 5.5S9.6 11.9 8 13.5M8 2.5C6.4 4.1 5.75 6 5.75 8S6.4 11.9 8 13.5' }))
-      }
-      // Default sparkle icon for MCP / general tool calls.
-      return h('svg', base,
-        h('path', { d: 'M8 2.25l1.2 3.3 3.3 1.2-3.3 1.2L8 11.25l-1.2-3.3-3.3-1.2 3.3-1.2L8 2.25z' }),
-        h('path', { d: 'M12.5 10.75l.5 1.25 1.25.5-1.25.5-.5 1.25-.5-1.25-1.25-.5 1.25-.5.5-1.25z' }))
+      return h('span', { className: 'dsh-agy-cat-icon', style: { color: color || 'currentColor' }, 'aria-hidden': true },
+        h(IconComp, { size: 14 }))
     }
 
     function toolCategoryIconColor(data) {
@@ -2785,54 +2605,167 @@ window.__ModuleLoader__.load({
       return 'var(--dsw-alias-label-tertiary)'
     }
 
-    function renderDiffPreview(item, key, { cwd, openFile } = {}) {
-      const oldLines = typeof item.oldText === 'string' && item.oldText ? item.oldText.split(/\r?\n/) : []
-      const newLines = typeof item.newText === 'string' && item.newText ? item.newText.split(/\r?\n/) : []
+    function renderDiffPreview(item, key, { cwd, openFile, t } = {}) {
+      const oldText = typeof item.oldText === 'string' && item.oldText ? item.oldText : null
+      const newText = typeof item.newText === 'string' ? item.newText : ''
       const displayPath = formatDisplayPath(item.path, cwd)
-      return h('div', {
-        key,
-        style: {
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '2px',
-          fontFamily: 'var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
-          lineHeight: '1.45',
-        },
-      },
-      typeof openFile === 'function' && typeof item.path === 'string' && item.path.trim()
-        ? h('button', {
-            type: 'button',
-            className: 'dsh-agy-file-link-btn',
-            onClick: () => openFile(item.path, Number.isSafeInteger(item.line) ? { line: item.line } : undefined),
-          }, displayPath)
-        : h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 500 } }, displayPath),
-      oldLines.map((line, idx) => h('div', {
-        key: `old-${idx}`,
-        style: {
-          padding: '0 4px',
-          borderRadius: '3px',
-          background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)',
-          color: 'var(--dsw-alias-state-error-primary)',
-          whiteSpace: 'pre-wrap',
-          overflowWrap: 'anywhere',
-        },
-      }, `- ${line}`)),
-      newLines.map((line, idx) => h('div', {
-        key: `new-${idx}`,
-        style: {
-          padding: '0 4px',
-          borderRadius: '3px',
-          background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent)',
-          color: 'var(--dsw-alias-state-success-primary)',
-          whiteSpace: 'pre-wrap',
-          overflowWrap: 'anywhere',
-        },
-      }, `+ ${line}`)))
+      if (typeof DiffBlock === 'function') {
+        return h('div', { key, className: 'dsh-agy-diff-wrap' },
+          typeof openFile === 'function' && typeof item.path === 'string' && item.path.trim()
+            ? h('button', {
+                type: 'button',
+                className: 'dsh-agy-file-link-btn',
+                onClick: () => openFile(item.path, Number.isSafeInteger(item.line) ? { line: item.line } : undefined),
+              }, displayPath)
+            : null,
+          h(DiffBlock, {
+            diffs: [{ path: displayPath, oldText, newText }],
+            labels: {
+              wrap: t ? t('diffWrap') : 'Wrap',
+              unwrap: t ? t('diffUnwrap') : 'No wrap',
+              copy: t ? t('commandsCopy') : 'Copy',
+              copied: t ? t('commandsCopied') : 'Copied',
+              collapseAria: t ? t('diffCollapseAria') : 'Collapse',
+              expandAria: hidden => (t ? t('diffExpandAria', { count: hidden }) : `Show ${hidden} more`),
+              collapse: t ? t('diffCollapse') : 'Collapse',
+              expand: hidden => (t ? t('diffExpand', { count: hidden }) : `Show ${hidden} more`),
+            },
+          }))
+      }
+      const oldLines = oldText ? oldText.split(/\r?\n/) : []
+      const newLines = newText ? newText.split(/\r?\n/) : []
+      return h('div', { key, className: 'dsh-agy-diff-fallback' },
+        typeof openFile === 'function' && typeof item.path === 'string' && item.path.trim()
+          ? h('button', {
+              type: 'button',
+              className: 'dsh-agy-file-link-btn',
+              onClick: () => openFile(item.path, Number.isSafeInteger(item.line) ? { line: item.line } : undefined),
+            }, displayPath)
+          : h('div', { className: 'dsh-agy-diff-path' }, displayPath),
+        oldLines.map((line, idx) => h('div', { key: `old-${idx}`, className: 'dsh-agy-diff-old' }, `- ${line}`)),
+        newLines.map((line, idx) => h('div', { key: `new-${idx}`, className: 'dsh-agy-diff-new' }, `+ ${line}`)))
     }
 
     const TOOL_STYLE_ID = 'dsh-agy-tool-styles'
     const toolStyles = `
+      .dsh-agy-icon-fixed { width: 14px; height: 14px; flex: none; display: inline-flex; }
+      .dsh-agy-cat-icon { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+      .dsh-agy-acp-page { display: flex; flex-direction: column; width: 100%; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-acp-form { display: flex; flex-direction: column; }
+      .dsh-agy-acp-group { padding: 14px 0 4px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-acp-field { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; }
+      .dsh-agy-acp-field + .dsh-agy-acp-field { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-acp-field-head { display: flex; align-items: center; gap: 12px; min-height: 24px; }
+      .dsh-agy-acp-label { flex: 1; min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-acp-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-acp-conflict { margin: 0 0 12px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-acp-loading { display: flex; justify-content: center; padding: 32px; }
+      .dsh-agy-acp-spinner { box-sizing: border-box; width: 20px; height: 20px; border: 2px solid var(--dsw-alias-border-l3); border-top-color: var(--dsw-alias-brand-primary); border-radius: 50%; animation: dsh-agy-acp-spin 800ms linear infinite; }
+      .dsh-agy-acp-quota-card { margin-bottom: 16px; padding: 14px 16px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg, 12px); background: var(--dsw-alias-bg-layer-2, transparent); }
+      .dsh-agy-acp-quota-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .dsh-agy-acp-quota-title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; }
+      .dsh-agy-acp-quota-hint { margin: 4px 0 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-acp-quota-err { margin-top: 8px; }
+      .dsh-agy-acp-quota-groups { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+      .dsh-agy-acp-quota-group { padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-acp-quota-group:first-child { padding-top: 0; border-top: 0; }
+      .dsh-agy-acp-quota-group-name { font-size: 12px; line-height: 18px; font-weight: 500; }
+      .dsh-agy-acp-quota-group-desc { margin: 2px 0 6px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-acp-quota-buckets { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; margin-top: 6px; }
+      .dsh-agy-acp-quota-bucket { display: flex; flex-direction: column; gap: 4px; }
+      .dsh-agy-acp-quota-bucket-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 18px; }
+      .dsh-agy-acp-quota-bucket-label { color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-acp-quota-bucket-pct { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-acp-quota-bar { height: 5px; border-radius: var(--dsw-radius-pill, 999px); background: var(--dsw-alias-border-l2); overflow: hidden; }
+      .dsh-agy-acp-quota-fill { height: 100%; border-radius: var(--dsw-radius-pill, 999px); background: var(--dsw-alias-brand-primary); transition: width 160ms ease; }
+      .dsh-agy-acp-quota-reset, .dsh-agy-acp-quota-meta { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
+      .dsh-agy-acp-quota-meta { margin: 10px 0 0; }
+      .dsh-agy-legacy-section { margin-top: 18px; padding-top: 14px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-legacy-title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-legacy-hint { margin: 4px 0 8px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-legacy-muted { margin: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-legacy-status { margin: 4px 0; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-legacy-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .dsh-agy-legacy-list { margin: 0 0 10px; padding-left: 18px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+      .dsh-agy-legacy-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dsh-agy-modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
+      @keyframes dsh-agy-acp-spin { to { transform: rotate(360deg); } }
+      .dsh-agy-popover-surface { position: fixed; z-index: var(--dsw-z-popover, 110); box-sizing: border-box; width: max-content; padding: 14px 16px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); max-height: calc(100dvh - 24px); overflow-x: hidden; overflow-y: auto; }
+      .dsh-agy-status-anchor { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+      .dsh-agy-status-btn { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; padding: 1px 8px; border: none; border-radius: var(--dsw-radius-sm, 6px); font: inherit; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+      .dsh-agy-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .dsh-agy-acp-status-dot { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+      .dsh-agy-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; color: var(--dsw-alias-label-primary); font-weight: 500; }
+      .dsh-agy-pop-title-icon { display: inline-flex; align-items: center; gap: 6px; }
+      .dsh-agy-pop-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 400; }
+      .dsh-agy-pop-notice { margin-bottom: 10px; padding: 6px 10px; border-radius: var(--dsw-radius-md, 8px); border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2, transparent); font-size: 11px; line-height: 16px; }
+      .dsh-agy-pop-notice[data-severity="error"] { border-color: var(--dsw-alias-state-error-primary); }
+      .dsh-agy-pop-notice[data-severity="warning"] { border-color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-pop-notice-title { font-weight: 500; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-pop-notice[data-severity="error"] .dsh-agy-pop-notice-title { color: var(--dsw-alias-state-error-primary); }
+      .dsh-agy-pop-notice[data-severity="warning"] .dsh-agy-pop-notice-title { color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-pop-notice-desc { color: var(--dsw-alias-label-secondary); margin-top: 2px; overflow-wrap: anywhere; }
+      .dsh-agy-pop-empty { margin: 0 0 10px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-pop-note { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-warn-text { font-size: 11px; line-height: 15px; color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-tnum { font-variant-numeric: tabular-nums; }
+      .dsh-agy-orch-panel { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+      .dsh-agy-orch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(176px, 1fr)); gap: 8px; }
+      .dsh-agy-orch-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; overflow: hidden; }
+      .dsh-agy-orch-role { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+      .dsh-agy-orch-role-name { font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-primary); flex: none; white-space: nowrap; }
+      .dsh-agy-orch-model-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 5px; border-radius: var(--dsw-radius-pill, 999px); font-size: 10px; line-height: 14px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-orch-active-tag { flex: none; font-size: 10px; line-height: 14px; color: var(--dsw-alias-brand-primary); font-weight: 500; white-space: nowrap; }
+      .dsh-agy-orch-active-tag.is-executor { color: var(--dsw-alias-state-success-primary); }
+      .dsh-agy-orch-hit { font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+      .dsh-agy-orch-hit.is-warn { color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-orch-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; line-height: 14px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
+      .dsh-agy-orch-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
+      .dsh-agy-orch-summary-right { display: inline-flex; align-items: center; gap: 6px; }
+      .dsh-agy-bento-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); gap: 8px; }
+      .dsh-agy-bento-card { box-sizing: border-box; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-layer-2, transparent); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .dsh-agy-bento-card.is-current { border-color: var(--dsw-alias-brand-primary); }
+      .dsh-agy-bento-label { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-bento-metric { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .dsh-agy-bento-metric-lg { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .dsh-agy-bento-muted-val { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+      .dsh-agy-bento-pct { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-bento-pct.is-warn { color: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-bento-hit { font-size: 11px; font-weight: 400; color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-bar-track { height: 4px; border-radius: var(--dsw-radius-pill, 999px); background: var(--dsw-alias-border-l2); overflow: hidden; }
+      .dsh-agy-bar-track.is-tall { height: 5px; }
+      .dsh-agy-bar-fill { height: 100%; border-radius: var(--dsw-radius-pill, 999px); background: var(--dsw-alias-brand-primary); }
+      .dsh-agy-bar-fill.is-warn { background: var(--dsw-alias-state-warn-label); }
+      .dsh-agy-billing-toggle { border: 0; padding: 0; background: transparent; color: var(--dsw-alias-state-business-primary); font: inherit; font-size: 11px; line-height: 16px; text-align: left; cursor: pointer; }
+      .dsh-agy-kv-dl { display: grid; grid-template-columns: minmax(76px, auto) minmax(0, 1fr); gap: 6px 16px; margin: 0; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-kv-dl.is-compact { grid-template-columns: minmax(60px, auto) minmax(0, 1fr); gap: 3px 8px; padding-top: 4px; font-size: 11px; }
+      .dsh-agy-kv-dl dt { margin: 0; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-kv-dl dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .dsh-agy-diag-section { margin-top: 10px; padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l2); display: flex; flex-direction: column; gap: 6px; }
+      .dsh-agy-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-diag-notice { margin: 0; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-diag-body { display: flex; flex-direction: column; gap: 4px; font-size: 11px; line-height: 16px; }
+      .dsh-agy-diag-meta { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+      .dsh-agy-diag-actions { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+      .dsh-agy-quota-pop-groups { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-quota-pop-group.is-sep { padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+      .dsh-agy-quota-pop-group-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; color: var(--dsw-alias-label-primary); font-weight: 500; }
+      .dsh-agy-quota-pop-buckets { display: flex; flex-direction: column; gap: 8px; }
+      .dsh-agy-turn-usage-anchor { display: inline-flex; align-items: center; }
+      .dsh-agy-turn-usage-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border: none; border-radius: var(--dsw-radius-sm, 6px); font: inherit; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+      .dsh-agy-turn-orch-box { margin-top: 10px; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l2); display: flex; flex-direction: column; gap: 6px; }
+      .dsh-agy-turn-orch-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 500; color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-turn-orch-row { display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+      .dsh-agy-turn-orch-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .dsh-agy-turn-orch-role { color: var(--dsw-alias-label-primary); font-weight: 500; }
+      .dsh-agy-turn-orch-badges { display: inline-flex; align-items: center; gap: 6px; }
+      .dsh-agy-turn-orch-hit { color: var(--dsw-alias-label-secondary); }
+      .dsh-agy-turn-usage-explain { margin: 10px 0 0; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l2); font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agy-diff-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .dsh-agy-diff-fallback { display: flex; flex-direction: column; gap: 2px; font-family: var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace)); font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px); line-height: 1.45; }
+      .dsh-agy-diff-path { color: var(--dsw-alias-label-secondary); font-weight: 500; }
+      .dsh-agy-diff-old { padding: 0 4px; border-radius: var(--dsw-radius-xs, 4px); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); color: var(--dsw-alias-state-error-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .dsh-agy-diff-new { padding: 0 4px; border-radius: var(--dsw-radius-xs, 4px); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent); color: var(--dsw-alias-state-success-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
       .dsh-agy-tool-root { margin: 1px 0; color: var(--dsw-alias-label-tertiary); }
       .dsh-agy-tool-row {
         display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
@@ -2847,6 +2780,9 @@ window.__ModuleLoader__.load({
         .dsh-agy-tool-row:hover { color: var(--dsw-alias-label-secondary); }
         .dsh-agy-tool-row[data-expandable="true"]:hover .dsh-agy-tool-icon { opacity: 0; }
         .dsh-agy-tool-row[data-expandable="true"]:hover .dsh-agy-tool-chevron { opacity: 1; }
+        .dsh-agy-handoff-header:hover { background: var(--dsw-alias-interactive-bg-hover); }
+        .dsh-agy-file-link:hover { text-decoration: underline; }
+        .dsh-agy-file-link-btn:hover { text-decoration: underline; color: var(--dsw-alias-label-primary); }
       }
       .dsh-agy-tool-row[aria-expanded="true"] { color: var(--dsw-alias-label-secondary); }
       .dsh-agy-tool-row[aria-expanded="true"] .dsh-agy-tool-icon,
@@ -2865,6 +2801,8 @@ window.__ModuleLoader__.load({
       }
       .dsh-agy-tool-icon { opacity: 1; }
       .dsh-agy-tool-chevron { opacity: 0; }
+      .dsh-agy-chevron { display: inline-flex; flex: none; transition: transform 120ms ease; }
+      .dsh-agy-chevron.is-open { transform: rotate(90deg); }
       .dsh-agy-tool-verb { flex: 0 0 auto; font-weight: 400; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
       .dsh-agy-tool-dot {
         flex: none; width: 2px; height: 2px; border-radius: 1px;
@@ -2885,12 +2823,13 @@ window.__ModuleLoader__.load({
         font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
         font-variant-numeric: tabular-nums;
       }
+      .dsh-agy-tool-trail[data-tone="muted"] { color: var(--dsw-alias-label-tertiary); opacity: 0.75; }
       .dsh-agy-tool-io-card {
         margin: 4px 0 6px 22px;
         border: 0.5px solid var(--dsw-alias-border-l1);
         border-radius: var(--dsw-radius-lg, 10px);
         background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2));
-        font: var(--dsw-font-markdown-code-block-small, 12px/1.5 var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace));
+        font: var(--dsw-font-markdown-code-block-small, 12px/1.5 var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace)));
         overflow: hidden;
       }
       .dsh-agy-tool-io-section {
@@ -2902,7 +2841,7 @@ window.__ModuleLoader__.load({
       }
       .dsh-agy-tool-io-label {
         position: sticky; top: 0; align-self: start;
-        font-family: var(--ds-font-family-sans, inherit);
+        font-family: var(--dsw-font-family, inherit);
         font-size: var(--dsh-code-font-size, 11px);
         line-height: calc(16px + var(--dsh-code-font-delta, 0px));
         color: var(--dsw-alias-label-caption);
@@ -2913,9 +2852,10 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-label-secondary);
       }
       .dsh-agy-tool-io-body[data-mono="true"] {
-        font-family: var(--ds-font-family-code, var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace));
+        font-family: var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace));
       }
       .dsh-agy-tool-io-body[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+      .dsh-agy-tool-io-stack { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
       .dsh-agy-model-switch {
         display: flex; align-items: center; gap: 8px; margin: 8px 0;
         color: var(--dsw-alias-label-tertiary);
@@ -2927,7 +2867,7 @@ window.__ModuleLoader__.load({
       }
       .dsh-agy-model-switch-pill {
         display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0;
-        padding: 1px 10px; border-radius: 999px;
+        padding: 1px 10px; border-radius: var(--dsw-radius-pill, 999px);
         border: 0.5px solid var(--dsw-alias-border-l2);
         background: var(--dsw-alias-bg-layer-2, transparent);
         color: var(--dsw-alias-label-tertiary);
@@ -2937,7 +2877,7 @@ window.__ModuleLoader__.load({
       }
       .dsh-agy-model-switch-target { color: var(--dsw-alias-label-secondary); font-weight: 500; }
       .dsh-agy-model-switch-mode {
-        flex: none; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px;
+        flex: none; padding: 0 5px; border-radius: var(--dsw-radius-xs, 4px); font-size: 11px; line-height: 16px;
         background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary);
       }
       .dsh-agy-card-root {
@@ -2945,23 +2885,10 @@ window.__ModuleLoader__.load({
         font-size: var(--dsh-content-font-size-secondary, 13px);
         line-height: calc(22px + var(--dsh-content-font-delta, 0px));
       }
-      .dsh-agy-card-header {
-        display: flex; align-items: center; gap: 6px; width: 100%;
-        min-height: calc(24px + var(--dsh-content-font-delta, 0px));
-        padding: 0; border: none; background: transparent; color: inherit; font: inherit;
-        font-size: var(--dsh-content-font-size-secondary, 13px);
-        line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-        text-align: left; cursor: pointer;
-      }
-      .dsh-agy-card-body {
-        margin: 4px 0 6px 20px; padding: 8px 12px;
-        border: 0.5px solid var(--dsw-alias-border-l1);
-        border-radius: var(--dsw-radius-lg, 10px);
-        background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2));
-        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
-        line-height: 18px; color: var(--dsw-alias-label-secondary);
-        display: flex; flex-direction: column; gap: 5px;
-      }
+      .dsh-agy-plan-list { display: flex; flex-direction: column; gap: 5px; padding: 4px 0 2px; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height: 18px; }
+      .dsh-agy-plan-entry { display: flex; gap: 8px; align-items: flex-start; }
+      .dsh-agy-plan-dot { padding-top: 6px; flex: none; display: inline-flex; }
+      .dsh-agy-plan-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
       .dsh-agy-handoff-card {
         margin: 4px 0; border: 0.5px solid var(--dsw-alias-border-l2);
         border-radius: var(--dsw-radius-md, 8px);
@@ -2980,11 +2907,9 @@ window.__ModuleLoader__.load({
         font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
         line-height: 18px; text-align: left; cursor: pointer;
       }
-      .dsh-agy-handoff-header:hover {
-        background: var(--dsw-alias-interactive-bg-hover);
-      }
+      .dsh-agy-handoff-chevron { flex: none; display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary); }
       .dsh-agy-handoff-dir {
-        flex: none; padding: 0 6px; border-radius: 999px; font-size: 11px; line-height: 16px; font-weight: 500;
+        flex: none; padding: 0 6px; border-radius: var(--dsw-radius-pill, 999px); font-size: 11px; line-height: 16px; font-weight: 500;
         background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary);
       }
       .dsh-agy-handoff-title {
@@ -2995,7 +2920,7 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-label-tertiary);
       }
       .dsh-agy-handoff-ctx {
-        flex: none; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px;
+        flex: none; padding: 0 5px; border-radius: var(--dsw-radius-xs, 4px); font-size: 11px; line-height: 16px;
         border: 0.5px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary);
         font-variant-numeric: tabular-nums;
       }
@@ -3006,31 +2931,18 @@ window.__ModuleLoader__.load({
         line-height: 18px; color: var(--dsw-alias-label-secondary);
         white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto;
       }
+      .dsh-agy-handoff-err { color: var(--dsw-alias-state-error-primary); margin-bottom: 6px; }
+      .dsh-agy-handoff-empty { color: var(--dsw-alias-label-tertiary); }
       .dsh-agy-handoff-meta {
         margin-top: 6px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary);
       }
-      .dsh-agy-commands-list {
-        display: flex; flex-direction: column; gap: 4px;
-        max-height: 220px; overflow-y: auto; padding-right: 2px;
-      }
-      .dsh-agy-command-row {
-        display: flex; gap: 8px; align-items: baseline;
-        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
-        line-height: 18px;
-      }
-      .dsh-agy-command-name {
-        flex: 0 0 auto;
-        font-family: var(--ds-font-family-code, var(--dsh-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace));
-        font-size: var(--dsh-code-font-size, 11px);
-        color: var(--dsw-alias-label-primary);
-      }
       .dsh-agy-file-link { cursor: pointer; }
-      .dsh-agy-file-link:hover, .dsh-agy-file-link:focus-visible { text-decoration: underline; outline: none; }
+      .dsh-agy-file-link:focus-visible { text-decoration: underline; outline: none; }
       .dsh-agy-file-link-btn {
         border: 0; padding: 0; background: transparent; font: inherit; font-weight: 500;
         color: var(--dsw-alias-label-secondary); text-align: left; cursor: pointer;
       }
-      .dsh-agy-file-link-btn:hover, .dsh-agy-file-link-btn:focus-visible { text-decoration: underline; outline: none; color: var(--dsw-alias-label-primary); }
+      .dsh-agy-file-link-btn:focus-visible { text-decoration: underline; outline: none; color: var(--dsw-alias-label-primary); }
       .dsh-agy-acp-sandbox-chip {
         display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box;
         height: 28px; padding: 0 8px;
@@ -3088,25 +3000,16 @@ window.__ModuleLoader__.load({
         line-height: 18px;
         color: var(--dsw-alias-label-secondary);
       }
-      .dsh-agy-family-lock-dot {
-        width: 6px; height: 6px; border-radius: 50%; flex: none;
-        background: var(--dsw-alias-state-warn-label);
-      }
       .dsh-agy-family-lock-copy {
         flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px;
       }
       .dsh-agy-family-lock-text { overflow-wrap: anywhere; }
       .dsh-agy-family-lock-err { font-size: 11px; color: var(--dsw-alias-state-error-primary); }
-      .dsh-agy-family-lock-btn {
-        flex: 0 0 auto; margin-left: auto;
-        height: 24px; padding: 0 10px;
-        border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent);
-        border-radius: var(--dsw-radius-sm, 6px);
-        background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
-        color: var(--dsw-alias-state-business-primary);
-        font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
+      .dsh-agy-family-lock-btn { flex: 0 0 auto; margin-left: auto; }
+      :is(.dsh-agy-acp-page, .dsh-agy-popover-surface, .dsh-agy-tool-root, .dsh-agy-card-root, .dsh-agy-family-lock-dock) :is(button, input, a):focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+        outline-offset: 2px;
       }
-      .dsh-agy-family-lock-btn:disabled { opacity: 0.6; cursor: default; }
     `
 
     function ensureToolStyles() {
@@ -3130,18 +3033,13 @@ window.__ModuleLoader__.load({
     }
 
     function ToolChevronIcon({ open }) {
-      return h('svg', {
-        viewBox: '0 0 16 16',
-        width: 14,
-        height: 14,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.5,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': true,
-        style: { width: '14px', height: '14px', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 100ms ease' },
-      }, h('path', { d: 'M6 4l4 4-4 4' }))
+      return IconChevronRightOutlineRegular
+        ? h(IconChevronRightOutlineRegular, {
+            size: 14,
+            className: open ? 'dsh-agy-chevron is-open' : 'dsh-agy-chevron',
+            'aria-hidden': true,
+          })
+        : h('span', { className: open ? 'dsh-agy-chevron is-open' : 'dsh-agy-chevron', 'aria-hidden': true }, '▸')
     }
 
     function normalizeDedupText(text) {
@@ -3215,7 +3113,7 @@ window.__ModuleLoader__.load({
             title: hasBody ? t(open ? 'toolActivityHideDetails' : 'toolActivityShowDetails') : undefined,
             onClick: hasBody && !verboseOpen ? toggleOpen : undefined,
           },
-          h('span', { style: { flex: 'none', display: 'inline-flex', alignItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } },
+          h('span', { className: 'dsh-agy-handoff-chevron' },
             h(ToolChevronIcon, { open })),
           h('span', { className: 'dsh-agy-handoff-dir' }, dirLabel),
           h('span', { className: 'dsh-agy-handoff-title' }, titleLabel),
@@ -3228,8 +3126,8 @@ window.__ModuleLoader__.load({
               : null),
           open
             ? h('div', { className: 'dsh-agy-handoff-body' },
-                data.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', marginBottom: bodyText ? '6px' : 0 } }, data.error) : null,
-                bodyText ? h('div', null, bodyText) : h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('orchHandoffEmpty')),
+                data.error ? h('div', { className: 'dsh-agy-handoff-err' }, data.error) : null,
+                bodyText ? h('div', null, bodyText) : h('div', { className: 'dsh-agy-handoff-empty' }, t('orchHandoffEmpty')),
                 toExecutor && Number.isSafeInteger(handoff.planChars) && handoff.planPreview && handoff.planChars > handoff.planPreview.length
                   ? h('div', { className: 'dsh-agy-handoff-meta' }, t('orchHandoffTruncated', { shown: handoff.planPreview.length, total: handoff.planChars }))
                   : null)
@@ -3345,7 +3243,7 @@ window.__ModuleLoader__.load({
         : showTrailingDuration
           ? h('span', {
               className: 'dsh-agy-tool-trail',
-              style: { color: 'var(--dsw-alias-label-tertiary)', opacity: 0.75 },
+              'data-tone': 'muted',
             }, formatActivityDuration(duration))
           : null,
       ),
@@ -3354,10 +3252,10 @@ window.__ModuleLoader__.load({
           rows.map((row, index) => h('div', { key: index, className: 'dsh-agy-tool-io-section' },
             h('span', { className: 'dsh-agy-tool-io-label' }, row.label),
             row.diffs
-              ? h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' } },
-                  row.diffs.map((item, diffIdx) => renderDiffPreview(item, diffIdx, { cwd, openFile })))
+              ? h('div', { className: 'dsh-agy-tool-io-stack' },
+                  row.diffs.map((item, diffIdx) => renderDiffPreview(item, diffIdx, { cwd, openFile, t })))
               : row.locations
-                ? h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' } },
+                ? h('div', { className: 'dsh-agy-tool-io-stack' },
                     row.locations.map((location, locIdx) => {
                       const label = formatDisplayPath(location.path, cwd)
                       const fullLabel = Number.isSafeInteger(location.line) && location.line >= 0 ? `${label}:${location.line}` : label
@@ -3379,10 +3277,10 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function planEntryMark(status) {
-      if (status === 'completed') return '✓'
-      if (status === 'in_progress') return '◐'
-      return '○'
+    function planEntryState(status) {
+      if (status === 'completed') return 'done'
+      if (status === 'in_progress') return 'ongoing'
+      return 'idle'
     }
 
     /** Read-only chat card for an ACP plan snapshot. Never executes or approves anything. */
@@ -3393,26 +3291,23 @@ window.__ModuleLoader__.load({
       const entries = Array.isArray(data.entries) ? data.entries : []
       const completed = entries.filter(entry => entry?.status === 'completed').length
       return h('div', { className: 'dsh-agy-card-root' },
-        h('button', {
-          type: 'button',
-          className: 'dsh-agy-card-header',
-          'aria-expanded': open,
-          onClick: () => setOpen(!open),
+        h(DisclosureRow, {
+          icon: IconPlanOutlineRegular ? h(IconPlanOutlineRegular, { size: 14 }) : null,
+          title: t('planTitle'),
+          open,
+          expandable: true,
+          expandOnRowClick: true,
+          previewChevron: true,
+          onToggle: () => setOpen(prev => !prev),
+          headerAccessory: entries.length ? h(Tag, { tone: 'neutral' }, t('planCompletedOf', { completed, total: entries.length })) : null,
         },
-          h('span', { style: { flex: '0 0 auto', color: 'var(--dsw-alias-brand-primary)' } }, '▣'),
-          h('span', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, t('planTitle')),
-          entries.length ? h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 'var(--dsh-code-font-size, 11px)', fontVariantNumeric: 'tabular-nums' } }, t('planCompletedOf', { completed, total: entries.length })) : null,
-          h('span', { 'aria-hidden': true, style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
-        ),
-        open
-          ? h('div', { className: 'dsh-agy-card-body' },
-            entries.length
-              ? entries.map((entry, index) => h('div', { key: index, style: { display: 'flex', gap: '6px', alignItems: 'start' } },
-                  h('span', { 'aria-hidden': true, style: { flex: '0 0 auto', color: entry?.status === 'completed' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-tertiary)' } }, planEntryMark(entry?.status)),
-                  h('span', { style: { minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, entry?.content ?? '')))
-              : h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, data.text ?? ''))
-          : null,
-      )
+        h('div', { className: 'dsh-agy-plan-list' },
+          entries.length
+            ? entries.map((entry, index) => h('div', { key: index, className: 'dsh-agy-plan-entry' },
+                h('span', { className: 'dsh-agy-plan-dot', 'aria-hidden': true },
+                  StateDot ? h(StateDot, { state: planEntryState(entry?.status), size: 6 }) : null),
+                h('span', { className: 'dsh-agy-plan-text' }, entry?.content ?? '')))
+            : h('div', { className: 'dsh-agy-plan-text' }, data.text ?? ''))))
     }
 
     /** Historical command catalog events stay hidden so startup never clutters the chat timeline; non-conflicting commands live in `/`. */
@@ -3560,20 +3455,9 @@ window.__ModuleLoader__.load({
     }
 
     function ModelSwitchIcon() {
-      return h('svg', {
-        viewBox: '0 0 16 16',
-        width: 12,
-        height: 12,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.4,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': true,
-        style: { width: '12px', height: '12px', flex: 'none' },
-      },
-      h('path', { d: 'M3 5.5h10M10.5 3L13 5.5 10.5 8' }),
-      h('path', { d: 'M13 10.5H3M5.5 8L3 10.5 5.5 13' }))
+      return IconRefreshOutlineRegular
+        ? h(IconRefreshOutlineRegular, { size: 12, className: 'dsh-agy-icon-fixed', 'aria-hidden': true })
+        : h('span', { 'aria-hidden': true }, '⇄')
     }
 
     function ModelSwitchRow({ node, t, getModelDirectories, sessionId }) {

@@ -268,17 +268,37 @@ test('Case 6: Client module only adds its own chat node key, never shadows nativ
   assert.equal(source.includes("id: 'usage'"), false)
   assert.equal(source.includes('conversation.input.model.label'), false)
   assert.equal(/\bid\s*:\s*['"]usage['"]/.test(source), false)
-  assert.equal(/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(source), false)
+  const allowedClientReqs = new Set([
+    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-store',
+  ])
+  const foundClientReqs = [...source.matchAll(/require\s*\(\s*['"](@deepseek-ai\/dsh-client-[^'"]+)['"]\s*\)/g)].map(m => m[1])
+  assert.ok(foundClientReqs.every(req => allowedClientReqs.has(req)), `Forbidden internal dsh-client require: ${foundClientReqs.join(', ')}`)
   assert.equal(source.includes('autoApproveTools'), false)
+
+  const styleMatch = source.match(/const toolStyles = `([\s\S]*?)`/)
+  assert.ok(styleMatch, 'toolStyles block must exist')
+  const css = styleMatch[1]
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, 'CSS must not contain literal hex colors')
+  assert.equal(/rgba?\(/i.test(css), false, 'CSS must not contain literal rgb/rgba colors')
+  assert.equal(css.includes('--ds-font-family-sans'), false, 'must not reference nonexistent --ds-font-family-sans')
 
   let loadedModule
   vm.runInNewContext(source, {
     window: { __ModuleLoader__: { load(entry) { loadedModule = entry } } },
     console, URL, Date, Math, Set, Map, Promise, setTimeout, clearTimeout,
   })
+  const uiStub = new Proxy({ writeClipboard: async () => true }, {
+    get(target, prop) {
+      if (prop in target) return target[prop]
+      return () => null
+    },
+  })
   const plugin = loadedModule.factory(name => {
     if (name === 'react') return { createElement: () => null }
     if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiStub
+    if (name === '@deepseek-ai/dsh-client-store') return { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
     throw new Error(`Unexpected require: ${name}`)
   })
   assert.deepEqual([...plugin.inject], ['slots', 'locale', 'configForms', 'uiConversation'])

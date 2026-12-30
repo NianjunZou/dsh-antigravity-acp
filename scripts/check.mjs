@@ -28,8 +28,14 @@ if (!new RegExp(`^\\s*name:\\s*(['"])${escapedName}\\1\\s*$`, 'm').test(patch)) 
 }
 if (!clientSource.includes(`id: '${pkg.name}'`)) fail(`src/client/index.js module loader id must match "${pkg.name}"`)
 
-if (/require\s*\(\s*['"]@deepseek-ai\/dsh-client-/.test(clientSource)) {
-  fail('src/client/index.js must not require() internal @deepseek-ai/dsh-client-* packages')
+const ALLOWED_CLIENT_REQUIRES = new Set([
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-store',
+])
+for (const match of clientSource.matchAll(/require\s*\(\s*['"](@deepseek-ai\/dsh-client-[^'"]+)['"]\s*\)/g)) {
+  if (!ALLOWED_CLIENT_REQUIRES.has(match[1])) {
+    fail(`src/client/index.js must not require() internal @deepseek-ai/dsh-client-* package: ${match[1]}`)
+  }
 }
 
 // Only our own read-only chat node keys are allowed. Native node keys stay untouched.
