@@ -6,7 +6,7 @@
 
 - 保留 `agy` 原生工具、插件与全部模型（Gemini / Claude / Orchestrator），支持会话内热切模型与思考强度；
 - 联动 DSH `/permission` 预设、Plan 模式、`/compact`、Timeline 任务树与多目录工作区；
-- 普通模型经单一子智能体桥跨模型委派；Orchestrator 保留原生编排；
+- 普通模型经单一子智能体桥跨模型委派；Orchestrator 编排器默认收敛 Planner + Executor 双阶段闭环（可切换子智能体策略），支持双轨上下文/KV 缓存实时监测与可折叠交接卡片；
 - 输入栏提供实时配额、会话级 `agy` 终端沙箱开关、运行进度与单会话诊断恢复。
 
 ## 快速入口

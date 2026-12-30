@@ -6,7 +6,7 @@ Use your local, already signed-in Google Antigravity CLI (`agy`) directly inside
 
 - Keep `agy`-native tools, plugins, and all models (Gemini / Claude / Orchestrator), with in-session model and reasoning-effort switching;
 - Follow DSH `/permission` presets, Plan mode, `/compact`, Timeline task trees, and multi-directory workspaces;
-- Ordinary models delegate across models via one subagent bridge; Orchestrator keeps native orchestration;
+- Ordinary models delegate across models via one subagent bridge; Orchestrator models run a focused Planner + Executor dual-track loop with configurable subagent policy (restrict native black-box subagents by default), live phase & KV-cache tracking, and collapsible handoff cards;
 - The composer shows live quota, a per-session `agy` terminal sandbox toggle, running progress, and single-session diagnostics recovery.
 
 ## Quick start

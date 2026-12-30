@@ -77,7 +77,7 @@ updated: 2026-12-29
 ### 3.3 插件详情页（`plugins.bundle.config`）精简布局
 
 自上而下仅保留 3 个轻量区块：
-1. **环境设置**：仅 1 个开关行 —— **清理代理环境变量**（短描述：`启动 agy 时忽略系统代理变量，Clash TUN 下报区域 400 时开启。`）+ 按需显示的「放弃更改 / 保存更改」栏，附 1 行极简提示：`权限与沙箱已下沉至会话输入框，按会话独立生效。`
+1. **环境与 Orchestrator 设置**：保留 `Switch` 开关行 **清理代理环境变量** 与 **Orchestrator 编排器子智能体策略** `SegmentedControl` 分组芯片 + 原生 `SettingsForm` 动作栏，附 1 行提示说明权限与沙箱按会话在输入框独立生效。
 2. **账户配额**：保留现有 5h / 7d 配额卡与手动刷新按钮。
 3. **旧会话接管（条件渲染）**：仅当存在待接管或已接管旧会话时显示；为空时完全隐藏（保持既有行为）。
 
@@ -133,7 +133,7 @@ stateDiagram-v2
 
 对齐 DSH 原生 `InputBar.module.css`（Figma `ToggleButton` 规格：`height: 28px`、`13/20 medium`、`--dsw-radius-sm`）：
 
-- **槽位注册**：`conversation.input.left`，`id: 'antigravity-acp-sandbox'`，`order: 5`（紧邻 `conversation.input.permission` / `conversation.input.plan` 右侧）。
+- **槽位与原语复用**：挂载于 `conversation.input.left`（`id: 'antigravity-acp-sandbox'`，`order: 5`），基于 `@deepseek-ai/dsh-client-ui-primitives`（`Button` / `Tooltip`）与 `--dsw-*` 语义化令牌渲染，紧邻权限/计划入口。
 - **几何与排版**：
   - `height: 28px`，`padding: 0 8px`（容器宽度 `<= 560px` 时收紧至 `0 6px`），`gap: 5px`，`border-radius: var(--dsw-radius-sm, 6px)`；
   - `font-size: 13px`，`line-height: 20px`，`font-weight: 500`，`white-space: nowrap`；

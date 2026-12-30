@@ -21,7 +21,7 @@ updated: 2026-12-29
 ### 1.1 硬性合规要求
 1. **声明面最小化**：Host 根 `inject` 仅包含 6 个硬依赖（`llm`、`subprocess`、`workingDirectory`、`storageDomain`、`approval`、`agents`）；所有可选服务（`tools`、`sessionQuery`、`sessionProjections`、`connection`、`permissionPresets` 等）均经 `ctx.get?.(...)` 或独立 `ctx.inject([...])` 延迟获取。Client 根 `inject` 仅含 `['slots', 'locale', 'configForms', 'uiConversation']`（可选 `dshRewind` 亦走 `ctx.inject(['dshRewind'], ...)` 延迟观测）。
 2. **宿主包外部化与容错范围**：所有宿主提供的 `@deepseek-ai/dsh-*` 包声明在 `peerDependencies`（`^0.4.0-rc.1`），测试所需宿主包额外列在 `devDependencies`，避免在 `0.4.x` 运行时安装重复副本。`engines.dsh` 声明为 `^0.4.0-rc.1`，插件版本号保留 `<基准 DSH 版本>.<迭代号>`（如 `0.4.0-rc.1.3`）。
-3. **零侵入 UI 与停用无残留**：严禁 `require('@deepseek-ai/dsh-client-*')`；严禁覆盖原生槽位 key/id；样式全部走 `--dsw-alias-*`；所有副作用挂入 `ctx.effect`，停用时有界释放全部子进程、路由、计时器与存储句柄。
+3. **零侵入 UI 与停用无残留**：仅消费 `dsh.client.inject` 声明的 `@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-store`，严禁引用未声明的内部 `@deepseek-ai/dsh-client-*` 模块；严禁覆盖原生槽位 key/id；样式全部走 `--dsw-*` 语义令牌；所有副作用挂入 `ctx.effect`，停用时有界释放全部子进程、路由、计时器与存储句柄。
 
 ### 1.2 受控例外与演进策略
 

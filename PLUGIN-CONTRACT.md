@@ -10,7 +10,7 @@
 | 子进程、审批与工作区 | DSH Host（`ctx.subprocess` / `ctx.approval` / `ctx.workingDirectory` / `ctx.agents`） | 仅在本机 localhost 派生官方 `agy acp` 进程；严格遵守 DSH `/permission` 预设与审批裁决（绝不调用私有 `effectivePolicy()`） |
 | 持久化与仅日志审计 | DSH Host（`ctx.storageDomain`） | 仅在插件私有 `storageDomain` 维护 `BindingStore v1`；`adapter.js` 经命名空间导入防御性写 `plugin:antigravity-acp/*` `ignorable` 仅日志记录 |
 | 可选跨会话/投影/HTTP 路由 | DSH Host（`ctx.inject(['tools' \| 'sessionProjections' \| 'connection'])` / `ctx.get?.(...)`） | 延迟注入 `tools`（只读审查工具）、`sessionProjections`（`antigravityAcpTurnUsage`）与 `/api/antigravity-acp/*` 路由，缺失时安全降级 |
-| 客户端只读渲染 | DSH Client（`slots` / `locale` / `configForms` / `uiConversation`） | 仅注册自有 key 的只读聊天气泡节点（`antigravity-tool-activity`、`antigravity-plan`、`antigravity-commands`、`antigravity-model-switch`）与对话栏轻量芯片/胶囊；禁止 `require('@deepseek-ai/dsh-client-*')` 或 shadow 原生槽位 |
+| 客户端只读渲染 | DSH Client（`slots` / `locale` / `configForms` / `uiConversation`、`@deepseek-ai/dsh-client-ui-primitives`、`@deepseek-ai/dsh-client-store`） | 仅注册自有 key 的只读聊天气泡节点（`antigravity-tool-activity`、`antigravity-plan`、`antigravity-commands`、`antigravity-model-switch`）与对话栏轻量芯片/胶囊；复用官方 UI 原语、持久化 store 与语义令牌；禁止 `require()` 私有内部 `@deepseek-ai/dsh-client-*` 包或 shadow 原生槽位 |
 
 ## 2. 生命周期与停用无残留保证
 

@@ -145,7 +145,7 @@ flowchart LR
 3. **两阶段游标不变量**：binding 游标（`lastForwardedMessageId` / `forwardedUserCount`）**MUST NOT** 在收到首个实质活动帧（thought / text / tool / plan）或 `prompt` 正常完成前推进；控制帧（`usage_update` / `config_option_update` / `available_commands_update`）**MUST NOT** 推进游标。
 4. **预检防吞消息不变量**：`resolveModel()` **MUST** 返回逐模型精确思考档位，而 `prepareCall()` **MUST** 返回宽容并集，防止 DSH 在 `step/start` 后抛 `UNSUPPORTED_REASONING_EFFORT` 吞掉已 claim 的用户消息；实际档位裁决由 `applySelection()` 在活会话上降级完成。
 5. **权限最小化与 Fail-Closed 不变量**：`approvalPolicy === 'never'` **MUST** 映射为 `reject_once`；受限 DSH `/permission` 预设（非 `danger-full-access`）**MUST** 自动剥离 `--dangerously-skip-permissions` 并回落 `onPermission` 裁决。
-6. **零侵入渲染与容错投影不变量**：Client **MUST NOT** `require('@deepseek-ai/dsh-client-*')`，**MUST NOT** shadow 原生 `conversation.chat.node` key、`usage` 或 `conversation.input.model.label`；可选的 `conversation.view` (`chat`) / `conversation.chat.flow` 时间线交错投影 **MUST** 对非 Antigravity 会话零开销直通、遇异常或未知视图结构自动 fail-open 回退、且在插件停用时全量注销；`LlmAdapter.stream()` 在多步累计计费大于实时窗口占用时发射 `[billedUsage, contextUsage]` 解耦计费与压力，单步轮次仅发单条 `usage` chunk。
+6. **零侵入渲染与容错投影不变量**：Client 仅可消费 `dsh.client.inject` 声明的 `@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-store`，**MUST NOT** 依赖未声明的内部 `@deepseek-ai/dsh-client-*` 模块，**MUST NOT** shadow 原生 `conversation.chat.node` key、`usage` 或 `conversation.input.model.label`；可选的 `conversation.view` (`chat`) / `conversation.chat.flow` 时间线交错投影 **MUST** 对非 Antigravity 会话零开销直通、遇异常或未知视图结构自动 fail-open 回退、且在插件停用时全量注销；`LlmAdapter.stream()` 在多步累计计费大于实时窗口占用时发射 `[billedUsage, contextUsage]` 解耦计费与压力，单步轮次仅发单条 `usage` chunk。
 7. **跨小版本容错不变量**：宿主可选服务 **MUST** 走 `ctx.get?.(...)` 或独立 `ctx.inject([...])`；实验性 `appendPluginRecord` **MUST** 经命名空间防御性读取，缺失时静默降级而非阻断插件加载。
 
 ---
@@ -198,8 +198,8 @@ flowchart LR
 
 ### 8.1 自动化门禁（`npm run check`）
 每次改动 **MUST** 通过 `npm run check`（`node scripts/check.mjs && npm test`）：
-1. **静态守卫（`scripts/check.mjs`）**：校验 `package.json`、`cordis.patch.yml`、Client 模块 ID 与零原生槽位覆盖、禁止 `dsh-client-*` 内部依赖、`appendPluginRecord` 单点限定、文档完整与本地链接有效性、本机绝对路径防泄漏及全量 JS 语法检查。
-2. **单元测试矩阵（`tests/*.test.js`，179 用例）**：覆盖存储与游标恢复、休眠/看门狗（含活跃内部工具与压缩期放宽）/热重载生命周期、SWR 目录与冷启动空目录自愈、无条件回环 `NO_PROXY`、权限矩阵与会话级沙箱、Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` / `eagerMcpServers` 与 `dsh_subagents` Eager 预加载、`agy` 专用带内 `⚠` 伪 `end_turn` 拦截与 `-32603 CatalogNotReady` 重试、`session/fork` 与切点保护、DSH rewind Client 接管禁行与 Host `ACP_REWIND_UNSUPPORTED` 拦截、`FileBlock` `resource_link` 与 `none/max` 档位、分段思考/时间线交错投影、跨家族发送前锁定、单轮计费合并、`tool-detail` / `bridge-call` 审计与跨会话只读检查工具、旧会话接管、诊断恢复与 Client 卸载清理。
+1. **静态守卫（`scripts/check.mjs`）**：校验 `package.json`、`cordis.patch.yml`、Client 模块 ID 与零原生槽位覆盖、禁止未声明的内部 `@deepseek-ai/dsh-client-*` 依赖、`appendPluginRecord` 单点限定、文档完整与本地链接有效性、本机绝对路径防泄漏及全量 JS 语法检查。
+2. **单元测试矩阵（`tests/*.test.js`，195 用例）**：覆盖存储与游标恢复、休眠/看门狗（含活跃内部工具与压缩期放宽）/热重载生命周期、SWR 目录与冷启动空目录自愈、无条件回环 `NO_PROXY`、权限矩阵与会话级沙箱、Orchestrator 桥门控、ACP `_meta.antigravity.systemPrompt.append` / `eagerMcpServers` 与 `dsh_subagents` Eager 预加载、`agy` 专用带内 `⚠` 伪 `end_turn` 拦截与 `-32603 CatalogNotReady` 重试、`session/fork` 与切点保护、DSH rewind Client 接管禁行与 Host `ACP_REWIND_UNSUPPORTED` 拦截、`FileBlock` `resource_link` 与 `none/max` 档位、分段思考/时间线交错投影、跨家族发送前锁定、单轮计费合并、`tool-detail` / `bridge-call` 审计与跨会话只读检查工具、旧会话接管、诊断恢复与 Client 卸载清理。
 
 ### 8.2 实机与集成验收
 - **真机协议 E2E（opt-in）**：`AGY_LIVE_E2E=1 node scripts/e2e-live.mjs`（连接本机真实 `agy acp` 验证建会话、目录发现、fork、`session/list`、`session/close`）。

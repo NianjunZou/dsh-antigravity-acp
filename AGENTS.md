@@ -67,7 +67,7 @@ updated: 2026-12-29
 - 调整 `Config` 暴露给用户的设置项集合或变更安全默认值。
 
 ### Never（绝对禁止）
-- **禁止**在 `src/client/index.js` 中 `require('@deepseek-ai/dsh-client-*')`，或将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
+- **禁止**在 `src/client/index.js` 中直接 `require` 未经 `dsh.client.inject` 声明的内部 `@deepseek-ai/dsh-client-*` 模块（仅限 `react`、`react-dom`、`@deepseek-ai/dsh-client-ui-primitives`、`@deepseek-ai/dsh-client-store`），或将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
 - **禁止**在 Client 侧 shadow 原生 `conversation.chat.node` key（如 `tool-call`）、`conversation.input.model.label`、原生 `usage` 槽位以及任何决策/审批/问答卡片。
 - **禁止**将 `approvalPolicy === 'never'` 或 `preset === 'auto'` 视为无审批自动放行；**禁止**调用私有 `ctx.approval.effectivePolicy()`；**禁止**将 `permissionPresets` 放入 Host 根 `inject`。
 - **禁止**新增 `agent/request` 监听器或调用已弃用的 `eventAt()` / `snapshotEvents()` / `ownEvents()`；除 `src/host/adapter.js` 防御性写 `plugin:antigravity-acp/*` 外，禁止在其他文件引用 `appendPluginRecord`。

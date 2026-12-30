@@ -65,14 +65,18 @@ updated: 2026-12-29
 
 ---
 
-## 3. Orchestrator 原生编排门控
+## 3. Orchestrator 原生编排深度集成（`orchestrator-policy.js` / `orchestrator-telemetry.js`）
 
-`agy` 的 Orchestrator 模型（`isOrchestratorModel(model)` 匹配 `/orchestrator/i`，如 `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator`）内置原生 planner + executor 与 `invoke_subagent` 编排能力。
+`agy` 的 Orchestrator 模型（`isOrchestratorModel(model)` 匹配 `/orchestrator/i`，如 `gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator`）内置 **Planner + Executor** 双阶段闭环；在 `agy acp` 中，两者分别运行在不同底层模型与两套独立 KV Cache 池上。
 
-| 模型类型 | `dsh_tools` | `dsh_subagents` | 委派路径与语义 |
+### 3.1 `orchestratorSubagentPolicy` 三档子智能体策略（默认 `restrict`）
+
+| 策略 | `dsh_subagents` | `_meta.antigravity.systemPrompt.append` | 行为与适用场景 |
 |---|---|---|---|
-| **Orchestrator 模型** | 挂载（启用 Timeline 时核心 3 工具 Eager + 注入 `DSH_TIMELINE_SYSTEM_PROMPT_APPEND`，其余 Lazy） | **不挂载**（不注入 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND`） | 委派走 `agy` 原生 `invoke_subagent`；原生子代理不继承主会话 MCP 桥，主会话侧多步规划通过 `dsh_tools` 写入 DSH Timeline |
-| **普通模型（Gemini / Claude 等）** | 挂载（启用 Timeline 时核心 3 工具 Eager + 注入 `DSH_TIMELINE_SYSTEM_PROMPT_APPEND`，其余 Lazy） | **挂载（Eager `alwaysLoad`）+ 注入 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND`** | **统一走 `mcp_dsh_subagents_start_subagent`**（支持 DeepSeek 等跨家族模型及 `antigravity-acp/gemini-4-hydrogen` 等同家族模型），全部落为 DSH 可见子会话（One Context）；避免误调不可见且高额度消耗的 `agy` 原生 `invoke_subagent` |
+| **`restrict`（默认）** | **不挂载** | 注入 `ORCHESTRATOR_RESTRICT_SYSTEM_PROMPT_APPEND` | 收敛为 Planner ↔ Executor 双阶段闭环，默认禁止隐式 `invoke_subagent` / `swarm`（仅用户显式要求、`browser`、生图或批量图片审计放行），避免黑盒套娃烧额度与 KV Cache 抖动 |
+| **`dsh-bridge`** | **挂载（`includeSystemPrompt: false`）** | 注入 `ORCHESTRATOR_DSH_BRIDGE_SYSTEM_PROMPT_APPEND` | 禁止原生黑盒 `invoke_subagent`，明确不以子智能体替代 Executor，仅将确需独立可续跑/跨家族的子任务统一桥接至 `mcp_dsh_subagents_*` |
+| **`native`** | **不挂载** | 无 | 兼容旧行为：保留 `agy` 原生子智能体调用 |
+| **普通模型（Gemini / Claude 等）** | **挂载（Eager `alwaysLoad`）** | 注入 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` | 统一走 `mcp_dsh_subagents_start_subagent` 纳入 DSH One-Context 树 |
 
-- **模型切换与 Timeline 开关桥同步**：`sessionMeta.subagentBridgeRequested` 与 `sessionMeta.timelineBridgeRequested` 分别记录当前会话的子代理桥与 Timeline 策略状态；在 Orchestrator ↔ 普通模型之间切换或会话内启停 Timeline 插件时，`acquireSession` 判定 `bridgeMismatch`，优雅关闭旧进程（调用 `session/close`）并以**同一 `agySessionId`** 重开 ACP 进程同步桥与 `systemPromptAppend`，对话历史与上下文完全连续；`/compact` 前同步传入当前模型 ID 避免误触发反向重建。
+- **协议边界与策略同步**：`session/request_permission` 不拦截 `invoke_subagent`，插件也坚持不修改外部 `hooks.json`；`restrict` / `dsh-bridge` 通过 `systemPrompt.append` 约束并在运行态统计 `nativeSubagentCalls` 审计提示。切换 `orchestratorSubagentPolicy` 仅对 `orchestratorPolicyKey` 变化的 Orchestrator 会话重建连接，**不重启**普通模型会话；同时在 `#modeChangeSink` 中屏蔽 Orchestrator 内部 `plan` 切换向 DSH `ctx.planMode` 的反向镜像，避免误锁外部会话。
 - **P0 优先级通知透传**：DSH `timeline` 通过 `agent.inject()` 写入的 `source.kind === 'timeline-priority'` 通知被 `isPromptMessage` 纳入可转发消息游标（仅非子代理会话），但不触发 `isSteerMessage` 回合中打断，避免 P0 变更强行取消正在执行的 `agy` 回合，而是在当前回合结束后随下一步自然送达 `agy`。

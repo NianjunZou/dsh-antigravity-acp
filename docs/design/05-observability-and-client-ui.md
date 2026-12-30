@@ -18,7 +18,7 @@ updated: 2026-12-29
 
 DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure` 共读每条 `assistant/message` 流的最后一个 `usage` chunk，而 `agy` 的 `result.usage` 是单轮多步工具调用的累计计费（可远大于窗口容量），`usage_update.used` 才是实时上下文占用：
 - **按需双 chunk 发射（`scaleUsageToContextWindow()`）**：单步轮次（计费 prompt ≤ `lastUsage.used`）仅发射单条 `billedUsage`；多步轮次（计费 prompt > `lastUsage.used`）依次发射 `[billedUsage, contextUsage]`，后者按比例缩放 prompt 桶至 `lastUsage.used` 并保留缓存命中率，使原生 `ContextMeter` 与 `compaction-basic` 不再误报 100% 或误触发自动压缩崩溃。
-- **单轮与会话累计明细投影（`antigravityAcpTurnUsage`）**：遵循 DSH Projection 契约（`stateVersion: 2`、Zod `stateSchema`、纯同步 `apply(state, event)`、无关事件返回原引用、`wire.view` 直传前端），按 DSH 完整轮次聚合真实 `billedUsage`（覆盖多 step 与 `-vision` 路由且避免会后总计双算），由 `conversation.chat.assistant-actions` 统一渲染单颗真实用量胶囊并经样式选择器在 Antigravity 轮次隐藏重复的原生缩容 `TurnUsagePanel`，同时驱动 `ComposerStatusPill` 的本会话累计计费说明。
+- **单轮与会话累计明细投影（`antigravityAcpTurnUsage`，`stateVersion: 3`）**：遵循 DSH Projection 契约（`stateVersion: 3`、Zod `stateSchema`、纯同步 `apply(state, event)`、无关事件返回原引用、`wire.view` 直传前端），按 DSH 完整轮次聚合真实 `billedUsage`（覆盖多 step 与 `-vision` 路由且避免会后总计双算），可选消费 `plugin:antigravity-acp/orchestrator-turn` 挂载该回合 **Planner / Executor 双角色增量明细**；同时结合 `orchestrator-telemetry.js`（Layer 1 ACP 状态机 + Layer 2 localhost 增量只读 `<agyHome>/.gemini/antigravity-cli/brain/<agySessionId>/.system_generated/logs/transcript_full.jsonl`，缺失时降级为 `acp-only`）驱动状态胶囊与 Bento 双轨卡。
 - **实时上下文 `used / size` 走瞬态状态通道**：`usage_update` 实时推送到 `RuntimeStatusService`（`/api/antigravity-acp/status` NDJSON），由 composer dock 状态胶囊即时展示；浮层内清晰解释 ACP 真实上下文、多步累计计费、缓存命中率公式与 `/compact` 建议。
 
 ---
@@ -67,18 +67,18 @@ DSH 原生 `tokenUsage`（累计用量与缓存命中率）与 `contextPressure`
 
 ## 4. 零侵入 Client 扩展规范（`src/client/index.js`）
 
-- **单文件零构建与零内部依赖**：通过 `window.__ModuleLoader__.load({ id: '@pianner/dsh-antigravity-acp', ... })` 注册，仅 `require('react')` 与 `require('react-dom')`，绝不 `require('@deepseek-ai/dsh-client-*')`。
-- **视觉与国际化**：100% 复用宿主 `--dsw-alias-*` 主题令牌，内置中英文双语字典注册到 `ctx.locale`；浮层优先使用槽位 `useDocumentPortal()`。
+- **单文件零构建与规范化原语依赖**：通过 `window.__ModuleLoader__.load({ id: '@pianner/dsh-antigravity-acp', ... })` 注册，复用 `react`、`react-dom` 及 `dsh.client.inject` 声明的 `@deepseek-ai/dsh-client-ui-primitives` / `@deepseek-ai/dsh-client-store`，绝不依赖未声明的内部 `@deepseek-ai/dsh-client-*` 模块。
+- **视觉与国际化**：100% 复用宿主 `--dsw-*` 语义化主题令牌，内置中英文双语字典注册到 `ctx.locale`；浮层与控件优先复用原生原语（`Popover` / `Tooltip` / `SettingsForm` 等）及槽位 `useDocumentPortal()`。
 - **槽位注册清单（全部自有 ID / 自有 Key，零原生覆盖）**：
 
 | 槽位 | 注册 ID / Key | 用途 |
 |---|---|---|
 | `conversation.input.dock` | `id: 'antigravity-acp-family-lock'`（order 0） | 跨家族（ACP ↔ DSH 原生模型）切模前置拦截与 ACP Rewind 禁用接管：对比 `modelSelection.lastUsed` 与 `next` 在发送前通过 `ctx.conversation.blocks` 锁定输入并渲染「切回原模型」提示条；同时在 Antigravity ACP 会话下自动调用 `dshRewind.buttons.takeover()` / `commands.takeover()` 与会话级样式隐藏回退入口 |
-| `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 7 态状态胶囊（活跃动作+`1000ms` 节拍计时、空闲仅 `ACP` 与最高优先级异常标签，去重原生 `ContextMeter`）与 `340px` Bento 双指标卡浮层（当前窗口 / 累计计费默认折叠明细、只读 `沙箱` 徽标、单行会话摘要与诊断操作） |
+| `conversation.composer.dock` | `id: 'antigravity-acp-status'` | 7 态状态胶囊（Orchestrator 会话显示 `Planner · 动作` / `Executor · 动作 (done/total)`，普通会话保持简洁 `ACP` + 活跃节拍计时）与 Bento 浮层（含 Planner / Executor 双轨上下文、冷预热/缓存命中率、交接复核次数与健康提示） |
 | `conversation.input.right` | `id: 'antigravity-acp-quota'` | 5h / 7d SWR 配额闪电图标与三段预警色（≤30% 黄 / ≤10% 红）+ 详情浮层 |
 | `conversation.input.left` | `id: 'antigravity-acp-sandbox'`（order 5） | 会话级 `agy` 终端沙箱芯片 5 态矩阵（隐藏/空闲关/空闲开/请求中/运行中锁定），与共享状态流实时同步 |
-| `conversation.chat.assistant-actions` | `id: 'antigravity-acp-turn-usage'` | 单轮真实用量与缓存命中 Popover |
-| `conversation.chat.node` | `key: 'antigravity-tool-activity'` / `'antigravity-plan'` / `'antigravity-commands'` / `'antigravity-model-switch'` | 4 个自有只读节点（绝不 shadow 原生 `tool-call` 等 key）；`ToolActivityRow` 对齐原生质感并接入宿主 `openFile` / `cwd` / `useDisclosure` / `usePresentation`（点击路径直开右侧代码栏、相对路径缩短、轮次折叠联动、尊重「完全展开」模式）；`ModelSwitchRow` 在活跃会话切换模型/思考档位时渲染行内分隔提示（含 Orchestrator ↔ 普通模式切换标记） |
-| `conversation.view` (`id === 'chat'`) & `conversation.chat.flow` | `registrant: 'antigravity-acp-timeline'`（受守卫条件包装） | 仅在会话存在带 `contentIndex` 的 `antigravity-tool-activity` 时激活时间线交错投影，将工具行穿插进分段后的 `思考` / 正文块之间；非 Antigravity 会话零开销直通；宿主视图接口变化或异常时自动 fail-open 回退到原生非穿插渲染，停用时全量注销 |
+| `conversation.chat.assistant-actions` | `id: 'antigravity-acp-turn-usage'` | 单轮真实用量与缓存命中 Popover（Orchestrator 回合附带 Planner / Executor 分担拆账） |
+| `conversation.chat.node` | `key: 'antigravity-tool-activity'` / `'antigravity-plan'` / `'antigravity-commands'` / `'antigravity-model-switch'` | 4 个自有只读节点（绝不 shadow 原生 `tool-call` 等 key）；`ToolActivityRow` 对齐原生质感并接入宿主 `openFile` / `cwd` / `useDisclosure` / `usePresentation`，同时将 `exit_plan_mode` / `enter_plan_mode` 渲染为默认折叠的阶段交接卡片（`Planner → Executor` / `Executor → Planner`）；`ModelSwitchRow` 在活跃会话切换模型/思考档位时渲染行内分隔提示（含 Orchestrator ↔ 普通模式切换标记） |
+| `conversation.view` (`id === 'chat'`)、`conversation.session.header` & `conversation.chat.flow` | `registrant: 'antigravity-acp-timeline'`（受守卫条件包装） | 仅在会话存在带 `contentIndex` 的 `antigravity-tool-activity` 时激活时间线交错投影，将工具行穿插进分段后的 `思考` / 正文块之间；同时包装 `conversation.session.header` 的 `useConversationViews` 按 `id` 去重，规避宿主 `viewTabs()` 读取 `slots.entries('conversation.view')` 产生重复「对话」tab；非 Antigravity 会话零开销直通；宿主视图接口变化或异常时自动 fail-open 回退到原生非穿插渲染，停用时全量注销 |
 | `shell.overlay` | `id: 'antigravity-acp-legacy-takeover-confirm'` | 旧 Antigravity ACP 会话一次性接管确认弹窗 |
-| `plugins.bundle.config` | `key: '@pianner/dsh-antigravity-acp'` | 插件详情页专属配置（仅 1 项 `清理代理环境变量` 开关、账户配额卡、仅在存在待接管/已接管项时显示的旧会话接管区；不再占用全局 `settings.section` 与历史会话列表） |
+| `plugins.bundle.config` | `key: '@pianner/dsh-antigravity-acp'` | 插件详情页专属配置（`清理代理环境变量` 开关、`Orchestrator 编排器子智能体策略` 三选一分组芯片、账户配额卡、仅在存在待接管/已接管项时显示的旧会话接管区） |

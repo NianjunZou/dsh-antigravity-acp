@@ -6,6 +6,15 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 ## [Unreleased]
 
+### Added
+- **Orchestrator（编排器）深度集成**：
+  - 新增 `orchestratorSubagentPolicy` 配置项（`restrict` 默认禁止黑盒原生 `invoke_subagent` / `swarm` 并保留 `browser`/生图/批量图片审计等例外、`dsh-bridge` 禁止原生并桥接到 `dsh_subagents`、`native` 兼容旧行为），设置页提供 3 选 1 策略芯片，变更仅按需重建 Orchestrator 会话。
+  - 新增 `src/host/orchestrator-telemetry.js`：结合 Layer 1 ACP 实时状态机（`exit_plan_mode` / `enter_plan_mode` / `update_steps` / `usage_update`）与 Layer 2 增量只读 `transcript_full.jsonl` 解析，精准拆分 Planner vs Executor 双池上下文、步数、冷预热及 KV Cache 命中率，写入 `/api/antigravity-acp/status` 与 `plugin:antigravity-acp/orchestrator-turn` 并随 `antigravityAcpTurnUsage`（`stateVersion: 3`）持久化拆账。
+  - 升级前端可观测：状态胶囊实时显示当前阶段（`Planner` / `Executor (done/total)`），Bento 浮层新增双阶段对比卡与缓存劣化提醒；时间线中 `exit_plan_mode` / `enter_plan_mode` 渲染为默认折叠的交接分界卡；单轮用量 Popover 增加 Planner / Executor 分担明细。
+
+### Changed
+- **DSH 0.4 UI 原语与持久化状态迁移**：[src/client/index.js](src/client/index.js) 全面迁移至 `@deepseek-ai/dsh-client-ui-primitives`、`@deepseek-ai/dsh-client-store`（`dsh-plugin:antigravity-acp:*`）与 `--dsw-*` 语义化主题令牌，对齐 [PLUGIN-CONTRACT.md](PLUGIN-CONTRACT.md)、[AGENTS.md](AGENTS.md)、设计文档与测试门禁（`195` 用例）。
+
 ## [0.4.0-rc.1.4] - 2026-12-29
 
 ### Added

@@ -63,10 +63,10 @@ updated: 2026-12-29
 - **子代理（`dsh-subagent`）**：进程内 `spawn` 支持跨模型/推理档位指定；子代理初始任务以 `role: 'user'`、`source.kind === 'agent-message'` 到达。
 
 ### 1.6 Client 侧契约
-- 禁止 `require('@deepseek-ai/dsh-client-*')`；禁止将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
+- 仅允许使用 `dsh.client.inject` 声明的官方 `@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-store`，禁止直接依赖其他未声明的内部 `@deepseek-ai/dsh-client-*` 模块；禁止将 `sessions`、`conversation`、`modelDirectories` 放入 Client 根 `inject`。
 - 公开槽位：`conversation.composer.dock`、`conversation.input.right`、`conversation.chat.assistant-actions`、`conversation.chat.node`（keyed，只允许自有新 key）、`shell.overlay`、`plugins.bundle.config`（keyed by `'@pianner/dsh-antigravity-acp'`，仅在插件详情页展示，不再挤占全局 `settings.section`）。
-- 可选时间线交错投影：`conversation.view`（`id === 'chat'`）与 `conversation.chat.flow` 仅在宿主提供 `slots.entries` / `entriesOfSlot` / `subscribe` 与 `uiConversation.views` 时条件包装，将自有 `antigravity-tool-activity` 节点按 `contentIndex` 穿插到 `assistant-step` 的分段思考/正文之间；缺失或异常时自动 fail-open 回退到原生渲染。
-- 浮层优先使用槽位标准属性 `useDocumentPortal()`；样式仅使用 `--dsw-alias-*` 主题令牌；文案统一经 `ctx.locale` 注册。
+- 可选时间线交错投影：`conversation.view`（`id === 'chat'`）与 `conversation.chat.flow` 仅在宿主提供 `slots.entries` / `entriesOfSlot` / `subscribe` 与 `uiConversation.views` 时条件包装，将自有 `antigravity-tool-activity` 节点按 `contentIndex` 穿插到 `assistant-step` 的分段思考/正文之间；同时在包装 `conversation.view` 时对 `conversation.session.header` 的 `useConversationViews` 做按 `id` 去重（容错绕过宿主 `viewTabs()` 未去重 `slots.entries('conversation.view')` 导致的重复「对话」tab）；缺失或异常时自动 fail-open 回退到原生渲染。
+- 浮层与控件优先复用 `@deepseek-ai/dsh-client-ui-primitives`（`Popover` / `Tooltip` / `Button` / `Switch` / `SegmentedControl` / `SettingsForm` 等）及槽位标准属性 `useDocumentPortal()`；持久化 UI 折叠偏好经 `@deepseek-ai/dsh-client-store`（`dsh-plugin:antigravity-acp:*`）读写；样式仅使用 `--dsw-*` 主题令牌；文案统一经 `ctx.locale` 注册。
 
 ### 1.7 可选 `webSearchDrivers` 联网搜索驱动（`dsh-web-tools >= 0.24.0`）
 - **可选注入**：Host 不把 `webSearchDrivers` 放入根 `inject` 数组，而是经 `ctx.inject(['webSearchDrivers'], ...)` 按需注册 `[PROVIDER]` 驱动，无 `dsh-web-tools` 时零影响。
