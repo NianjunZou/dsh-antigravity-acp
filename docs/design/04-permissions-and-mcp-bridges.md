@@ -17,7 +17,7 @@ updated: 2026-12-29
 ## 1. DSH 权限预设与安全裁决
 
 ### 1.1 配置精简与受限预设自动降级
-`Config` Schema 保留 3 个 `.volatile()` 布尔键以兼容旧 YAML：`sandbox`（默认 `false`）、`stripHostProxyEnv`（默认 `false`）、`dangerouslySkipPermissions`（默认 `true`）；但插件设置页 **MUST** 仅展示 `stripHostProxyEnv` 1 项环境开关。权限完全收口到输入框 `DSH /permission`，`sandbox` 下沉为输入框左下角会话级芯片（见 [专题六](06-composer-ux-and-config-simplification.md)）；若用户手写 `dangerouslySkipPermissions: false` 仍作为全局硬锁生效。
+`Config` Schema 保留 3 个 `.volatile()` 布尔键以兼容旧 YAML：`sandbox`（默认 `false`）、`stripHostProxyEnv`（默认 `false`）、`dangerouslySkipPermissions`（默认 `false`）；但插件设置页 **MUST** 仅展示 `stripHostProxyEnv` 1 项环境开关与 Orchestrator 策略芯片。权限完全收口到输入框 `DSH /permission`，`sandbox` 下沉为输入框左下角会话级芯片（见 [专题六](06-composer-ux-and-config-simplification.md)）；若用户手写 `dangerouslySkipPermissions: true` 仍可显式开启，并在受限预设下自动剥离。
 
 为避免默认的 `--dangerously-skip-permissions` 静默绕过用户在会话内设置的受限权限，`AntigravityAcpAdapter.#effectiveSessionConfig(config, agent)` 在每次获取会话前动态裁决，并叠加会话级 `effectiveSandbox`：
 - 当会话显式选择非 `danger-full-access` 的 DSH `/permission` 预设（`read-only` / `workspace-write` / `auto` / `custom`）或 `approvalPolicy === 'never'` 时，**MUST** 强制对该会话关闭 `dangerouslySkipPermissions`；
@@ -50,7 +50,7 @@ updated: 2026-12-29
   - 交互呈现：`render_ui`、`validate_dsh_ui`、`present`
   - 目标与任务树：`timeline_*`、`create_goal`、`update_goal`、`get_goal`
   - 会话与轨迹检索：`session_*`、`antigravity_*`
-  - IDE 与调度诊断：`openidea`、`cordis_inspect`、`plugin_manager`、`schedule_*`、`mcp__playwright__load_tools`
+  - 代码智能与调度：`code_intel`、`plugin_manager`、`schedule_*`
 - **永久屏蔽清单（`PERMANENT_BLOCKLIST`）**：
   - 与 `agy` 原生重叠：`read` / `write` / `edit` / `apply_patch` / `read_image` / `glob` / `grep` / `bash` / `terminal_*` / `web_search` / `web_fetch` / `skill`
   - 与 `dsh_subagents` 重叠或破坏边界：`subagent` / `subagent_fork` / `list_subagent_routes` / `delegate_with_choice` / `list_agents` / `send_message` / `wait_agent` / `enter_worktree` / `exit_worktree` / `run_code`
@@ -59,7 +59,7 @@ updated: 2026-12-29
 
 ### 2.2 `dsh_subagents`：单一 DSH One-Context 子代理桥（`subagent-bridge.js`）
 - 暴露 4 个简洁工具：`list_dsh_models`、`start_subagent`（支持任意 `provider` / `model` / `reasoningEffort`）、`send_subagent_message`、`subagent_status`；4 个工具在 `tools/list` 中统一携带 `_meta: { 'antigravity/alwaysLoad': true }`（总 schema ~2 KiB），同时当 `agy >= 1.5.26` 时在 `session/new` / `resume` / `load` / `fork` 携带 `_meta.antigravity.eagerMcpServers: ['dsh_subagents']`（参考 [pingdotgg/t3code](https://github.com/pingdotgg/t3code) 的 `AntigravityAcpSupport.ts`），使 `mcp_dsh_subagents_*` 直接进入 `agy` 顶层工具声明，与内置 `invoke_subagent` 平级可见并省去每轮额外 `read_file` 或 `call_mcp_tool` 懒加载往返消耗（`dsh_tools` 仍仅对 3 个 Timeline 工具附加 `alwaysLoad`，避免大目录常驻上下文消耗额度）。
-- **ACP 系统提示词级 One-Context 约束**：当 `agy acp` 在 `initialize` 中声明 `agentCapabilities._meta.antigravity.systemPrompt.append === true` 且本会话已挂载 `dsh_subagents`（仅非 Orchestrator 模型）时，`NativeAcpSession.start()` 自动将 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` 经 `session/new` / `session/resume` / `session/load` / `session/fork` 的 `_meta.antigravity.systemPrompt.append` 注入系统提示词，并配合 MCP `instructions` 明确要求所有子代理委派一律使用 `mcp_dsh_subagents_start_subagent`（无论派发给 `dsf-1214` 等跨家族模型还是 `antigravity-acp/gemini-4-hydrogen` 等同家族低成本模型），禁止误调黑盒且高额度消耗的 `agy` 内置 `invoke_subagent` / `define_subagent` / `manage_subagents` / `run_workflow` / `swarm`，且不盲目为简单单轮读写拆分 subagent。
+- **ACP 系统提示词级 One-Context 约束**：当 `agy acp` 在 `initialize` 中声明 `agentCapabilities._meta.antigravity.systemPrompt.append === true` 且本会话已挂载 `dsh_subagents`（仅非 Orchestrator 模型）时，`NativeAcpSession.start()` 自动将 `DSH_SUBAGENT_SYSTEM_PROMPT_APPEND` 经 `session/new` / `session/resume` / `session/load` / `session/fork` 的 `_meta.antigravity.systemPrompt.append` 注入系统提示词，并配合 MCP `instructions` 明确要求所有子代理委派一律使用 `mcp_dsh_subagents_start_subagent`（无论派发给其他 DSH 模型还是同家族低成本 Antigravity 模型），禁止误调黑盒且高额度消耗的 `agy` 内置 `invoke_subagent` / `define_subagent` / `manage_subagents` / `run_workflow` / `swarm`，且不盲目为简单单轮读写拆分 subagent。
 - **物理拦截边界**：`agy` 官方权限模型（`session/request_permission`）不覆盖 `invoke_subagent`。若用户在极端场景需要物理级硬阻断，可自行在用户级 `~/.gemini/config/hooks.json` 或仓库级 `.agents/hooks.json` 配置 `PreToolUse` hook；插件遵循零侵入原则，不静默修改外部 `hooks.json`（避免影响 Orchestrator 与独立终端 `agy`）。
 - `subagentRecordsBySession` 在 Adapter 级别跨进程重连保留，重连不丢失子代理句柄；`settle()` 自动读取子代理绑定中的 `lastSummary` 作为 `executionSummary` 回传给主代理；同样暴露 `activeCallCount` 保护看门狗，并经 `onAudit` 写入 `plugin:antigravity-acp/bridge-call` 审计记录。
 

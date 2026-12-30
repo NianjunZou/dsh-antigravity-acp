@@ -168,7 +168,7 @@ flowchart LR
 - **本机边界**：`deployment.js` 以 `isLoopbackHost(webServer.host)` 校验部署范围；非 localhost 部署拒绝启动 `agy acp`、拒绝挂载回环 MCP 桥，且所有 HTTP 路由返回 `403 ACP_NON_LOCALHOST_DISABLED`。
 - **回环 MCP 鉴权**：`dsh_tools` 与 `dsh_subagents` 仅绑定 `127.0.0.1:0` 临时端口，每个会话生成独立随机 Bearer Token 并使用 `timingSafeEqual` 校验；单请求体限制 `128 KiB`，并发调用限制 `8`。
 - **零凭据触碰与合规姿态**：不读取、不复制、不代理任何 Google OAuth 令牌或刷新凭据；认证完全委托本机官方 `agy` CLI；拒绝宿主后台 `utility()` 杂项调用，避免异常空会话与类反代遥测特征。
-- **权限安全边界**：`Config.dangerouslySkipPermissions` 默认 `true`（便于本机个人高频开发），但任何显式受限的 DSH `/permission` 预设或 `approvalPolicy === 'never'` 均自动剥离 `--dangerously-skip-permissions` 并回落 DSH 审批与审计日志。面向团队/公开发行前，应评估将该默认值收紧为 `false`（对齐官方 `acp.md` 沙箱建议）。
+- **权限安全边界**：`Config.dangerouslySkipPermissions` 默认 `false`（安全优先、遵循 DSH `/permission` 与审批流程；仅在显式配置 `cordis.patch.yml` 时开启 `--dangerously-skip-permissions`），且任何显式受限的 DSH `/permission` 预设或 `approvalPolicy === 'never'` 均自动剥离 `--dangerously-skip-permissions` 并回落 DSH 审批与审计日志。
 - **会话级沙箱边界**：`--sandbox` 不在设置页全局暴露，改由输入栏芯片按会话控制；子智能体继承父会话或全局默认值且不可交互放宽。切换仅在空闲态生效（运行中 `409 ACP_TURN_IN_PROGRESS`），只回收目标会话进程并复用同一 `agySessionId`，不影响其他会话。
 - **隐私脱敏门禁**：`scripts/check.mjs` 自动拦截源码与文档中的本机绝对家目录路径；诊断接口不返回令牌或文件内容。
 
@@ -180,7 +180,7 @@ flowchart LR
 |---|---|---|
 | **ADR-001** | 锚定公开 `LlmAdapter` + 保留 `agy` 原生工具 | 否决 **MCP 工具停泊续轮**（架空 `agy` 原生工具/插件、跨步停泊遇休眠/长审批极易失步、具类反代风控信号）；否决 **替换全局 `AgentFactory`**（独占全局插槽、破坏生态共存）；否决 **已弃用 `agent/request`**（随 DSH 升级断裂） |
 | **ADR-002** | `dsh-storage-domain` 轻量存储 + 有界只读日志卡片 | 否决 **自建独立 SQLite 旁路全量日志库**（如 `@zaimokuza/dsh-acp-adapter` 的 `activity_journal` 可膨胀至 500+ MB，且重复存储 `agy` 自身已有历史，引入空间回收与独立数据库运维负担） |
-| **ADR-003** | 双轨委派：Orchestrator 走原生编排（不挂 `dsh_subagents`）；普通模型通过 `dsh_subagents` Eager 预加载 + ACP `_meta.antigravity.systemPrompt.append` 统一保持 DSH One Context | 否决 **全模型无条件挂载 DSH 委派/Teams 工具**（会抢占 Orchestrator 原生 `invoke_subagent` 编排语义）；否决 **静默改写用户 `~/.gemini/config/hooks.json`**（侵入全局环境并误伤 Orchestrator/终端 `agy`）。在普通模型下利用 `agy` 原生能力探测到的 `_meta.antigravity.systemPrompt.append` 与工具 `_meta['antigravity/alwaysLoad'] = true` 组合引导，无论子代理选用 DeepSeek（如 `dsf-1214`）还是同家族 Antigravity 模型（如 `gemini-4-hydrogen`）均统一落为 DSH 可见子会话并消除 schema 懒加载往返消耗 |
+| **ADR-003** | 双轨委派：Orchestrator 走原生编排（不挂 `dsh_subagents`）；普通模型通过 `dsh_subagents` Eager 预加载 + ACP `_meta.antigravity.systemPrompt.append` 统一保持 DSH One Context | 否决 **全模型无条件挂载 DSH 委派/Teams 工具**（会抢占 Orchestrator 原生 `invoke_subagent` 编排语义）；否决 **静默改写用户 `~/.gemini/config/hooks.json`**（侵入全局环境并误伤 Orchestrator/终端 `agy`）。在普通模型下利用 `agy` 原生能力探测到的 `_meta.antigravity.systemPrompt.append` 与工具 `_meta['antigravity/alwaysLoad'] = true` 组合引导，无论子代理选用其他 DSH 供应商还是同家族 Antigravity 模型，均统一落为 DSH 可见子会话并消除 schema 懒加载往返消耗 |
 | **ADR-004** | 同家族自由热切，跨家族在 `agent/pre-step` 锁定 | 否决 **同会话跨 provider 强切**（`agy` 内部工具轨迹未写入 DSH 原生 `tool/call`，跨家族切换必致上下文残缺与分叉）；同家族内通过 `setConfigOption` 原地热切，跨家族经 `dsh_subagents` 委派或新开 Session |
 | **ADR-005** | 保留 `<基准 DSH 版本>.<迭代号>` 版本规则，但 `engines.dsh` 放宽为 `^0.4.0-rc.1` | 否决 **精确钉死单一小版本**（避免每个 `0.4.x` patch/rc 都被 `incompatible-version` 拒载强制重发）；配合 `appendPluginRecord` 命名空间防御性导入与 `@deepseek-ai/dsh-storage-domain` peer 外部化实现 `0.4.x` 线平滑容错 |
 

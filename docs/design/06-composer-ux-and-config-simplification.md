@@ -23,7 +23,7 @@ updated: 2026-12-29
 
 本专题解决四类结构性与体验约束：
 
-1. **权限单源化与沙箱会话隔离**：[src/host/config.js](../../src/host/config.js) 在插件设置页仅暴露 `stripHostProxyEnv` 一项全局环境开关；`dangerouslySkipPermissions` 保留于 Schema（兼容显式 `cordis.patch.yml` 硬锁）并在受限 DSH `/permission` 预设下自动剥离；`sandbox`（`--sandbox` 终端隔离）支持按会话独立开关与 `BindingStore v1` 持久化，避免修改全局设置连带重启其他活跃会话。
+1. **权限单源化与沙箱会话隔离**：[src/host/config.js](../../src/host/config.js) 在插件设置页仅暴露 `stripHostProxyEnv` 一项全局环境开关与 Orchestrator 策略芯片；`dangerouslySkipPermissions` 默认 `false`（兼容显式 `cordis.patch.yml` 显式开启，并在受限 DSH `/permission` 预设下自动剥离）；`sandbox`（`--sandbox` 终端隔离）支持按会话独立开关与 `BindingStore v1` 持久化，避免修改全局设置连带重启其他活跃会话。
 2. **用户概述一屏化**：[docs/DETAIL.zh.md](../DETAIL.zh.md) / [docs/DETAIL.md](../DETAIL.md) 仅面向终端用户呈现能力、入口与限制，不暴露内部函数名、看门狗秒数或存储细节；[locale/zh.json](../../locale/zh.json) / [locale/en.json](../../locale/en.json) 顶部简介保持单行紧凑表达。
 3. **对话框职责去重与符号区分**：底栏 `ComposerStatusPill` 与原生 `ContextMeter` 严禁重复展示上下文百分比；配额胶囊 `ComposerQuotaPill` 采用细线闪电/计量图标区分「剩余配额」与「已用上下文」；空闲正常态仅显示轻量 `● ACP`，避免常驻噪声文字挤占水平空间。
 4. **面板指标分层**：`ComposerStatusPill` Popover 采用 2 列 Bento 指标卡区分「当前窗口」与「累计计费」；`AssistantTurnUsageAction` 弹窗仅保留单行计费说明短注。

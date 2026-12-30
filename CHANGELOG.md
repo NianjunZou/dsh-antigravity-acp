@@ -13,7 +13,8 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
   - 升级前端可观测：状态胶囊实时显示当前阶段（`Planner` / `Executor (done/total)`），Bento 浮层新增双阶段对比卡与缓存劣化提醒；时间线中 `exit_plan_mode` / `enter_plan_mode` 渲染为默认折叠的交接分界卡；单轮用量 Popover 增加 Planner / Executor 分担明细。
 
 ### Changed
-- **DSH 0.4 UI 原语与持久化状态迁移**：[src/client/index.js](src/client/index.js) 全面迁移至 `@deepseek-ai/dsh-client-ui-primitives`、`@deepseek-ai/dsh-client-store`（`dsh-plugin:antigravity-acp:*`）与 `--dsw-*` 语义化主题令牌，对齐 [PLUGIN-CONTRACT.md](PLUGIN-CONTRACT.md)、[AGENTS.md](AGENTS.md)、设计文档与测试门禁（`195` 用例）。
+- **Web Search 热复用与宿主资源收敛**：`src/host/web-search-driver.js` 默认启用单热 `AcpProcess` 复用（`idleTtlMs = 90_000`、`maxConcurrent = 2`）、30s `resolveExecutable` 缺失缓存与 `dispose()` 主动回收，并更新 `src/host/index.js` 在扩展卸载时调用 `driver.dispose()`；`src/host/adapter.js` 将 `sleepTimer` 改为按需启停并在 `dispose()` 中清理 `CatalogManager` 重试定时器。
+- **DSH 0.4 UI 原语与持久化状态迁移**：[src/client/index.js](src/client/index.js) 全面迁移至 `@deepseek-ai/dsh-client-ui-primitives`、`@deepseek-ai/dsh-client-store`（`dsh-plugin:antigravity-acp:*`）与 `--dsw-*` 语义化主题令牌，对齐 [PLUGIN-CONTRACT.md](PLUGIN-CONTRACT.md)、[AGENTS.md](AGENTS.md)、设计文档与测试门禁（`198` 用例）。
 
 ## [0.4.0-rc.1.4] - 2026-12-29
 
