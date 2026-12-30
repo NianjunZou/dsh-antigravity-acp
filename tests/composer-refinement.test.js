@@ -505,3 +505,64 @@ test('ModelFamilyLockDock disables dsh-rewind buttons/commands on Antigravity AC
   void rewindWatcherCb
   void origDocument
 })
+
+test('plugins.bundle.config supports summary view and ErrorBoundary recovery', () => {
+  const source = readFileSync(join(root, 'src/client/index.js'), 'utf8')
+  let loadedModule
+  const sandbox = {
+    window: { __ModuleLoader__: { load(entry) { loadedModule = entry } } },
+    console, URL, Date, Math, Set, Map, WeakSet, Promise, setTimeout, clearTimeout,
+  }
+  vm.runInNewContext(source, sandbox)
+  const ui = createReactStub()
+  class FakeComponent {
+    constructor(props) { this.props = props; this.state = {} }
+    setState(partial) {
+      const next = typeof partial === 'function' ? partial(this.state, this.props) : partial
+      this.state = { ...this.state, ...next }
+    }
+  }
+  ui.react.Component = FakeComponent
+  ui.react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const uiStub = createUiPrimitivesStub(ui.react.createElement)
+  const clientStoreStub = { createSnapshotStore: init => ({ getSnapshot: () => init, subscribe: () => () => {}, setState: () => {} }) }
+  const plugin = loadedModule.factory(name => {
+    if (name === 'react') return ui.react
+    if (name === 'react-dom') return { createPortal: () => null }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') return uiStub
+    if (name === '@deepseek-ai/dsh-client-store') return clientStoreStub
+    throw new Error(`Unexpected require: ${name}`)
+  })
+
+  let configEntry
+  plugin.apply({
+    locale: { register: () => () => {}, bind: () => k => k },
+    configForms: { get: () => ({ mutate: async () => true }) },
+    uiConversation: { events: { register: () => () => {} } },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register: (desc, component) => {
+        if (desc.name === 'plugins.bundle.config') configEntry = { desc, component }
+        return () => {}
+      },
+    },
+    effect: fn => fn(),
+    inject: () => {},
+  })
+  assert.ok(configEntry)
+  const injected = configEntry.desc.inject()
+  assert.equal(configEntry.component({ ...injected, view: 'summary', useSettings: () => { throw new Error('summary should not subscribe') } }), 'summary')
+
+  const wrapperEl = configEntry.component({ ...injected, view: 'page', useSettings: () => ({ status: 'loading' }) })
+  const Boundary = wrapperEl.type
+  assert.equal(Boundary.prototype instanceof FakeComponent, true)
+  const errState = Boundary.getDerivedStateFromError(new Error('boom'))
+  const inst = new Boundary(wrapperEl.props)
+  inst.state = errState
+  const fallback = inst.render()
+  assert.equal(fallback.type, uiStub.FailureNotice)
+  assert.match(fallback.props.message, /renderFailed.*boom/)
+  assert.equal(fallback.props.retryLabel, 'retry')
+  fallback.props.onRetry()
+  assert.equal(inst.state.error, null)
+})

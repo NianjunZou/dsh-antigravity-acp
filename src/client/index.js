@@ -147,6 +147,9 @@ window.__ModuleLoader__.load({
         title: 'Antigravity ACP',
         intro: 'Reuse your local agy CLI login in DSH with native tools, model switching, permissions, quota & Timeline.',
         loading: 'Loading Antigravity ACP preferences',
+        summary: 'Reuse your local agy CLI login with proxy env stripping, quota checks & legacy session takeover.',
+        renderFailed: 'Antigravity ACP settings view failed to render.',
+        retry: 'Retry',
         unavailable: 'Antigravity ACP preferences are unavailable. Enable the plugin and reload this page.',
         readOnly: 'This profile is read-only. You can review values but cannot save changes.',
         save: 'Save changes',
@@ -347,6 +350,9 @@ window.__ModuleLoader__.load({
         title: 'Antigravity ACP',
         intro: '在 DSH 中复用本机已登录的 agy CLI：保留原生工具与全部模型，联动权限、配额、任务树与单会话诊断。',
         loading: '正在加载 Antigravity ACP 偏好设置',
+        summary: '复用本机 agy CLI 登录态，支持代理环境清理、配额监测与旧版会话接管。',
+        renderFailed: 'Antigravity ACP 设置页渲染失败。',
+        retry: '重试',
         unavailable: 'Antigravity ACP 偏好设置不可用，请启用插件后重新加载页面。',
         readOnly: '当前 Profile 为只读，可查看配置但不能保存修改。',
         save: '保存更改',
@@ -1240,7 +1246,36 @@ window.__ModuleLoader__.load({
       state.error ? h(FailureNotice, { message: state.error }) : null)
     }
 
-    function SettingsSection(props) {
+    const SettingsErrorBoundary = typeof React.Component === 'function'
+      ? class SettingsErrorBoundary extends React.Component {
+          constructor(props) {
+            super(props)
+            this.state = { error: null }
+          }
+          static getDerivedStateFromError(error) {
+            return { error }
+          }
+          componentDidCatch(error) {
+            console.error('[antigravity-acp] settings view render error:', error)
+          }
+          render() {
+            if (this.state.error) {
+              const detail = this.state.error?.message ? String(this.state.error.message) : ''
+              const message = detail ? `${this.props.label} (${detail})` : this.props.label
+              return FailureNotice
+                ? h(FailureNotice, {
+                    message,
+                    retryLabel: this.props.retryLabel,
+                    onRetry: () => this.setState({ error: null }),
+                  })
+                : h('div', { className: 'dsh-agy-acp-page', role: 'alert' }, message)
+            }
+            return this.props.children
+          }
+        }
+      : null
+
+    function SettingsSectionBody(props) {
       const snapshot = props.useSettings(value => value)
       const { t } = props
       React.useEffect(() => { ensureToolStyles() }, [])
@@ -1282,6 +1317,15 @@ window.__ModuleLoader__.load({
         props.quota ? h(QuotaCard, { quota: props.quota, t }) : null,
         content,
         h(LegacyTakeoverSection, { t }))
+    }
+
+    function SettingsSection(props) {
+      const { t } = props
+      if (props?.view === 'summary') return t('summary')
+      const body = h(SettingsSectionBody, props)
+      return SettingsErrorBoundary
+        ? h(SettingsErrorBoundary, { label: t('renderFailed'), retryLabel: t('retry') }, body)
+        : body
     }
 
     function usePopoverPosition(open, rootRef, panelRef, setOpen, optionsOrMinWidth = 312) {
