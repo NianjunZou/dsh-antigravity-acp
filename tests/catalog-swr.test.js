@@ -160,7 +160,7 @@ function createTestCtx({ spawnFn, agent } = {}) {
 test('SWR constants and family priority ordering match specification', () => {
   assert.equal(CATALOG_FRESH_TTL_MS, 10 * 60 * 1000)
   assert.equal(COLD_START_WAIT_MS, 2_500)
-  assert.equal(DISCOVERY_TIMEOUT_MS, 15_000)
+  assert.equal(DISCOVERY_TIMEOUT_MS, 45_000)
   assert.equal(INCOMPLETE_RECONNECT_COOLDOWN_MS, 60_000)
   assert.deepEqual(CACHED_MODEL_BADGE, { text: { en: 'Cached', zh: '缓存' }, tone: 'warning' })
 
@@ -844,6 +844,83 @@ test('Case 8: cold-start mode-only session reconnects once automatically and dou
     assert.equal(spawnedChildren.every(c => c.terminated), true)
     assert.equal(adapter.sessions.has('dsh-double-empty'), false)
     assert.equal(store.get('dsh-double-empty'), undefined)
+  } finally {
+    await adapter.dispose()
+    await store.close()
+  }
+})
+
+test('Case 9: warm session probes same AcpProcess via session/new when initial catalog is empty before evicting', async () => {
+  let spawnCount = 0
+  let newSessionCalls = 0
+  let closedProbeSessions = 0
+  const agent = {
+    id: 'dsh-warm-probe',
+    session: { id: 'dsh-warm-probe', header: { origin: 'root', delegationDepth: 0 }, requestHeader: () => undefined },
+    model: { current: () => ({ provider: PROVIDER, model: 'gemini-4-neon' }), select() {} },
+  }
+  const storageDomain = createMemoryStorageDomain()
+  const store = await BindingStore.open({ storageDomain })
+  const modeOnlyConfig = [{
+    id: 'mode',
+    category: 'mode',
+    currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }],
+  }]
+
+  const ctx = createTestCtx({
+    agent,
+    spawnFn: () => {
+      spawnCount += 1
+      return createFakeAcpChild(app => {
+        app
+          .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+          .onRequest(methods.agent.session.new, () => {
+            newSessionCalls += 1
+            if (newSessionCalls === 1) return { sessionId: 'agy-warm-1', configOptions: modeOnlyConfig }
+            return { ...createSampleSession(['gemini-4-neon']), sessionId: 'agy-probe-2' }
+          })
+          .onRequest('session/close', () => {
+            closedProbeSessions += 1
+            return {}
+          })
+          .onRequest(methods.agent.session.setConfigOption, ({ params }) => ({
+            configOptions: createSampleSession(['gemini-4-neon']).configOptions.map(opt =>
+              opt.id === params.configId ? { ...opt, currentValue: params.value } : opt),
+          }))
+          .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+            await client.notify(methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warm-probe-ok' } },
+            })
+            return { stopReason: 'end_turn' }
+          })
+      })
+    },
+  })
+
+  const adapter = new AntigravityAcpAdapter(resolveConfig({}), ctx, store, {
+    sleepCheckIntervalMs: 0,
+    modelCatalogWaitMs: 30,
+  })
+  const drain = async iter => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+
+  try {
+    const chunks = await drain(adapter.stream({
+      provider: PROVIDER,
+      model: 'gemini-4-neon',
+      sessionId: 'dsh-warm-probe',
+      messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }],
+    }))
+    assert.ok(chunks.some(c => c.type === 'text-delta' && c.text === 'warm-probe-ok'))
+    assert.equal(spawnCount, 1)
+    assert.equal(newSessionCalls, 2)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(closedProbeSessions, 1)
   } finally {
     await adapter.dispose()
     await store.close()

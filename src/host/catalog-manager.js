@@ -71,6 +71,7 @@ export class CatalogManager {
     this.discoveredContextWindows = new Map()
     this.catalogRetryTimer = undefined
     this.catalogRetryPending = false
+    this.catalogRetryCount = 0
     const persistedCatalog = store?.getCatalogCache?.()
     // An agy cold start can answer session/new before its model catalog is
     // ready (configOptions carries only `mode`). Never hydrate such an empty
@@ -105,16 +106,21 @@ export class CatalogManager {
     if (this.catalogRetryTimer) clearTimeout(this.catalogRetryTimer)
     this.catalogRetryTimer = undefined
     this.catalogRetryPending = false
+    this.catalogRetryCount = 0
   }
 
   #scheduleCatalogRetry() {
     if (this.catalogRetryPending || this.isDisposed()) return
     this.catalogRetryPending = true
+    const attempt = this.catalogRetryCount
+    this.catalogRetryCount = Math.min(attempt + 1, 6)
+    const delayMs = Math.min(30_000, Math.round(1500 * (2 ** Math.min(attempt, 4))))
     this.catalogRetryTimer = setTimeout(() => {
       this.catalogRetryTimer = undefined
       if (this.isDisposed()) return
       if (this.catalog && this.catalog.models.length > 0) {
         this.catalogRetryPending = false
+        this.catalogRetryCount = 0
         return
       }
       this.#startBackgroundDiscovery(snapshotConfig(this.config))
@@ -124,7 +130,7 @@ export class CatalogManager {
         .finally(() => {
           this.catalogRetryPending = false
         })
-    }, 1500)
+    }, delayMs)
     this.catalogRetryTimer.unref?.()
   }
 
@@ -221,6 +227,7 @@ export class CatalogManager {
     this.catalog = catalog
     this.catalogFetchedAt = fetchedAt
     this.catalogStale = false
+    this.catalogRetryCount = 0
     this.statusService?.setCatalogStale?.(false)
     if (this.store?.putCatalogCache) {
       const cacheRecord = {

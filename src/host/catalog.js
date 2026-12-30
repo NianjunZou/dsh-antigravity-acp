@@ -3,7 +3,7 @@ import { optionEntries, reasoningMetadata } from './model-utils.js'
 
 export const CATALOG_FRESH_TTL_MS = 10 * 60 * 1000
 export const COLD_START_WAIT_MS = 2_500
-export const DISCOVERY_TIMEOUT_MS = 15_000
+export const DISCOVERY_TIMEOUT_MS = 45_000
 export const INCOMPLETE_RECONNECT_COOLDOWN_MS = 60_000
 export const CACHED_MODEL_BADGE = { text: { en: 'Cached', zh: '缓存' }, tone: 'warning' }
 

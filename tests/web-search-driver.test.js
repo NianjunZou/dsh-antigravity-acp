@@ -491,3 +491,25 @@ test('web-search-driver caches resolveExecutable missing agy result in supportsM
   assert.equal(resolveCalls, 1)
   await driver.dispose()
 })
+
+test('web-search-driver dispose() aborts in-flight startProcess without hanging', async () => {
+  let aborted = false
+  const driver = createAntigravitySearchDriver({
+    ctx: createFakeCtx(),
+    config: resolveConfig(),
+    startProcess: ({ signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        aborted = true
+        reject(new Error('aborted on dispose'))
+      }, { once: true })
+    }),
+  })
+
+  const searchPromise = driver.search({ query: 'hanging start' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const t0 = Date.now()
+  await driver.dispose()
+  assert.ok(Date.now() - t0 < 500, 'dispose must abort in-flight startup promptly')
+  assert.equal(aborted, true)
+  await assert.rejects(() => searchPromise)
+})

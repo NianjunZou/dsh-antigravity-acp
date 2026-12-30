@@ -204,6 +204,51 @@ export class NativeAcpSession {
     })
   }
 
+  /**
+   * Wait briefly for a trailing `config_option_update`; if still empty on a
+   * living warm process, probe once via `session/new` on the same process
+   * before forcing a 20-30s cold restart.
+   */
+  async refreshModelCatalog(timeoutMs = DEFAULT_MODEL_CATALOG_WAIT_MS, signal) {
+    if (await this.waitForModelCatalog(timeoutMs, signal)) return true
+    if (this.disconnected || !this.process || signal?.aborted) return false
+    if (typeof this.process.newSession !== 'function') return false
+    const budgetMs = Math.min(Math.max(timeoutMs > 0 ? timeoutMs : DEFAULT_MODEL_CATALOG_WAIT_MS, 25), 5_000)
+    const probeController = new AbortController()
+    const probeTimer = setTimeout(() => {
+      probeController.abort(new AntigravityError('ACP_TIMEOUT', 'Antigravity warm model catalog probe timed out.'))
+    }, budgetMs)
+    probeTimer.unref?.()
+    const probeSignal = signal ? AbortSignal.any([signal, probeController.signal]) : probeController.signal
+    let probeSession
+    try {
+      probeSession = await this.process.newSession(this.cwd, [], probeSignal)
+      if (Array.isArray(probeSession?.configOptions) && probeSession.configOptions.length > 0) {
+        const candidate = probeSession.configOptions.find(opt => opt.id === 'model')
+        if (optionValues(candidate).length > 0) {
+          this.configOptions = probeSession.configOptions
+          if (Array.isArray(probeSession?.models?.availableModels)) {
+            this.availableModels = probeSession.models.availableModels
+          }
+          if (Array.isArray(probeSession?.modes?.availableModes)) {
+            this.availableModes = probeSession.modes.availableModes
+          }
+          this.#resolveCatalogWaiters(true)
+          return true
+        }
+      }
+      return this.hasModelCatalog()
+    } catch (error) {
+      if (signal?.aborted) throw error
+      return this.hasModelCatalog()
+    } finally {
+      clearTimeout(probeTimer)
+      if (probeSession?.sessionId && typeof this.process?.closeSession === 'function') {
+        void this.process.closeSession(probeSession.sessionId, AbortSignal.timeout(DEFAULT_CLOSE_SESSION_TIMEOUT_MS)).catch(() => {})
+      }
+    }
+  }
+
   #reportToolActivity(snapshot) {
     if (typeof this.onToolActivity !== 'function') return
     try {

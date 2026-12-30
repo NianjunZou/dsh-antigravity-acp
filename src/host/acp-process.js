@@ -4,6 +4,7 @@ import manifest from '../../package.json' with { type: 'json' }
 import {
   DEFAULT_FORCE_EXIT_WAIT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_SESSION_SETUP_TIMEOUT_MS,
   DEFAULT_STOP_GRACE_MS,
   resolveBinaryPath,
 } from './config.js'
@@ -351,7 +352,7 @@ export class AcpProcess {
             ...(typeof onElicitation === 'function' ? { elicitation: { form: {} } } : {}),
           },
         },
-        DEFAULT_REQUEST_TIMEOUT_MS,
+        DEFAULT_SESSION_SETUP_TIMEOUT_MS,
         signal,
       )
       return proc
@@ -426,7 +427,7 @@ export class AcpProcess {
     return this.#request(
       methods.agent.session.new,
       this.#withSessionOptions({ cwd, mcpServers }, { additionalDirectories, ...options }),
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      DEFAULT_SESSION_SETUP_TIMEOUT_MS,
       signal,
     )
   }
@@ -435,7 +436,7 @@ export class AcpProcess {
     return this.#request(
       methods.agent.session.resume,
       this.#withSessionOptions({ sessionId, cwd, mcpServers }, { additionalDirectories, ...options }),
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      DEFAULT_SESSION_SETUP_TIMEOUT_MS,
       signal,
     )
   }
@@ -444,7 +445,7 @@ export class AcpProcess {
     return this.#request(
       methods.agent.session.load,
       this.#withSessionOptions({ sessionId, cwd, mcpServers }, { additionalDirectories, ...options }),
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      DEFAULT_SESSION_SETUP_TIMEOUT_MS,
       signal,
     )
   }
@@ -453,7 +454,7 @@ export class AcpProcess {
     return this.#request(
       'session/fork',
       this.#withSessionOptions({ sessionId, cwd, mcpServers }, { additionalDirectories, ...options }),
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      DEFAULT_SESSION_SETUP_TIMEOUT_MS,
       signal,
     )
   }

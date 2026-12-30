@@ -1170,13 +1170,13 @@ test('ACP_STALL_TIMEOUT and ACP_TIMEOUT messages include timeout seconds, method
     })
     await new Promise(resolve => setImmediate(resolve))
     await new Promise(resolve => setImmediate(resolve))
-    t.mock.timers.tick(120_000)
+    t.mock.timers.tick(45_000)
     await assert.rejects(
       () => startPromise,
       error => (
         error.code === 'ACP_TIMEOUT'
         && /initialize/i.test(error.message)
-        && /after 120s/i.test(error.message)
+        && /after 45s/i.test(error.message)
         && /stderr:.*handshake slow warning/i.test(error.message)
       ),
     )

@@ -287,6 +287,7 @@ export function createAntigravitySearchDriver({
   let disposed = false
   let warmEntry
   let startingPromise
+  let startingEntry
   let inFlightCount = 0
   const waiters = []
   let binaryAvailable
@@ -494,9 +495,13 @@ export function createAntigravitySearchDriver({
       warmEntry = entry
       return entry
     })().finally(() => {
-      if (startingPromise === startPromise) startingPromise = undefined
+      if (startingPromise === startPromise) {
+        startingPromise = undefined
+        startingEntry = undefined
+      }
     })
 
+    startingEntry = entry
     startingPromise = startPromise
     return startPromise
   }
@@ -529,14 +534,18 @@ export function createAntigravitySearchDriver({
         waiter.reject(new Error('Antigravity ACP web search driver has been disposed.'))
       }
       const pending = startingPromise
+      const pendingEntry = startingEntry
       const current = warmEntry
       warmEntry = undefined
+      if (pendingEntry) {
+        pendingEntry.startController?.abort()
+      }
       if (current) {
         current.startController?.abort()
         await retireEntry(current, { force: false })
       } else if (pending) {
         const started = await pending.catch(() => undefined)
-        if (started) await retireEntry(started, { force: false })
+        if (started) await retireEntry(started, { force: true })
       }
     },
 

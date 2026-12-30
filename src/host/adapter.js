@@ -973,6 +973,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
 
     let reused = wasReused
+    if (!reused) {
+      this.statusService?.update?.(sessionId, {
+        phase: 'running',
+        startedAt: this.now(),
+        activeTool: null,
+        lastErrorCode: null,
+      })
+    }
     let session
     try {
       session = await this.acquireSession({
@@ -1000,7 +1008,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (model) {
       const supportsModelCatalogProbe = typeof session.hasModelCatalog === 'function'
       if (supportsModelCatalogProbe && !session.hasModelCatalog()) {
-        await session.waitForModelCatalog?.(this.modelCatalogWaitMs, signal)
+        await (session.refreshModelCatalog?.(this.modelCatalogWaitMs, signal) ?? session.waitForModelCatalog?.(this.modelCatalogWaitMs, signal))
         this.assertGeneration(generation)
       }
       const modelOption = session.configOptions?.find(option => option.id === 'model')
@@ -1017,7 +1025,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         })
         this.assertGeneration(generation)
         if (typeof session.hasModelCatalog === 'function' && !session.hasModelCatalog()) {
-          await session.waitForModelCatalog?.(this.modelCatalogWaitMs, signal)
+          await (session.refreshModelCatalog?.(this.modelCatalogWaitMs, signal) ?? session.waitForModelCatalog?.(this.modelCatalogWaitMs, signal))
           this.assertGeneration(generation)
         }
         const retryValues = optionValues(session.configOptions?.find(option => option.id === 'model'))
