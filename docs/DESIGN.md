@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-design
 title: '@pianner/dsh-antigravity-acp 系统设计文档'
 status: active
-version: 0.4.1-alpha.1.1
+version: 0.4.1-alpha.1.2
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.1-alpha.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-30
@@ -35,7 +35,7 @@ DeepSeek Harness（DSH）的主对话运行时以无状态模型流接口 `LlmAd
 - **NG5 — 不支持非本机远端宿主部署**：进程拉起、回环 MCP 桥与诊断/配额路由严格限定在 localhost 环境。
 
 ### 1.3 外部参考来源（References）
-- **DSH 插件与架构谱系**：主要工程基线参考 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT），并参考 [`@zaimokuza/dsh-acp-adapter`](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter)、[`dsh-bundle-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp) 与 `dsh-connect-workbuddy` 的 DSH 宿主接入范式。
+- **DSH 插件与架构谱系**：主要工程基线参考 [`vaspike/dsh-antigravity-native`](https://github.com/vaspike/dsh-antigravity-native)（MIT），并参考 [`@zaimokuza/dsh-acp-adapter`](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter) 与 [`dsh-bundle-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp) 的 DSH 宿主接入范式。
 - **`agy` 专用 ACP 生态实践**：`120s` 控制面超时、进展看门狗与无条件回环 `NO_PROXY`（含 `::1`）参考 [`zacbemis/pi-antigravity-acp-provider`](https://github.com/zacbemis/pi-antigravity-acp-provider)；`-32603` 瞬时错误重试、丢失模型与带内 `⚠` 伪 `end_turn` 拦截参考 [`stablyai/orca`](https://github.com/stablyai/orca)、[`weijiafu14/dsh-agy-native`](https://github.com/weijiafu14/dsh-agy-native) 与 [`SenCha930511/omp-antigravity-acp-provider`](https://github.com/SenCha930511/omp-antigravity-acp-provider)；`_meta.antigravity.eagerMcpServers` 与磁盘满归因参考 [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code)；长思考取消与 `config_option_update` 语义参考 [`zed-industries/zed`](https://github.com/zed-industries/zed)。具体源码文件与采纳细节见 [专题一](design/01-protocol-and-lifecycle.md)。
 
 ---

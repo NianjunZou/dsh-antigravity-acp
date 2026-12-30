@@ -53,9 +53,9 @@ window.__ModuleLoader__.load({
     const EMPTY_ARRAY = []
 
     /**
-     * The provider the composer is currently pointed at. Same rule as the
-     * WorkBuddy composer readout: `next` wins over `lastUsed` (a switch that
-     * landed but has not been sent is still the selection on screen), and a
+     * The provider the composer is currently pointed at. Same selection-precedence
+     * rule as native composer readouts: `next` wins over `lastUsed` (a switch
+     * that landed but has not been sent is still the selection on screen), and a
      * `<provider>-vision` twin maps back to its source route.
      */
     function selectedProviderOf(selection) {

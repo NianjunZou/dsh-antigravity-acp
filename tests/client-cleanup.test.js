@@ -511,7 +511,7 @@ test('modelSwitchDefinition records active Antigravity switches without disturbi
   // Non-Antigravity session: stays invisible.
   const otherSeq = runSequence([
     { event: { type: 'request/header', seq: 1, time: 10, data: { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } } } }, location: { kind: 'step', turn: { turn: 0 }, step: { step: 0 } } },
-    { event: { type: 'model/selection', seq: 2, time: 20, data: { provider: 'workbuddy', model: 'hy4flash-free' } }, location: { kind: 'turn', turn: { turn: 0 } } },
+    { event: { type: 'model/selection', seq: 2, time: 20, data: { provider: 'third-party-provider', model: 'sample-fast-model' } }, location: { kind: 'turn', turn: { turn: 0 } } },
   ])
   assert.deepEqual(otherSeq.map(item => item.node), [null, null])
 

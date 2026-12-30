@@ -1,6 +1,6 @@
 {
   "name": "@pianner/dsh-antigravity-acp",
-  "version": "0.4.1-alpha.1.1",
+  "version": "0.4.1-alpha.1.2",
   "private": false,
   "description": "Connect your local Google Antigravity CLI (agy acp) to DeepSeek Harness: native tools & hot model switching, permission/sandbox controls, quota & real turn usage, Orchestrator telemetry, and session diagnostics.",
   "icon": "./icon.svg",

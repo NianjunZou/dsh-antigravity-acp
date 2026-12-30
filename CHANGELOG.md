@@ -6,6 +6,12 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 ## [Unreleased]
 
+## [0.4.1-alpha.1.2] - 2026-12-30
+
+### Fixed
+- **冷启动目录与连接建立抗阻塞加固**：`config.js` / `acp-process.js` 将建会控制面超时放宽至 `45s`、`modelCatalogWaitMs` 设为 `4s`；`catalog-manager.js` 为重试增加指数退避；`native-session.js` `refreshModelCatalog()` 先向已存活进程探询目录再按需驱逐重建；`adapter.js` 在非复用会话启动期上推 `running` 状态；`web-search-driver.js` `dispose()` 主动中止在途 `startProcess`。
+- **插件设置页摘要视图与局部错误边界**：[src/client/index.js](src/client/index.js) 在 `SettingsSection` 中先响应 `view === 'summary'` 轻量摘要并返回独立 `SettingsErrorBoundary`（使用 `FailureNotice` + 重试），避免设置视图异常导致宿主 `SlotErrorBoundary` 摘槽；同步清理仓库测试/注释/文档中的第三方私有插件提及并补全单测（`201` 用例通过）。
+
 ## [0.4.1-alpha.1.1] - 2026-12-30
 
 ### Added

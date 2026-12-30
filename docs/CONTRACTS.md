@@ -2,7 +2,7 @@
 id: dsh-antigravity-acp-contracts
 title: '外部契约真源（DSH ^0.4.0-rc.1 & Antigravity ACP 1.6.5）'
 status: active
-version: 0.4.1-alpha.1.1
+version: 0.4.1-alpha.1.2
 target_host: 'DeepSeek Harness ^0.4.0-rc.1 (verified on 0.4.1-alpha.1)'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5, @agentclientprotocol/sdk@2.9.1)'
 updated: 2026-12-30
