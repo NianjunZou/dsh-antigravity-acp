@@ -226,23 +226,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       inputModalitiesFor: supportsImage => this.inputModalitiesFor(supportsImage),
     })
 
-    const sleepCheckIntervalMs = options.sleepCheckIntervalMs ?? DEFAULT_SLEEP_CHECK_INTERVAL_MS
-    const sleepDriftThresholdMs = options.sleepDriftThresholdMs ?? DEFAULT_SLEEP_DRIFT_THRESHOLD_MS
-    let lastSleepTick = this.now()
-    if (sleepCheckIntervalMs > 0 && Number.isFinite(sleepCheckIntervalMs)) {
-      this.sleepTimer = setInterval(() => {
-        const currentNow = this.now()
-        if (currentNow - lastSleepTick > sleepDriftThresholdMs) {
-          for (const [id, session] of this.sessions) {
-            if ((this.activePrompts.get(id) ?? 0) === 0) {
-              session.staleAfterSleep = true
-            }
-          }
-        }
-        lastSleepTick = currentNow
-      }, sleepCheckIntervalMs)
-      this.sleepTimer.unref?.()
-    }
+    this.sleepCheckIntervalMs = options.sleepCheckIntervalMs ?? DEFAULT_SLEEP_CHECK_INTERVAL_MS
+    this.sleepDriftThresholdMs = options.sleepDriftThresholdMs ?? DEFAULT_SLEEP_DRIFT_THRESHOLD_MS
+    this.lastSleepTick = this.now()
+    this.sleepTimer = undefined
   }
 
   /** Best-effort, log-only snapshot sink. Never let it affect a prompt. */
@@ -566,6 +553,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.sessions.delete(sessionId)
     this.sessionMeta.delete(sessionId)
     this.clearIdleTimer(sessionId)
+    this.clearSleepTimerIfIdle()
     if (session) await (session.forceClose?.() ?? session.close?.())
     return { sessionId, hadLiveSession: Boolean(session), binding: Boolean(await this.store.get(sessionId)) }
   }
@@ -644,17 +632,51 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     void closing.then(() => { this.retiring.delete(closing) })
   }
 
+  ensureSleepTimer() {
+    if (this.disposed || this.sleepTimer) return
+    if (!(this.sleepCheckIntervalMs > 0 && Number.isFinite(this.sleepCheckIntervalMs))) return
+    this.lastSleepTick = this.now()
+    this.sleepTimer = setInterval(() => {
+      if (this.sessions.size === 0) {
+        this.clearSleepTimer()
+        return
+      }
+      const currentNow = this.now()
+      if (currentNow - this.lastSleepTick > this.sleepDriftThresholdMs) {
+        for (const [id, session] of this.sessions) {
+          if ((this.activePrompts.get(id) ?? 0) === 0) {
+            session.staleAfterSleep = true
+          }
+        }
+      }
+      this.lastSleepTick = currentNow
+    }, this.sleepCheckIntervalMs)
+    this.sleepTimer.unref?.()
+  }
+
+  clearSleepTimer() {
+    if (!this.sleepTimer) return
+    clearInterval(this.sleepTimer)
+    this.sleepTimer = undefined
+  }
+
+  clearSleepTimerIfIdle() {
+    if (this.sessions.size === 0) this.clearSleepTimer()
+  }
+
   retireAllSessions() {
     for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
     this.sessionMeta.clear()
+    this.clearSleepTimerIfIdle()
     this.retireSessions(sessions)
   }
 
   touchSession(sessionId, session) {
     this.sessions.delete(sessionId)
     this.sessions.set(sessionId, session)
+    this.ensureSleepTimer()
   }
 
   scheduleIdleEviction(sessionId, session) {
@@ -668,6 +690,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       if (this.sessions.get(sessionId) === session) {
         this.sessions.delete(sessionId)
         this.sessionMeta.delete(sessionId)
+        this.clearSleepTimerIfIdle()
         this.retireSessions([session])
       }
     }, ttlMs)
@@ -691,6 +714,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         this.clearIdleTimer(candidateId)
         this.sessions.delete(candidateId)
         this.sessionMeta.delete(candidateId)
+        this.clearSleepTimerIfIdle()
         this.retireSessions([candidateSession])
         evicted = true
         break
@@ -1615,10 +1639,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.disposed = true
     this.configGeneration += 1
     this.disposeController.abort(new AntigravityError('ACP_DISPOSED', 'Antigravity adapter has been disposed.'))
-    if (this.sleepTimer) {
-      clearInterval(this.sleepTimer)
-      this.sleepTimer = undefined
-    }
+    this.clearSleepTimer()
+    this.catalogManager.clearCatalogRetry?.()
     for (const sessionId of this.idleTimers.keys()) this.clearIdleTimer(sessionId)
     const sessions = [...this.sessions.values()]
     this.sessions.clear()

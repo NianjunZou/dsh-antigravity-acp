@@ -26,7 +26,6 @@ export { Config }
 export async function apply(ctx, input) {
   const config = resolveConfig(input)
   const store = await BindingStore.open(ctx)
-  let registration
   let guard
   let compactCommand
   let active = true
@@ -44,7 +43,7 @@ export async function apply(ctx, input) {
   const diagnostics = new DiagnosticsService(ctx, { store, adapter, statusService })
 
   try {
-    registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+    ctx.llm.registerAdapter([PROVIDER], adapter)
     ctx.on('loader/volatile-update', () => {
       if (!active) return
       const { replaceModels, invalidateQuota } = adapter.syncConfig()
@@ -83,7 +82,16 @@ export async function apply(ctx, input) {
         if (typeof scope.webSearchDrivers?.register !== 'function') return
         const driver = createAntigravitySearchDriver({ ctx: scope, config })
         scope.effect(
-          () => scope.webSearchDrivers.register([PROVIDER], driver),
+          () => {
+            const unregister = scope.webSearchDrivers.register([PROVIDER], driver)
+            return async () => {
+              try {
+                unregister?.()
+              } finally {
+                await driver.dispose?.()
+              }
+            }
+          },
           'antigravity-acp: web search driver',
         )
       })

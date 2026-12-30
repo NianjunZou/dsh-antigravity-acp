@@ -132,8 +132,11 @@ test('web-search-driver executes read-only ACP search_web with model selection a
     { type: 'setConfigOption', sessionId: 'agy-search-1', configId: 'thought_level', value: 'low' },
   ])
   assert.equal(events.some(e => e.type === 'closeSession'), true)
-  assert.equal(events.some(e => e.type === 'dispose'), true)
+  assert.equal(events.some(e => e.type === 'dispose'), false)
   assert.equal(events.some(e => e.type === 'forceTerminate'), false)
+
+  await driver.dispose()
+  assert.equal(events.some(e => e.type === 'dispose'), true)
 
   assert.equal(result.protocol, 'acp-search-web')
   assert.equal(result.content, 'Grounded summary from ACP search_web.')
@@ -228,6 +231,8 @@ test('web-search-driver rejects hallucinated URLs when no search tool executed',
     () => driver.search({ query: 'ungrounded query' }),
     /did not execute a web search tool/i,
   )
+  assert.equal(disposed, false)
+  await driver.dispose()
   assert.equal(disposed, true)
 })
 
@@ -399,4 +404,90 @@ test('apply registers optional webSearchDrivers and succeeds when service is abs
   assert.equal(disposedDriver, true)
 
   for (const d of disposers.reverse()) await d()
+})
+
+test('web-search-driver reuses warm AcpProcess across sequential searches and enforces maxConcurrent', async () => {
+  let startCount = 0
+  let closeCount = 0
+  let disposeCount = 0
+  let nextSid = 0
+  let activePrompts = 0
+  let peakPrompts = 0
+
+  const driver = createAntigravitySearchDriver({
+    ctx: createFakeCtx(),
+    config: resolveConfig(),
+    catalogWaitMs: 10,
+    idleTtlMs: 90_000,
+    maxConcurrent: 2,
+    startProcess: async options => {
+      startCount += 1
+      return {
+        async newSession() {
+          nextSid += 1
+          return { sessionId: `warm-${nextSid}`, configOptions: [] }
+        },
+        async prompt(sessionId) {
+          activePrompts += 1
+          peakPrompts = Math.max(peakPrompts, activePrompts)
+          await new Promise(resolve => setTimeout(resolve, 25))
+          activePrompts -= 1
+          options.onUpdate({
+            sessionId,
+            update: { sessionUpdate: 'tool_call', toolCallId: `tc-${sessionId}`, name: 'search_web', kind: 'search' },
+          })
+          options.onUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `https://example.com/${sessionId}` },
+            },
+          })
+        },
+        async closeSession() { closeCount += 1 },
+        async dispose() { disposeCount += 1 },
+        async forceTerminate() {},
+      }
+    },
+  })
+
+  const results = await Promise.all([
+    driver.search({ query: 'first query' }),
+    driver.search({ query: 'second query' }),
+    driver.search({ query: 'third query' }),
+  ])
+  assert.equal(results.length, 3)
+  assert.equal(startCount, 1)
+  assert.equal(peakPrompts, 2)
+  assert.equal(closeCount, 3)
+  assert.equal(disposeCount, 0)
+
+  await driver.dispose()
+  assert.equal(disposeCount, 1)
+})
+
+test('web-search-driver caches resolveExecutable missing agy result in supportsModel', async () => {
+  let resolveCalls = 0
+  const ctx = {
+    subprocess: {
+      spawn() { throw new Error('unexpected spawn') },
+      async resolveExecutable() {
+        resolveCalls += 1
+        return ''
+      },
+    },
+    get(key) {
+      if (key === 'webServer') return { host: '127.0.0.1' }
+      if (key === 'subprocess') return this.subprocess
+      return undefined
+    },
+  }
+  const driver = createAntigravitySearchDriver({ ctx, config: resolveConfig(), binaryCheckTtlMs: 30_000 })
+  assert.equal(driver.supportsModel(PROVIDER, 'gemini-4-flash'), true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const res = driver.supportsModel(PROVIDER, 'gemini-4-flash')
+  assert.equal(res.supported, false)
+  assert.match(res.reason, /agy/i)
+  assert.equal(resolveCalls, 1)
+  await driver.dispose()
 })

@@ -4,6 +4,7 @@ import { resolveTargetEffort } from './catalog.js'
 import {
   DEFAULT_CLOSE_SESSION_TIMEOUT_MS,
   DEFAULT_MODEL_CATALOG_WAIT_MS,
+  resolveBinaryPath,
   snapshotConfig,
 } from './config.js'
 import { isLocalDeployment } from './deployment.js'
@@ -14,6 +15,9 @@ import { PROVIDER } from './usage-projection.js'
 const DEFAULT_SEARCH_TIMEOUT_MS = 45_000
 const DEFAULT_MAX_RESULTS = 8
 const MAX_ALLOWED_RESULTS = 20
+const DEFAULT_WARM_IDLE_TTL_MS = 90_000
+const DEFAULT_MAX_CONCURRENT_SEARCHES = 2
+const DEFAULT_BINARY_CHECK_TTL_MS = 30_000
 
 const ALLOWED_SEARCH_KINDS = new Set(['search', 'fetch'])
 const ALLOWED_SEARCH_TOOLS_RE = /^(?:search_web|web_search|google_search|fetch_web|read_url_content)$/i
@@ -191,9 +195,12 @@ function selectPermissionOption(options, preferredKinds) {
   return CANCELLED_PERMISSION
 }
 
-function buildSearchPermissionHandler(signal) {
+function buildSearchPermissionHandler(entry, isDisposed) {
   return async (request, rpcSignal) => {
-    if (signal.aborted || rpcSignal?.aborted || isInteractionPlaceholder(request)) {
+    const activeSearch = request?.sessionId
+      ? entry.activeSearches.get(request.sessionId)
+      : (entry.activeSearches.size === 1 ? [...entry.activeSearches.values()][0] : undefined)
+    if (isDisposed() || rpcSignal?.aborted || activeSearch?.signal?.aborted || isInteractionPlaceholder(request)) {
       return CANCELLED_PERMISSION
     }
     if (isSearchToolCall(request?.toolCall)) {
@@ -234,6 +241,27 @@ function buildSearchPrompt(query, maxResults) {
   ].join('\n')
 }
 
+function raceWithAbort(promise, signal, message = 'Antigravity ACP web search aborted.') {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error(message))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error(message))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export function createAntigravitySearchDriver({
   ctx,
   config,
@@ -241,7 +269,238 @@ export function createAntigravitySearchDriver({
   startProcess = AcpProcess.start,
   timeoutMs = DEFAULT_SEARCH_TIMEOUT_MS,
   catalogWaitMs = DEFAULT_MODEL_CATALOG_WAIT_MS,
+  idleTtlMs = DEFAULT_WARM_IDLE_TTL_MS,
+  maxConcurrent = DEFAULT_MAX_CONCURRENT_SEARCHES,
+  binaryCheckTtlMs = DEFAULT_BINARY_CHECK_TTL_MS,
+  now = () => Date.now(),
 } = {}) {
+  const effectiveMaxConcurrent = Number.isFinite(maxConcurrent) && maxConcurrent > 0
+    ? Math.trunc(maxConcurrent)
+    : 1
+  const effectiveIdleTtlMs = Number.isFinite(idleTtlMs) && idleTtlMs >= 0
+    ? idleTtlMs
+    : DEFAULT_WARM_IDLE_TTL_MS
+  const effectiveBinaryCheckTtlMs = Number.isFinite(binaryCheckTtlMs) && binaryCheckTtlMs >= 0
+    ? binaryCheckTtlMs
+    : DEFAULT_BINARY_CHECK_TTL_MS
+
+  let disposed = false
+  let warmEntry
+  let startingPromise
+  let inFlightCount = 0
+  const waiters = []
+  let binaryAvailable
+  let binaryCheckedAt = 0
+  let binaryCheckInflight
+
+  const getRuntime = () => ctx?.subprocess ?? ctx?.get?.('subprocess')
+
+  const refreshBinaryAvailability = () => {
+    const runtime = getRuntime()
+    if (!runtime || typeof runtime.resolveExecutable !== 'function') return undefined
+    const ts = now()
+    if (binaryAvailable !== undefined && ts - binaryCheckedAt < effectiveBinaryCheckTtlMs) {
+      return binaryAvailable
+    }
+    if (!binaryCheckInflight) {
+      binaryCheckInflight = Promise.resolve()
+        .then(() => runtime.resolveExecutable(resolveBinaryPath()))
+        .then(
+          resolved => {
+            binaryAvailable = Boolean(resolved)
+            binaryCheckedAt = now()
+          },
+          () => {
+            binaryAvailable = false
+            binaryCheckedAt = now()
+          },
+        )
+        .finally(() => {
+          binaryCheckInflight = undefined
+        })
+    }
+    return binaryAvailable
+  }
+
+  const clearWarmIdleTimer = entry => {
+    if (entry?.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = undefined
+    }
+  }
+
+  const isEntryBusy = entry => Boolean(entry && (entry.activeSearches.size > 0 || entry.pendingStarts > 0))
+
+  const retireEntry = (entry, { force = false } = {}) => {
+    if (!entry) return Promise.resolve()
+    if (warmEntry === entry) warmEntry = undefined
+    clearWarmIdleTimer(entry)
+    if (entry.retirePromise && !(force && !entry.forceTerminated)) {
+      return entry.retirePromise
+    }
+    entry.forceTerminated = entry.forceTerminated || force
+    entry.retirePromise = Promise.resolve()
+      .then(() => {
+        if (!entry.proc) return undefined
+        return force ? entry.proc.forceTerminate() : entry.proc.dispose()
+      })
+      .catch(() => {})
+    return entry.retirePromise
+  }
+
+  const scheduleWarmIdleTimer = entry => {
+    clearWarmIdleTimer(entry)
+    if (disposed || warmEntry !== entry || isEntryBusy(entry) || entry.broken) return
+    if (effectiveIdleTtlMs === 0) {
+      void retireEntry(entry, { force: false })
+      return
+    }
+    if (!Number.isFinite(effectiveIdleTtlMs) || effectiveIdleTtlMs < 0) return
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = undefined
+      if (warmEntry === entry && !isEntryBusy(entry)) {
+        void retireEntry(entry, { force: false })
+      }
+    }, effectiveIdleTtlMs)
+    entry.idleTimer.unref?.()
+  }
+
+  const acquireSlot = signal => {
+    if (disposed) {
+      return Promise.reject(new Error('Antigravity ACP web search driver has been disposed.'))
+    }
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new Error('Antigravity ACP web search aborted.'))
+    }
+    const createReleaser = () => {
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        const next = waiters.shift()
+        if (next) {
+          next.cleanup()
+          next.resolve(createReleaser())
+          return
+        }
+        inFlightCount = Math.max(0, inFlightCount - 1)
+      }
+    }
+    if (inFlightCount < effectiveMaxConcurrent) {
+      inFlightCount += 1
+      return Promise.resolve(createReleaser())
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve,
+        reject,
+        cleanup() {
+          signal?.removeEventListener('abort', onAbort)
+        },
+      }
+      const onAbort = () => {
+        const idx = waiters.indexOf(waiter)
+        if (idx >= 0) waiters.splice(idx, 1)
+        waiter.cleanup()
+        reject(signal.reason ?? new Error('Antigravity ACP web search aborted.'))
+      }
+      waiters.push(waiter)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  const ensureWarmEntry = async (runtime, searchConfig, signal) => {
+    if (warmEntry && !warmEntry.broken && !warmEntry.retirePromise) {
+      clearWarmIdleTimer(warmEntry)
+      return warmEntry
+    }
+    if (startingPromise) {
+      const entry = await raceWithAbort(startingPromise, signal)
+      if (!entry || entry.broken || entry.retirePromise || disposed) {
+        throw new Error('Antigravity ACP search process unavailable.')
+      }
+      clearWarmIdleTimer(entry)
+      return entry
+    }
+
+    const entry = {
+      proc: undefined,
+      latestConfigOptions: [],
+      catalogWaiters: new Set(),
+      activeSearches: new Map(),
+      pendingStarts: 0,
+      idleTimer: undefined,
+      retirePromise: undefined,
+      forceTerminated: false,
+      broken: false,
+      startController: new AbortController(),
+    }
+
+    const startPromise = (async () => {
+      if (typeof runtime.resolveExecutable === 'function'
+        && (binaryAvailable === undefined || now() - binaryCheckedAt >= effectiveBinaryCheckTtlMs)) {
+        try {
+          const resolved = await runtime.resolveExecutable(resolveBinaryPath())
+          binaryAvailable = Boolean(resolved)
+          binaryCheckedAt = now()
+          if (!resolved) {
+            throw new Error('Antigravity CLI (agy) executable was not found on this host.')
+          }
+        } catch (error) {
+          binaryAvailable = false
+          binaryCheckedAt = now()
+          throw error
+        }
+      }
+
+      const startSignal = signal
+        ? AbortSignal.any([entry.startController.signal, signal])
+        : entry.startController.signal
+
+      const proc = await startProcess({
+        runtime,
+        config: searchConfig,
+        cwd: os.tmpdir(),
+        signal: startSignal,
+        onUpdate: params => {
+          const update = params?.update
+          if (!update || typeof update !== 'object') return
+          if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
+            entry.latestConfigOptions = update.configOptions
+            for (const notify of entry.catalogWaiters) notify(update.configOptions)
+            return
+          }
+          const target = typeof params?.sessionId === 'string' && params.sessionId
+            ? entry.activeSearches.get(params.sessionId)
+            : (entry.activeSearches.size === 1 ? [...entry.activeSearches.values()][0] : undefined)
+          target?.onUpdate?.(params)
+        },
+        onPermission: buildSearchPermissionHandler(entry, () => disposed),
+        onExit: () => {
+          entry.broken = true
+          if (warmEntry === entry) {
+            clearWarmIdleTimer(entry)
+            warmEntry = undefined
+          }
+        },
+      })
+
+      if (disposed) {
+        await proc.dispose?.().catch(() => {})
+        throw new Error('Antigravity ACP web search driver has been disposed.')
+      }
+
+      entry.proc = proc
+      warmEntry = entry
+      return entry
+    })().finally(() => {
+      if (startingPromise === startPromise) startingPromise = undefined
+    })
+
+    startingPromise = startPromise
+    return startPromise
+  }
+
   return {
     id: provider,
     displayName: 'Antigravity ACP',
@@ -253,10 +512,38 @@ export function createAntigravitySearchDriver({
           reason: 'Antigravity ACP only runs on localhost DSH deployments.',
         }
       }
+      if (refreshBinaryAvailability() === false) {
+        return {
+          supported: false,
+          reason: 'Antigravity CLI (agy) executable was not found on this host.',
+        }
+      }
       return true
     },
 
+    async dispose() {
+      disposed = true
+      while (waiters.length > 0) {
+        const waiter = waiters.shift()
+        waiter.cleanup()
+        waiter.reject(new Error('Antigravity ACP web search driver has been disposed.'))
+      }
+      const pending = startingPromise
+      const current = warmEntry
+      warmEntry = undefined
+      if (current) {
+        current.startController?.abort()
+        await retireEntry(current, { force: false })
+      } else if (pending) {
+        const started = await pending.catch(() => undefined)
+        if (started) await retireEntry(started, { force: false })
+      }
+    },
+
     async search({ model, reasoningEffort, query, maxResults } = {}, callerSignal) {
+      if (disposed) {
+        throw new Error('Antigravity ACP web search driver has been disposed.')
+      }
       if (!isLocalDeployment(ctx)) {
         throw new Error('Antigravity ACP only runs on localhost DSH deployments.')
       }
@@ -269,7 +556,7 @@ export function createAntigravitySearchDriver({
       const combinedSignal = callerSignal
         ? AbortSignal.any([callerSignal, timeoutSignal])
         : timeoutSignal
-      const runtime = ctx?.subprocess ?? ctx?.get?.('subprocess')
+      const runtime = getRuntime()
       if (!runtime || typeof runtime.spawn !== 'function') {
         throw new Error('Antigravity ACP subprocess service is unavailable.')
       }
@@ -280,14 +567,16 @@ export function createAntigravitySearchDriver({
         dangerouslySkipPermissions: false,
       })
 
+      const releaseSlot = await acquireSlot(combinedSignal)
+      let entry
+      let pendingStartTracked = false
+      let sessionId
       let latestConfigOptions = []
-      let catalogResolve
+      let catalogNotify
       let assistantText = ''
       let searchToolExecuted = false
       const searchToolCallIds = new Set()
       const toolSources = []
-      let proc
-      let sessionId
 
       const waitForCatalogIfNeeded = async () => {
         if (hasPopulatedModelOption(latestConfigOptions) || catalogWaitMs <= 0) return
@@ -296,7 +585,10 @@ export function createAntigravitySearchDriver({
           const cleanup = () => {
             clearTimeout(timer)
             combinedSignal.removeEventListener('abort', onAbort)
-            catalogResolve = undefined
+            if (catalogNotify) {
+              entry?.catalogWaiters.delete(catalogNotify)
+              catalogNotify = undefined
+            }
           }
           const finish = () => {
             if (settled) return
@@ -310,9 +602,11 @@ export function createAntigravitySearchDriver({
             cleanup()
             reject(combinedSignal.reason ?? new Error('Antigravity ACP web search aborted.'))
           }
-          catalogResolve = () => {
+          catalogNotify = nextOptions => {
+            if (Array.isArray(nextOptions)) latestConfigOptions = nextOptions
             if (hasPopulatedModelOption(latestConfigOptions)) finish()
           }
+          entry?.catalogWaiters.add(catalogNotify)
           const timer = setTimeout(finish, catalogWaitMs)
           timer.unref?.()
           if (combinedSignal.aborted) onAbort()
@@ -321,20 +615,33 @@ export function createAntigravitySearchDriver({
       }
 
       try {
-        proc = await startProcess({
-          runtime,
-          config: searchConfig,
-          cwd: os.tmpdir(),
+        entry = await ensureWarmEntry(runtime, searchConfig, combinedSignal)
+        clearWarmIdleTimer(entry)
+        entry.pendingStarts += 1
+        pendingStartTracked = true
+        if (Array.isArray(entry.latestConfigOptions) && entry.latestConfigOptions.length > 0) {
+          latestConfigOptions = entry.latestConfigOptions
+        }
+
+        const session = await entry.proc.newSession(os.tmpdir(), [], combinedSignal)
+        sessionId = session?.sessionId
+        if (!sessionId) {
+          throw new Error('Antigravity ACP did not return a sessionId for web search.')
+        }
+        if (Array.isArray(session.configOptions) && session.configOptions.length > 0) {
+          latestConfigOptions = session.configOptions
+          if (entry.latestConfigOptions.length === 0) {
+            entry.latestConfigOptions = session.configOptions
+          }
+        } else if (entry.latestConfigOptions.length > 0) {
+          latestConfigOptions = entry.latestConfigOptions
+        }
+
+        entry.activeSearches.set(sessionId, {
           signal: combinedSignal,
           onUpdate: params => {
             const update = params?.update
             if (!update || typeof update !== 'object') return
-            if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
-              latestConfigOptions = update.configOptions
-              catalogResolve?.()
-              return
-            }
-            if (sessionId && params.sessionId && params.sessionId !== sessionId) return
             if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && update.content.text) {
               assistantText += update.content.text
               return
@@ -350,18 +657,9 @@ export function createAntigravitySearchDriver({
               collectSourcesFromValue(update.locations, toolSources)
             }
           },
-          onPermission: buildSearchPermissionHandler(combinedSignal),
-          onExit: () => {},
         })
-
-        const session = await proc.newSession(os.tmpdir(), [], combinedSignal)
-        sessionId = session?.sessionId
-        if (!sessionId) {
-          throw new Error('Antigravity ACP did not return a sessionId for web search.')
-        }
-        if (Array.isArray(session.configOptions) && session.configOptions.length > 0) {
-          latestConfigOptions = session.configOptions
-        }
+        entry.pendingStarts = Math.max(0, entry.pendingStarts - 1)
+        pendingStartTracked = false
 
         if (typeof model === 'string' && model.trim()) {
           const requestedModel = model.trim()
@@ -372,7 +670,7 @@ export function createAntigravitySearchDriver({
             throw new Error(`Antigravity model is unavailable: ${requestedModel}`)
           }
           if (modelOpt && availableModels.length > 0 && modelOpt.currentValue !== requestedModel) {
-            const updated = await proc.setConfigOption(sessionId, 'model', requestedModel, combinedSignal)
+            const updated = await entry.proc.setConfigOption(sessionId, 'model', requestedModel, combinedSignal)
             if (Array.isArray(updated?.configOptions)) {
               latestConfigOptions = updated.configOptions
             }
@@ -385,14 +683,14 @@ export function createAntigravitySearchDriver({
           )
           const targetEffort = resolveTargetEffort(thoughtOpt, reasoningEffort.trim())
           if (thoughtOpt && targetEffort && thoughtOpt.currentValue !== targetEffort) {
-            const updated = await proc.setConfigOption(sessionId, thoughtOpt.id, targetEffort, combinedSignal)
+            const updated = await entry.proc.setConfigOption(sessionId, thoughtOpt.id, targetEffort, combinedSignal)
             if (Array.isArray(updated?.configOptions)) {
               latestConfigOptions = updated.configOptions
             }
           }
         }
 
-        await proc.prompt(sessionId, buildSearchPrompt(trimmedQuery, limit), combinedSignal)
+        await entry.proc.prompt(sessionId, buildSearchPrompt(trimmedQuery, limit), combinedSignal)
 
         if (!searchToolExecuted) {
           throw new Error('Antigravity ACP model did not execute a web search tool call for this query.')
@@ -411,15 +709,34 @@ export function createAntigravitySearchDriver({
           protocol: 'acp-search-web',
         }
       } finally {
-        if (proc) {
-          if (sessionId && combinedSignal.aborted) {
-            await proc.cancel(sessionId).catch(() => {})
+        if (entry) {
+          if (catalogNotify) {
+            entry.catalogWaiters.delete(catalogNotify)
+            catalogNotify = undefined
           }
-          if (sessionId && !combinedSignal.aborted && typeof proc.closeSession === 'function') {
-            await proc.closeSession(sessionId, AbortSignal.timeout(DEFAULT_CLOSE_SESSION_TIMEOUT_MS)).catch(() => {})
+          if (pendingStartTracked) {
+            entry.pendingStarts = Math.max(0, entry.pendingStarts - 1)
           }
-          await (combinedSignal.aborted ? proc.forceTerminate() : proc.dispose()).catch(() => {})
+          if (sessionId) {
+            entry.activeSearches.delete(sessionId)
+          }
+          if (entry.proc) {
+            if (sessionId && combinedSignal.aborted) {
+              await entry.proc.cancel(sessionId).catch(() => {})
+            }
+            if (combinedSignal.aborted || entry.broken) {
+              if (!isEntryBusy(entry)) {
+                await retireEntry(entry, { force: combinedSignal.aborted })
+              }
+            } else if (sessionId && typeof entry.proc.closeSession === 'function') {
+              await entry.proc.closeSession(sessionId, AbortSignal.timeout(DEFAULT_CLOSE_SESSION_TIMEOUT_MS)).catch(() => {})
+            }
+          }
+          if (!disposed && warmEntry === entry && !isEntryBusy(entry) && !entry.broken) {
+            scheduleWarmIdleTimer(entry)
+          }
         }
+        releaseSlot()
       }
     },
   }
