@@ -198,7 +198,16 @@ test('client presentation helpers format native action labels, shorten home path
     if (name === 'react-dom') return { createPortal: () => null }
     throw new Error(`Unexpected require: ${name}`)
   })
-  const { shortenHomePaths, formatDisplayPath, formatMcpToolLabel, classifyToolPresentation, interleaveAntigravityNodes, installTimelineInterleaver } = plugin.__testHelpers
+  const {
+    shortenHomePaths,
+    formatDisplayPath,
+    formatMcpToolLabel,
+    classifyToolPresentation,
+    interleaveAntigravityNodes,
+    dedupeViewTabs,
+    DeduplicatedSessionHeader,
+    installTimelineInterleaver,
+  } = plugin.__testHelpers
 
   assert.equal(formatMcpToolLabel('mcp_agy-fast_fast_batch_search'), 'agy-fast · batch_search')
   assert.equal(formatMcpToolLabel('mcp_dsh_subagents_start_subagent'), 'dsh_subagents · start_subagent')
@@ -325,9 +334,45 @@ test('client presentation helpers format native action labels, shorten home path
     assert.ok(ordered[i].anchorSeq > ordered[i - 1].anchorSeq, 'interleaved anchorSeq must be strictly increasing')
   }
 
-  // Timeline interleaver composes conversation.view (chat) & conversation.chat.flow and tears down cleanly.
+  // View tab deduplication keeps snapshot identity stable and eliminates duplicate shadowed "chat" tabs.
+  const rawTabsWithDuplicate = [
+    { id: 'chat', label: '对话' },
+    { id: 'chat', label: '对话' },
+    { id: 'trajectory', label: '轨迹' },
+    { id: 'dsh-context', label: '上下文' },
+  ]
+  const dedupedTabs = dedupeViewTabs(rawTabsWithDuplicate)
+  assert.deepEqual(Array.from(dedupedTabs, t => ({ ...t })), [
+    { id: 'chat', label: '对话' },
+    { id: 'trajectory', label: '轨迹' },
+    { id: 'dsh-context', label: '上下文' },
+  ])
+  assert.equal(dedupeViewTabs(rawTabsWithDuplicate), dedupedTabs)
+  const uniqueTabs = [{ id: 'chat', label: '对话' }, { id: 'trajectory', label: '轨迹' }]
+  assert.equal(dedupeViewTabs(uniqueTabs), uniqueTabs)
+  assert.deepEqual(Array.from(dedupeViewTabs([{ id: 'chat', label: '对话' }, { id: 'chat', label: '对话' }]), t => ({ ...t })), [{ id: 'chat', label: '对话' }])
+
+  let headerPassedUseConversationViews
+  const NativeHeaderStub = props => {
+    headerPassedUseConversationViews = props.useConversationViews
+    return null
+  }
+  const wrappedHeaderVNode = DeduplicatedSessionHeader({
+    Native: NativeHeaderStub,
+    props: {
+      sessionId: 's1',
+      useConversationViews: (selector) => (typeof selector === 'function' ? selector(rawTabsWithDuplicate) : rawTabsWithDuplicate),
+    },
+  })
+  wrappedHeaderVNode.type(wrappedHeaderVNode.props)
+  assert.equal(typeof headerPassedUseConversationViews, 'function')
+  assert.deepEqual(Array.from(headerPassedUseConversationViews(v => v), t => ({ ...t })), Array.from(dedupedTabs, t => ({ ...t })))
+  assert.deepEqual(Array.from(headerPassedUseConversationViews(), t => ({ ...t })), Array.from(dedupedTabs, t => ({ ...t })))
+
+  // Timeline interleaver composes conversation.view (chat), conversation.session.header & conversation.chat.flow and tears down cleanly.
   const slotRegistry = new Map([
     ['conversation.view', [{ options: { id: 'chat', priority: 0 }, component: () => null }]],
+    ['conversation.session.header', [{ options: { priority: 0 }, component: NativeHeaderStub }]],
     ['conversation.chat.flow', [{ options: { id: 'flow', priority: 0 }, component: () => null }]],
   ])
   const listeners = new Map()
@@ -359,9 +404,19 @@ test('client presentation helpers format native action labels, shorten home path
   const disposeInterleaver = installTimelineInterleaver(richCtx)
   assert.equal(typeof disposeInterleaver, 'function')
   assert.equal(slotRegistry.get('conversation.view').length, 2)
+  assert.equal(slotRegistry.get('conversation.session.header').length, 2)
   assert.equal(slotRegistry.get('conversation.chat.flow').length, 2)
+  const winningHeaderEntry = richCtx.slots.entriesOfSlot('conversation.session.header')[0]
+  headerPassedUseConversationViews = undefined
+  const renderedHeader = winningHeaderEntry.component({
+    useConversationViews: selector => (typeof selector === 'function' ? selector(rawTabsWithDuplicate) : rawTabsWithDuplicate),
+  })
+  const innerHeader = renderedHeader.type(renderedHeader.props)
+  innerHeader.type(innerHeader.props)
+  assert.deepEqual(Array.from(headerPassedUseConversationViews(v => v), t => ({ ...t })), Array.from(dedupedTabs, t => ({ ...t })))
   disposeInterleaver()
   assert.equal(slotRegistry.get('conversation.view').length, 1)
+  assert.equal(slotRegistry.get('conversation.session.header').length, 1)
   assert.equal(slotRegistry.get('conversation.chat.flow').length, 1)
 
   // Missing views API degrades gracefully to Plan A (returns undefined, never throws).

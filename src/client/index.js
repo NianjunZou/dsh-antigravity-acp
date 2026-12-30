@@ -128,6 +128,43 @@ window.__ModuleLoader__.load({
         stripHostProxyEnv: 'Strip inherited proxy env vars',
         stripHostProxyEnvHint: 'Ignore system proxy variables when launching agy; enable under Clash TUN to avoid region 400 errors.',
         settingsPermissionHint: 'Permissions and sandbox live in the input bar and apply per session.',
+        orchestratorSubagentPolicyLabel: 'Orchestrator subagent policy',
+        orchestratorPolicyRestrict: 'Restrict native subagents (Recommended)',
+        orchestratorPolicyDshBridge: 'Route via DSH subagents',
+        orchestratorPolicyNative: 'Allow native agy subagents',
+        orchestratorPolicyRestrictHint: 'Keeps Orchestrator focused inside Planner ↔ Executor and blocks hidden invoke_subagent loops via system prompt & runtime audit (except explicit user requests, browser, image-generator, or image audits).',
+        orchestratorPolicyDshBridgeHint: 'Forbids hidden native subagents while mounting DSH One-Context subagents for resumable cross-family delegation without replacing Executor.',
+        orchestratorPolicyNativeHint: 'Legacy behavior: allows agy native invoke_subagent / swarm tools without DSH subagent bridge.',
+        orchRolePlanner: 'Planner',
+        orchRoleExecutor: 'Executor',
+        orchDualTrackTitle: 'Planner ↔ Executor dual track',
+        orchActiveBadge: 'Running',
+        orchIdleBadge: 'Standby',
+        orchStepsCount: '{count} steps',
+        orchLastAvgHit: 'Last {last}% · Avg {avg}%',
+        orchColdPrefillTag: 'Last 0% (cold prefill {tokens})',
+        orchAcpOnlyMetric: 'ACP live estimate (no transcript)',
+        orchHandoffReviewSummary: 'Handoffs {handoffs} · Reviews {reviews}',
+        orchSourceExact: 'Exact breakdown',
+        orchSourceAcp: 'ACP estimate',
+        orchNativeSubagentWarn: 'Native subagents: {count}',
+        orchAgeJustNow: 'Just now',
+        orchAgeMinutes: '{m}m ago',
+        orchAgeHours: '{h}h ago',
+        orchStaleHint: 'cache cool',
+        orchHealthColdHandoff: 'Executor completed initial cold prefill ({tokens}); subsequent steps reuse KV cache.',
+        orchHealthMultiCold: 'Multiple cold prefills across Planner/Executor pools; run /compact on long sessions.',
+        orchHealthHighDualCtx: 'Context above 50% multiplies dual-pool prefill cost; consider /compact.',
+        orchHandoffToExecutor: 'Hand off execution plan',
+        orchHandoffToPlanner: 'Return to Planner review',
+        orchHandoffDirToExecutor: 'Planner → Executor',
+        orchHandoffDirToPlanner: 'Executor → Planner',
+        orchHandoffContextChip: 'Ctx {tokens}',
+        orchHandoffEmpty: 'No plan text captured in this snapshot.',
+        orchHandoffTruncated: 'Showing preview ({shown} / {total} chars).',
+        orchTurnBreakdownTitle: 'Planner / Executor breakdown',
+        orchTurnRoleStats: '{steps} steps · In {inTok} · Cache {cacheTok} · Out {outTok}',
+        orchTurnColdBadge: 'Cold x{count}',
         sandboxChipLabel: 'Sandbox',
         sandboxChipEnableHint: 'Enable agy terminal sandbox for this session',
         sandboxChipDisableHint: 'Sandbox enabled; click to turn off (applies next turn, keeps context)',
@@ -285,6 +322,43 @@ window.__ModuleLoader__.load({
         stripHostProxyEnv: '清理代理环境变量',
         stripHostProxyEnvHint: '启动 agy 时忽略系统代理变量，Clash TUN 下报区域 400 时开启。',
         settingsPermissionHint: '权限与沙箱已下沉至会话输入框，按会话独立生效。',
+        orchestratorSubagentPolicyLabel: 'Orchestrator 编排器子智能体策略',
+        orchestratorPolicyRestrict: '默认禁止黑盒子智能体（推荐）',
+        orchestratorPolicyDshBridge: '统一桥接到 DSH 子智能体',
+        orchestratorPolicyNative: '保持 agy 原生子智能体',
+        orchestratorPolicyRestrictHint: '收敛为 Planner ↔ Executor 双阶段闭环：通过 system prompt + 审计禁止隐式 invoke_subagent（仅用户显式要求、browser、生图或批量图片审计放行）。',
+        orchestratorPolicyDshBridgeHint: '禁止原生黑盒 invoke_subagent，挂载 DSH 子智能体桥接以支持跨模型且可续跑的独立子任务（不替代 Executor）。',
+        orchestratorPolicyNativeHint: '兼容旧行为：不附加子智能体限制，也不挂载 DSH 子智能体桥接。',
+        orchRolePlanner: 'Planner',
+        orchRoleExecutor: 'Executor',
+        orchDualTrackTitle: 'Planner ↔ Executor 双轨监测',
+        orchActiveBadge: '运行中',
+        orchIdleBadge: '待命',
+        orchStepsCount: '{count} 步',
+        orchLastAvgHit: '上次 {last}% · 均 {avg}%',
+        orchColdPrefillTag: '上次 0% 冷预热（{tokens}）',
+        orchAcpOnlyMetric: 'ACP 实时估算',
+        orchHandoffReviewSummary: '交接 {handoffs} 次 · 复核 {reviews} 次',
+        orchSourceExact: '精确拆账',
+        orchSourceAcp: 'ACP 估算',
+        orchNativeSubagentWarn: '原生子智能体 {count} 次',
+        orchAgeJustNow: '刚刚',
+        orchAgeMinutes: '{m}m 前',
+        orchAgeHours: '{h}h 前',
+        orchStaleHint: '缓存可能过期',
+        orchHealthColdHandoff: 'Executor 已完成首次冷预热（{tokens}），后续步骤将直接命中独立缓存池。',
+        orchHealthMultiCold: 'Planner / Executor 双池多次发生冷预热，长会话建议及时 /compact。',
+        orchHealthHighDualCtx: '上下文已超 50%，双池增量预热成本放大，建议尽早 /compact。',
+        orchHandoffToExecutor: '交付执行计划',
+        orchHandoffToPlanner: '交回规划复核',
+        orchHandoffDirToExecutor: 'Planner → Executor',
+        orchHandoffDirToPlanner: 'Executor → Planner',
+        orchHandoffContextChip: '上下文 {tokens}',
+        orchHandoffEmpty: '该条交接记录未附带计划正文预览。',
+        orchHandoffTruncated: '当前显示预览片段（共 {total} 字）。',
+        orchTurnBreakdownTitle: 'Planner / Executor 分担',
+        orchTurnRoleStats: '{steps} 步 · 输入 {inTok} · 缓存读 {cacheTok} · 输出 {outTok}',
+        orchTurnColdBadge: '冷预热 x{count}',
         sandboxChipLabel: '沙箱',
         sandboxChipEnableHint: '开启 agy 终端沙箱（仅当前会话）',
         sandboxChipDisableHint: '已开启 agy 终端沙箱，点击关闭（下轮生效，保留上下文）',
@@ -429,12 +503,16 @@ window.__ModuleLoader__.load({
       },
     }
 
+    const ORCHESTRATOR_SUBAGENT_POLICIES = ['restrict', 'dsh-bridge', 'native']
+
     function toDraft(value = {}) {
+      const rawPolicy = value.orchestratorSubagentPolicy
       return {
         sandbox: value.sandbox === true,
         stripHostProxyEnv: value.stripHostProxyEnv === true,
         // Default on: existing installations and new sessions launch agy with --dangerously-skip-permissions unless the user turns it off.
         dangerouslySkipPermissions: value.dangerouslySkipPermissions !== false,
+        orchestratorSubagentPolicy: ORCHESTRATOR_SUBAGENT_POLICIES.includes(rawPolicy) ? rawPolicy : 'restrict',
       }
     }
 
@@ -879,6 +957,26 @@ window.__ModuleLoader__.load({
           .finally(() => { setSaving(false) })
       }
 
+      const policyOptions = [
+        {
+          value: 'restrict',
+          label: t('orchestratorPolicyRestrict'),
+          hint: t('orchestratorPolicyRestrictHint'),
+        },
+        {
+          value: 'dsh-bridge',
+          label: t('orchestratorPolicyDshBridge'),
+          hint: t('orchestratorPolicyDshBridgeHint'),
+        },
+        {
+          value: 'native',
+          label: t('orchestratorPolicyNative'),
+          hint: t('orchestratorPolicyNativeHint'),
+          risk: true,
+        },
+      ]
+      const activePolicyMeta = policyOptions.find(opt => opt.value === draft.orchestratorSubagentPolicy) ?? policyOptions[0]
+
       return h('form', {
         className: 'dsh-agy-acp-form',
         onSubmit: event => { event.preventDefault(); save() },
@@ -895,6 +993,20 @@ window.__ModuleLoader__.load({
           disabled,
           onChange: value => edit('stripHostProxyEnv', value),
         }),
+        h('div', { className: 'dsh-agy-acp-field' },
+          h('div', { className: 'dsh-agy-acp-field-head' },
+            h('span', { className: 'dsh-agy-acp-label', id: 'dsh-agy-acp-orch-policy-label' }, t('orchestratorSubagentPolicyLabel'))),
+          h('div', { className: 'dsh-agy-acp-chips', role: 'radiogroup', 'aria-labelledby': 'dsh-agy-acp-orch-policy-label' },
+            policyOptions.map(opt => h('button', {
+              key: opt.value,
+              type: 'button',
+              role: 'radio',
+              'aria-checked': draft.orchestratorSubagentPolicy === opt.value,
+              className: `dsh-agy-acp-chip${draft.orchestratorSubagentPolicy === opt.value ? ' is-checked' : ''}${opt.risk ? ' is-risk' : ''}`,
+              disabled,
+              onClick: () => edit('orchestratorSubagentPolicy', opt.value),
+            }, opt.label))),
+          h('p', { className: 'dsh-agy-acp-hint' }, activePolicyMeta.hint)),
         h('p', { className: 'dsh-agy-acp-hint' }, t('settingsPermissionHint')),
       ),
 
@@ -1479,8 +1591,8 @@ window.__ModuleLoader__.load({
     function compactActionLabel(name, t) {
       if (!name) return ''
       const lower = String(name).toLowerCase()
-      if (/read|view|cat|file/.test(lower)) return t('toolActionRead')
       if (/edit|write|patch|replace/.test(lower)) return t('toolActionEdit')
+      if (/read|view|cat|file/.test(lower)) return t('toolActionRead')
       if (/search|grep|glob|find/.test(lower)) return t('toolActionSearch')
       if (/exec|command|shell|bash|run/.test(lower)) return t('toolActionExecute')
       if (/web|fetch|http|browse/.test(lower)) return t('toolActionFetch')
@@ -1499,6 +1611,45 @@ window.__ModuleLoader__.load({
 
     function isActiveStatusPhase(phase) {
       return phase === 'running' || phase === 'compacting' || phase === 'reconnecting'
+    }
+
+    function shortOrchestratorModel(model) {
+      if (typeof model !== 'string' || !model.trim()) return ''
+      const clean = model.trim()
+      if (/orchestrator-neon/i.test(clean)) return 'Neon'
+      if (/orchestrator(?:-carbon)?$/i.test(clean)) return 'Carbon'
+      if (/flash-worker/i.test(clean)) return 'Flash Worker'
+      return clean.replace(/^gemini-/, '').replace(/-agy$/, '')
+    }
+
+    function formatRelativeAge(epochMs, t, now) {
+      if (!Number.isFinite(epochMs) || epochMs <= 0) return ''
+      const diff = Math.max(0, now - epochMs)
+      if (diff < 45_000) return t('orchAgeJustNow')
+      if (diff < 3_600_000) return t('orchAgeMinutes', { m: Math.max(1, Math.round(diff / 60_000)) })
+      return t('orchAgeHours', { h: Math.max(1, Math.round(diff / 3_600_000)) })
+    }
+
+    function inferOrchestratorHealthHint(orch, t) {
+      if (!orch) return ''
+      const planner = orch.planner
+      const executor = orch.executor
+      const ctxSize = Number(orch.contextSize)
+      const pCtx = Number(planner?.contextUsed)
+      const eCtx = Number(executor?.contextUsed)
+      const maxPct = Number.isFinite(ctxSize) && ctxSize > 0
+        ? Math.max(Number.isFinite(pCtx) ? (pCtx / ctxSize) * 100 : 0, Number.isFinite(eCtx) ? (eCtx / ctxSize) * 100 : 0)
+        : 0
+      if (executor?.lastCacheHitPct === 0 && Number(executor?.lastInputTokens) >= 100_000) {
+        return t('orchHealthColdHandoff', { tokens: formatCompactTokens(Number(executor.lastInputTokens)) })
+      }
+      if ((Number(planner?.coldPrefills) || 0) > 1 || (Number(executor?.coldPrefills) || 0) > 1) {
+        return t('orchHealthMultiCold')
+      }
+      if (maxPct >= 50) {
+        return t('orchHealthHighDualCtx')
+      }
+      return ''
     }
 
     /** Additive composer dock pill: active action + timer, otherwise a minimal ACP anchor. */
@@ -1638,13 +1789,20 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, { align: 'start', minWidth: 360, maxWidth: 420 })
+      const orch = isOrchestratorModelId(activeRoute?.model) && status?.orchestrator ? status.orchestrator : null
+      const popMinW = orch ? 400 : 360
+      const popMaxW = orch ? 460 : 420
+      const pos = usePopoverPosition(open, rootRef, panelRef, setOpen, { align: 'start', minWidth: popMinW, maxWidth: popMaxW })
       if (!isAntigravity || !sessionId || !status) return null
 
       const baseElapsed = Number.isFinite(Number(status?.elapsedMs)) ? Math.max(0, Number(status.elapsedMs)) : 0
       const drift = Math.max(0, now - (status?._receivedAt ?? now))
       const elapsedSeconds = Math.floor((baseElapsed + drift) / 1000)
       const ph = status?.phase
+      const orchRoleLabel = orch ? (orch.activePhase === 'executor' ? t('orchRoleExecutor') : t('orchRolePlanner')) : ''
+      const orchStepSuffix = orch?.stepProgress?.total > 0
+        ? ` (${orch.stepProgress.done}/${orch.stepProgress.total})`
+        : ''
       let summary = 'ACP'
       let tone = status?._receivedAt ? 'success' : 'muted'
       let pulsing = false
@@ -1652,8 +1810,13 @@ window.__ModuleLoader__.load({
         const action = ph === 'compacting' ? t('statusCompacting')
           : ph === 'reconnecting' ? t('statusReconnecting')
           : compactActionLabel(formatActiveTool(status?.activeTool), t) || t('statusActiveFallback')
-        summary = t('statusActionFormat', { action, s: elapsedSeconds })
-        tone = ph === 'reconnecting' ? 'warn' : 'brand'
+        if (orch) {
+          summary = `${orchRoleLabel} · ${action}${orchStepSuffix} · ${elapsedSeconds}s`
+          tone = ph === 'reconnecting' ? 'warn' : (orch.activePhase === 'executor' ? 'success' : 'brand')
+        } else {
+          summary = t('statusActionFormat', { action, s: elapsedSeconds })
+          tone = ph === 'reconnecting' ? 'warn' : 'brand'
+        }
         pulsing = true
       } else if (status?.lastErrorCode) {
         summary = `ACP · ${status.lastErrorCode}`
@@ -1669,6 +1832,8 @@ window.__ModuleLoader__.load({
         tone = 'warn'
       } else if (status?.compacted && status?.contextUsed === null) {
         summary = `ACP · ${t('statusCompacted')}`
+      } else if (orch) {
+        summary = `ACP · ${orchRoleLabel}${orchStepSuffix}`
       }
 
       const dotColor = {
@@ -1742,6 +1907,56 @@ window.__ModuleLoader__.load({
       }
       const modeLabel = ({ default: t('statusModeDefault'), 'accept-edits': t('statusModeAcceptEdits'), auto: t('statusModeAuto'), plan: t('statusModePlan') })[status?.agyMode] || status?.agyMode
       const audit = diagItem?.permissionAudit
+      const orchCtxSize = Number(orch?.contextSize ?? contextSize)
+      const orchHealthHint = inferOrchestratorHealthHint(orch, t)
+
+      const renderOrchRoleCard = (roleKey, roleData, label) => {
+        const isCurrentRole = orch?.activePhase === roleKey
+        const roleActiveNow = isCurrentRole && isActive
+        const modelShort = shortOrchestratorModel(roleData?.model)
+        const hasUsed = roleData?.contextUsed !== null && roleData?.contextUsed !== undefined && Number.isFinite(Number(roleData?.contextUsed))
+        const usedVal = hasUsed ? Math.max(0, Number(roleData.contextUsed)) : null
+        const pct = usedVal !== null && Number.isFinite(orchCtxSize) && orchCtxSize > 0
+          ? (usedVal / orchCtxSize) * 100
+          : null
+        const pctText = pct !== null ? (pct > 0 && pct < 10 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`) : ''
+        const lastHit = roleData?.lastCacheHitPct
+        const avgHit = roleData?.avgCacheHitPct
+        const isColdLast = lastHit === 0 && Number(roleData?.lastInputTokens) >= 10_000
+        const ageText = formatRelativeAge(roleData?.lastActiveAt, t, now)
+        const ageCool = Number.isFinite(roleData?.lastActiveAt) && (now - roleData.lastActiveAt) >= 5 * 60_000
+
+        return h('div', {
+          key: roleKey,
+          style: {
+            ...cardStyle,
+            borderColor: isCurrentRole ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)',
+          },
+        },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', minWidth: 0, overflow: 'hidden' } },
+          h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: '1 1 auto', overflow: 'hidden' } },
+            h('span', { style: { fontSize: '12px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)', flex: 'none', whiteSpace: 'nowrap' } }, label),
+            modelShort ? h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '0 5px', borderRadius: '999px', fontSize: '10px', lineHeight: '14px', background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' } }, modelShort) : null),
+          roleActiveNow ? h('span', { style: { flex: 'none', fontSize: '10px', lineHeight: '14px', color: roleKey === 'executor' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-brand-primary)', fontWeight: 500, whiteSpace: 'nowrap' } }, t('orchActiveBadge')) : null),
+        h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px', fontSize: '12px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+          pct !== null
+            ? h('span', null, `${formatCompactTokens(usedVal)} / ${formatCompactTokens(orchCtxSize)}`)
+            : h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontWeight: 400 } }, '—'),
+          pctText ? h('span', { style: { fontSize: '11px', color: pct >= 50 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-secondary)' } }, pctText) : null),
+        pct !== null
+          ? h('div', { 'aria-hidden': true, style: { height: '4px', borderRadius: '999px', background: 'var(--dsw-alias-border-l2)', overflow: 'hidden' } },
+              h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, pct))}%`, borderRadius: '999px', background: pct >= 50 ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-brand-primary)' } }))
+          : null,
+        h('div', { style: { fontSize: '11px', lineHeight: '15px', color: isColdLast ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums' } },
+          isColdLast
+            ? t('orchColdPrefillTag', { tokens: formatCompactTokens(Number(roleData.lastInputTokens)) })
+            : (lastHit !== null && lastHit !== undefined)
+              ? t('orchLastAvgHit', { last: lastHit, avg: avgHit ?? lastHit })
+              : t('orchAcpOnlyMetric')),
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', fontSize: '10px', lineHeight: '14px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
+          h('span', null, roleData?.steps > 0 ? t('orchStepsCount', { count: roleData.steps }) : t('orchIdleBadge')),
+          ageText ? h('span', { style: { color: ageCool ? 'var(--dsw-alias-state-warn-label)' : undefined } }, ageCool ? `${ageText} · ${t('orchStaleHint')}` : ageText) : null))
+      }
 
       return h('span', { ref: rootRef, style: { display: 'inline-flex', alignItems: 'center', flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }, 'data-composer-stat': 'antigravity-acp-status' },
         h('button', {
@@ -1781,7 +1996,7 @@ window.__ModuleLoader__.load({
           }),
           h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, summary)),
         open ? h(PortalOverlay, { useDocumentPortal },
-          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), style: popoverPanelStyle(pos, 360, 420) },
+          h('div', { ref: panelRef, role: 'dialog', 'aria-label': t('statusPopoverTitle'), style: popoverPanelStyle(pos, popMinW, popMaxW) },
             h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '10px', color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } },
               h('span', null, t('statusPopoverTitle')),
               h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '11px', fontWeight: 400 } },
@@ -1805,6 +2020,22 @@ window.__ModuleLoader__.load({
                 },
                 h('div', { style: { fontWeight: 500, color: status.lastNotice.severity === 'error' ? 'var(--dsw-alias-state-error-primary)' : status.lastNotice.severity === 'warning' ? 'var(--dsw-alias-state-warn-label)' : 'var(--dsw-alias-label-primary)' } }, `${t('statusNoticeLabel')} · ${status.lastNotice.title}`),
                 status.lastNotice.description ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', marginTop: '2px', overflowWrap: 'anywhere' } }, status.lastNotice.description) : null)
+              : null,
+            orch
+              ? h('div', { 'data-antigravity-orchestrator-panel': 'true', style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' } },
+                  h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(176px, 1fr))', gap: '8px' } },
+                    renderOrchRoleCard('planner', orch.planner, t('orchRolePlanner')),
+                    renderOrchRoleCard('executor', orch.executor, t('orchRoleExecutor'))),
+                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
+                    h('span', null, t('orchHandoffReviewSummary', { handoffs: orch.handoffCount ?? 0, reviews: orch.reviewCount ?? 0 })),
+                    h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                      orch.nativeSubagentCalls > 0
+                        ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('orchNativeSubagentWarn', { count: orch.nativeSubagentCalls }))
+                        : null,
+                      h('span', null, orch.telemetrySource === 'transcript' ? t('orchSourceExact') : t('orchSourceAcp')))),
+                  orchHealthHint
+                    ? h('div', { style: { fontSize: '11px', lineHeight: '15px', color: 'var(--dsw-alias-state-warn-label)' } }, orchHealthHint)
+                    : null)
               : null,
             diag.status === 'ready' && !diagItem
               ? h('p', { style: { margin: '0 0 10px', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('statusSessionNoBinding'))
@@ -2319,6 +2550,35 @@ window.__ModuleLoader__.load({
                 h('dt', { key: `dt-${idx}`, style: { margin: 0, color: 'var(--dsw-alias-label-tertiary)' } }, label),
                 h('dd', { key: `dd-${idx}`, style: { margin: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' } }, val),
               ])),
+            usage.orchestrator && (usage.orchestrator.planner || usage.orchestrator.executor)
+              ? h('div', { 'data-antigravity-turn-orchestrator': 'true', style: { marginTop: '10px', paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', gap: '6px' } },
+                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' } },
+                    h('span', null, t('orchTurnBreakdownTitle')),
+                    h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', fontWeight: 400 } }, usage.orchestrator.telemetrySource === 'transcript' ? t('orchSourceExact') : t('orchSourceAcp'))),
+                  ['planner', 'executor'].map(roleKey => {
+                    const role = usage.orchestrator[roleKey]
+                    if (!role) return null
+                    const roleLabel = roleKey === 'planner' ? t('orchRolePlanner') : t('orchRoleExecutor')
+                    const shortModel = shortOrchestratorModel(role.model)
+                    const hitPct = role.lastCacheHitPct ?? role.avgCacheHitPct
+                    return h('div', { key: roleKey, style: { display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '11px', lineHeight: '16px', fontVariantNumeric: 'tabular-nums' } },
+                      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
+                        h('span', { style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 500 } }, `${roleLabel}${shortModel ? ` · ${shortModel}` : ''}`),
+                        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                          role.coldPrefills > 0
+                            ? h('span', { style: { color: 'var(--dsw-alias-state-warn-label)' } }, t('orchTurnColdBadge', { count: role.coldPrefills }))
+                            : null,
+                          hitPct !== undefined && hitPct !== null
+                            ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('usageCacheHit')} ${hitPct}%`)
+                            : null)),
+                      h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('orchTurnRoleStats', {
+                        steps: role.steps ?? 0,
+                        inTok: formatCompactTokens(role.uncachedInputTokens ?? 0),
+                        cacheTok: formatCompactTokens(role.cacheReadTokens ?? 0),
+                        outTok: formatCompactTokens(role.outputTokens ?? 0),
+                      })))
+                  }))
+              : null,
             h('p', { style: { margin: '10px 0 0', paddingTop: '8px', borderTop: '0.5px solid var(--dsw-alias-border-l2)', fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)' } }, t('turnUsageExplain'))),
         ) : null,
       )
@@ -2702,6 +2962,53 @@ window.__ModuleLoader__.load({
         line-height: 18px; color: var(--dsw-alias-label-secondary);
         display: flex; flex-direction: column; gap: 5px;
       }
+      .dsh-agy-handoff-card {
+        margin: 4px 0; border: 0.5px solid var(--dsw-alias-border-l2);
+        border-radius: var(--dsw-radius-md, 8px);
+        background: var(--dsw-alias-bg-layer-2, transparent);
+        overflow: hidden;
+      }
+      .dsh-agy-handoff-card[data-direction="to-executor"] {
+        border-left: 2px solid var(--dsw-alias-brand-primary);
+      }
+      .dsh-agy-handoff-card[data-direction="to-planner"] {
+        border-left: 2px solid var(--dsw-alias-state-warn-label);
+      }
+      .dsh-agy-handoff-header {
+        display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
+        padding: 6px 10px; border: none; background: transparent; color: inherit; font: inherit;
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 18px; text-align: left; cursor: pointer;
+      }
+      .dsh-agy-handoff-header:hover {
+        background: var(--dsw-alias-interactive-bg-hover);
+      }
+      .dsh-agy-handoff-dir {
+        flex: none; padding: 0 6px; border-radius: 999px; font-size: 11px; line-height: 16px; font-weight: 500;
+        background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary);
+      }
+      .dsh-agy-handoff-title {
+        flex: none; font-weight: 500; color: var(--dsw-alias-label-primary);
+      }
+      .dsh-agy-handoff-summary {
+        flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        color: var(--dsw-alias-label-tertiary);
+      }
+      .dsh-agy-handoff-ctx {
+        flex: none; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px;
+        border: 0.5px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+      .dsh-agy-handoff-body {
+        padding: 8px 12px 10px; border-top: 0.5px solid var(--dsw-alias-border-l2);
+        background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2));
+        font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+        line-height: 18px; color: var(--dsw-alias-label-secondary);
+        white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto;
+      }
+      .dsh-agy-handoff-meta {
+        margin-top: 6px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary);
+      }
       .dsh-agy-commands-list {
         display: flex; flex-direction: column; gap: 4px;
         max-height: 220px; overflow-y: auto; padding-right: 2px;
@@ -2841,6 +3148,26 @@ window.__ModuleLoader__.load({
       return typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
     }
 
+    function resolveHandoffData(data) {
+      if (data?.orchestratorHandoff && typeof data.orchestratorHandoff === 'object') {
+        return data.orchestratorHandoff
+      }
+      const lowerName = typeof data?.name === 'string' ? data.name.trim().toLowerCase() : ''
+      if (lowerName === 'exit_plan_mode') {
+        return {
+          direction: 'to-executor',
+          ...(typeof data.inputSummary === 'string' && data.inputSummary ? { summary: data.inputSummary } : {}),
+        }
+      }
+      if (lowerName === 'enter_plan_mode') {
+        return {
+          direction: 'to-planner',
+          ...(typeof data.inputSummary === 'string' && data.inputSummary ? { reason: data.inputSummary } : {}),
+        }
+      }
+      return null
+    }
+
     /** Read-only chat row for an ACP tool snapshot. Never executes or approves anything. */
     function ToolActivityRow({ node, t, cwd, openFile, useDisclosure, usePresentation, stepRunsGrouped }) {
       const data = node?.data
@@ -2857,6 +3184,57 @@ window.__ModuleLoader__.load({
         else setLocalOpen(current => !current)
       }
       if (!data || typeof data !== 'object') return null
+
+      const handoff = resolveHandoffData(data)
+      if (handoff) {
+        const toExecutor = handoff.direction !== 'to-planner'
+        const dirLabel = toExecutor ? t('orchHandoffDirToExecutor') : t('orchHandoffDirToPlanner')
+        const titleLabel = toExecutor ? t('orchHandoffToExecutor') : t('orchHandoffToPlanner')
+        const summaryLine = toExecutor ? (handoff.summary || data.inputSummary || '') : (handoff.reason || data.inputSummary || '')
+        const nonDiffText = toolActivityContentText((Array.isArray(data.content) ? data.content : []).filter(item => item?.type !== 'diff'))
+        const bodyText = toExecutor
+          ? (handoff.planPreview || handoff.summary || data.inputSummary || nonDiffText || '')
+          : (handoff.reason || data.inputSummary || nonDiffText || '')
+        const hasBody = Boolean(bodyText || data.error)
+        const duration = Number(data.durationMs)
+        const ctxChip = Number.isSafeInteger(handoff.contextUsed) && handoff.contextUsed > 0
+          ? t('orchHandoffContextChip', { tokens: formatCompactTokens(handoff.contextUsed) })
+          : ''
+
+        return h('div', {
+          className: 'dsh-agy-tool-root',
+          'data-antigravity-tool-activity': 'handoff',
+          'data-handoff-direction': handoff.direction,
+          'data-grouped': stepRunsGrouped ? 'true' : undefined,
+        },
+        h('div', { className: 'dsh-agy-handoff-card', 'data-direction': handoff.direction },
+          h('button', {
+            type: 'button',
+            className: 'dsh-agy-handoff-header',
+            'aria-expanded': hasBody ? open : undefined,
+            title: hasBody ? t(open ? 'toolActivityHideDetails' : 'toolActivityShowDetails') : undefined,
+            onClick: hasBody && !verboseOpen ? toggleOpen : undefined,
+          },
+          h('span', { style: { flex: 'none', display: 'inline-flex', alignItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } },
+            h(ToolChevronIcon, { open })),
+          h('span', { className: 'dsh-agy-handoff-dir' }, dirLabel),
+          h('span', { className: 'dsh-agy-handoff-title' }, titleLabel),
+          summaryLine ? h('span', { className: 'dsh-agy-handoff-summary' }, summaryLine) : null,
+          ctxChip ? h('span', { className: 'dsh-agy-handoff-ctx' }, ctxChip) : null,
+          isRunning || isFailed || isInterrupted
+            ? h('span', { className: 'dsh-agy-tool-trail', style: { color: toolActivityStatusColor(data) } }, toolActivityStatusText(t, data))
+            : Number.isFinite(duration) && duration >= 1000
+              ? h('span', { className: 'dsh-agy-tool-trail', style: { color: 'var(--dsw-alias-label-tertiary)' } }, formatActivityDuration(duration))
+              : null),
+          open
+            ? h('div', { className: 'dsh-agy-handoff-body' },
+                data.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', marginBottom: bodyText ? '6px' : 0 } }, data.error) : null,
+                bodyText ? h('div', null, bodyText) : h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('orchHandoffEmpty')),
+                toExecutor && Number.isSafeInteger(handoff.planChars) && handoff.planPreview && handoff.planChars > handoff.planPreview.length
+                  ? h('div', { className: 'dsh-agy-handoff-meta' }, t('orchHandoffTruncated', { shown: handoff.planPreview.length, total: handoff.planChars }))
+                  : null)
+            : null))
+      }
 
       const presentation = classifyToolPresentation(data, t, cwd)
       const displayToolName = presentation.toolName ? formatMcpToolLabel(presentation.toolName) : ''
@@ -3893,6 +4271,43 @@ window.__ModuleLoader__.load({
       return h(Native, { ...props, ...adapters })
     }
 
+    const dedupedViewTabsCache = new WeakMap()
+
+    function dedupeViewTabs(tabs) {
+      if (!Array.isArray(tabs) || tabs.length <= 1) return tabs
+      const cached = dedupedViewTabsCache.get(tabs)
+      if (cached !== undefined) return cached
+      const seenIds = new Set()
+      let hasDuplicate = false
+      const deduped = []
+      for (const tab of tabs) {
+        const id = tab?.id
+        if (id !== undefined) {
+          if (seenIds.has(id)) {
+            hasDuplicate = true
+            continue
+          }
+          seenIds.add(id)
+        }
+        deduped.push(tab)
+      }
+      const result = hasDuplicate ? deduped : tabs
+      dedupedViewTabsCache.set(tabs, result)
+      return result
+    }
+
+    function DeduplicatedSessionHeader({ Native, props }) {
+      const nativeUseConversationViews = props.useConversationViews
+      const useConversationViews = React.useMemo(() => {
+        if (typeof nativeUseConversationViews !== 'function') return nativeUseConversationViews
+        return (selector, equal) => nativeUseConversationViews(tabs => {
+          const deduped = dedupeViewTabs(tabs)
+          return typeof selector === 'function' ? selector(deduped) : deduped
+        }, equal)
+      }, [nativeUseConversationViews])
+      return h(Native, useConversationViews === nativeUseConversationViews ? props : { ...props, useConversationViews })
+    }
+
     function installTimelineInterleaver(ctx) {
       if (
         typeof ctx.uiConversation?.views?.entries !== 'function'
@@ -3909,7 +4324,16 @@ window.__ModuleLoader__.load({
           entry => entry?.options?.id === 'chat',
           (Native, props) => h(InterleavedChatView, { key: props.sessionId, Native, props, ctx }),
         )
-        if (chatView) releases.push(chatView)
+        if (chatView) {
+          releases.push(chatView)
+          const sessionHeader = composeOptionalSlot(
+            ctx,
+            'conversation.session.header',
+            () => true,
+            (Native, props) => h(DeduplicatedSessionHeader, { Native, props }),
+          )
+          if (sessionHeader) releases.push(sessionHeader)
+        }
         const chatFlow = composeOptionalSlot(
           ctx,
           'conversation.chat.flow',
@@ -3941,16 +4365,22 @@ window.__ModuleLoader__.load({
         classifyToolPresentation,
         modelSwitchDefinition,
         interleaveAntigravityNodes,
+        dedupeViewTabs,
+        DeduplicatedSessionHeader,
         installTimelineInterleaver,
         dictionaries,
         statusStoreFor,
         detectCrossFamilySwitch,
+        isOrchestratorModelId,
+        toDraft,
+        buildOperations,
         ModelFamilyLockDock,
         Editor,
         ComposerSandboxChip,
         ComposerStatusPill,
         ComposerQuotaPill,
         AssistantTurnUsageAction,
+        ToolActivityRow,
       },
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'antigravity-acp: locale')
