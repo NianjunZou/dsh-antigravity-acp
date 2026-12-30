@@ -6,6 +6,8 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 
 ## [Unreleased]
 
+## [0.4.0-rc.1.5] - 2026-12-30
+
 ### Added
 - **Orchestrator（编排器）深度集成**：
   - 新增 `orchestratorSubagentPolicy` 配置项（`restrict` 默认禁止黑盒原生 `invoke_subagent` / `swarm` 并保留 `browser`/生图/批量图片审计等例外、`dsh-bridge` 禁止原生并桥接到 `dsh_subagents`、`native` 兼容旧行为），设置页提供 3 选 1 策略芯片，变更仅按需重建 Orchestrator 会话。
@@ -15,6 +17,9 @@ All notable changes to `@pianner/dsh-antigravity-acp` are documented in this fil
 ### Changed
 - **Web Search 热复用与宿主资源收敛**：`src/host/web-search-driver.js` 默认启用单热 `AcpProcess` 复用（`idleTtlMs = 90_000`、`maxConcurrent = 2`）、30s `resolveExecutable` 缺失缓存与 `dispose()` 主动回收，并更新 `src/host/index.js` 在扩展卸载时调用 `driver.dispose()`；`src/host/adapter.js` 将 `sleepTimer` 改为按需启停并在 `dispose()` 中清理 `CatalogManager` 重试定时器。
 - **DSH 0.4 UI 原语与持久化状态迁移**：[src/client/index.js](src/client/index.js) 全面迁移至 `@deepseek-ai/dsh-client-ui-primitives`、`@deepseek-ai/dsh-client-store`（`dsh-plugin:antigravity-acp:*`）与 `--dsw-*` 语义化主题令牌，对齐 [PLUGIN-CONTRACT.md](PLUGIN-CONTRACT.md)、[AGENTS.md](AGENTS.md)、设计文档与测试门禁（`198` 用例）。
+
+### Verification
+- `npm run check && npm pack --dry-run --ignore-scripts && git diff --check`（198/198 单元测试）全部通过；核验覆盖 DSH `0.4.0-rc.1` / `0.4.0-rc.2` / `0.4.1-alpha.1`（`engines.dsh: ^0.4.0-rc.1`）。
 
 ## [0.4.0-rc.1.4] - 2026-12-29
 

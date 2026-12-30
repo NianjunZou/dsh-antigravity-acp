@@ -2,10 +2,10 @@
 id: dsh-antigravity-acp-standards
 title: '研发合规基线与迭代升级规范'
 status: active
-version: 0.4.0-rc.1.3
+version: 0.4.0-rc.1.5
 target_host: 'DeepSeek Harness ^0.4.0-rc.1'
 upstream_protocol: 'Official agy acp >=1.5.28 (verified on 1.6.5)'
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 研发合规基线与迭代升级规范
